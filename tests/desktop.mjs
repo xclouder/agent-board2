@@ -221,8 +221,8 @@ try {
       if (Date.now() >= deadline || !/正在运行的 Agent/u.test(error.message)) throw error;
       await new Promise((done) => setTimeout(done, 300));
     }
-    assert.equal(stopped, true);
   }
+  assert.equal(stopped, true);
   console.log("Desktop workflow passed");
 } catch (error) {
   console.error(error);
