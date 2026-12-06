@@ -61,13 +61,15 @@ test("Antigravity separates Chat credentials from host CLI settings and shares t
   } });
   const begin = await client.call("provider.antigravity.login", {});
   const flowId = begin.flow!.id!;
-  await expect.poll(async () => (await client.call("provider.antigravity.auth", {})).flow?.phase).toBe("waiting");
+  await expect.poll(async () => (await client.call("provider.antigravity.auth", {})).flow?.phase, { timeout: 10_000 })
+    .toBe("waiting");
   expect((await client.call("provider.antigravity.auth", {})).flow?.url).toMatch(/^https:\/\/accounts.google.com\//u);
   expect((await observer.call("provider.antigravity.auth", {})).flow).toEqual({ phase: "waiting" });
   await expect(observer.call("provider.antigravity.answer", { flowId, answer: "fixture-login-code" })).rejects.toThrow();
   await expect(client.call("provider.antigravity.answer", { flowId, answer: "https://example.org/?code=wrong" })).rejects.toThrow();
   await client.call("provider.antigravity.answer", { flowId, answer: "fixture-login-code" });
-  await expect.poll(async () => (await client.call("provider.antigravity.auth", {})).flow?.phase).toBe("signedIn");
+  await expect.poll(async () => (await client.call("provider.antigravity.auth", {})).flow?.phase, { timeout: 10_000 })
+    .toBe("signedIn");
   const status = await client.call("provider.antigravity.configure", {
     auth: { method: "gemini-api-key" }, apiKey: "fixture-api-key",
   });

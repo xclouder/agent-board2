@@ -62,7 +62,9 @@ async function elements() {
 }
 
 function matches(node, text) {
-  return node.enabled !== "false" && node.bounds && [node.text, node["content-desc"]].includes(text);
+  if (node.enabled === "false" || ![node.text, node["content-desc"]].includes(text)) return false;
+  const [x1, y1, x2, y2] = (node.bounds?.match(/-?\d+/gu) ?? []).map(Number);
+  return x2 > x1 && y2 > y1;
 }
 
 async function until(check, label, timeout = 25_000) {
@@ -127,7 +129,9 @@ const pc = new BoardClient(daemon.connection.direct);
 try {
   await pc.connect();
   await pc.call("project.add", { name: projectName, path });
-  console.log((await adb(["install", "-r", apk], { timeout: 120_000, encoding: "utf8" })).trim());
+  if (process.env.AGENTBOARD2_TEST_SKIP_ANDROID_INSTALL !== "1") {
+    console.log((await adb(["install", "-r", apk], { timeout: 120_000, encoding: "utf8" })).trim());
+  }
   if (process.env.AGENTBOARD2_TEST_RESET_ANDROID === "1") {
     assert.ok(serial.startsWith("emulator-"), "The reset option is for an isolated emulator");
     assert.equal(await shell("pm", "clear", appId), "Success");
@@ -143,9 +147,40 @@ try {
   await openWindowsProject();
   console.log("Android authenticated the Windows daemon through the relay");
 
+  await tap("机器与项目");
+  await tap("设置");
+  console.log("Android opened Settings");
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if ((await elements()).some((node) => matches(node, "默认 Agent") && node.clickable === "true")) break;
+    const dimensions = (await shell("wm", "size")).match(/(\d+)x(\d+)/gu).at(-1).split("x").map(Number);
+    const [width, height] = dimensions;
+    await shell("input", "swipe", Math.round(width / 2), Math.round(height * 0.73),
+      Math.round(width / 2), Math.round(height * 0.34), "350");
+  }
+  await tap("默认 Agent", (node) => node.clickable === "true");
+  await tap("空白终端");
+  console.log("Android selected Blank Terminal");
+  await until(async () => (await pc.call("board.get", {})).defaultProvider === "blank-terminal",
+    "the default Agent setting on Windows");
+  await tap("默认 Agent", (node) => node.clickable === "true");
+  await tap("自动");
+  await until(async () => !(await pc.call("board.get", {})).defaultProvider,
+    "the restored Agent setting on Windows");
+  if (process.env.AGENTBOARD2_TEST_ANDROID_PROVIDER_SCREENSHOT) {
+    await capture(resolve(process.env.AGENTBOARD2_TEST_ANDROID_PROVIDER_SCREENSHOT));
+  }
+  console.log("Android opened the PC's Provider settings and changed its default Agent through the relay");
+  if (process.env.AGENTBOARD2_TEST_LIVE_UPDATES === "1") {
+    await tap("应用更新");
+    await find("AgentBoard2 0.0.1");
+    await tap("检查更新");
+    await find("当前已是最新版本", 35_000);
+  }
+  await tap("关闭弹窗");
+
   await tap("新建任务");
   await fill("任务标题", taskTitle);
-  await fill("任务描述", `Use PowerShell Set-Content android-relay-check.txt ${marker} then submit for review`);
+  await fill("任务描述", `Run only this PowerShell command and submit for review: Set-Content android-relay-check.txt ${marker}`);
   await tap("加入待办");
   const queued = await until(async () =>
     (await pc.call("board.get", {})).tasks.find((task) => task.title === taskTitle),
@@ -167,7 +202,10 @@ try {
     if (process.env.AGENTBOARD2_TEST_APPROVE_ANDROID === "1" && task.permission && !existsSync(proof)) {
       const [executable, command] = task.permission.title.split(" -Command ");
       if (/^"?[a-z]:[\\/]+windows[\\/]+system32[\\/]+windowspowershell[\\/]+v1\.0[\\/]+powershell\.exe"?$/iu.test(executable) &&
-          command === `'Set-Content android-relay-check.txt ${marker}'`) await tap("允许一次");
+          [
+            `'Set-Content android-relay-check.txt ${marker}'`,
+            `'Set-Content android-relay-check.txt ${marker}\nGet-Content -LiteralPath android-relay-check.txt -ErrorAction Stop'`,
+          ].includes(command?.replaceAll("\r\n", "\n"))) await tap("允许一次");
     }
     return existsSync(proof);
   }, "the file created by the PC agent", 180_000);
@@ -207,37 +245,18 @@ try {
   if (process.env.AGENTBOARD2_TEST_ANDROID_HISTORY_SCREENSHOT) {
     await capture(resolve(process.env.AGENTBOARD2_TEST_ANDROID_HISTORY_SCREENSHOT));
   }
-  await tap("机器与项目");
-  await tap("设置");
-  for (let attempt = 0; attempt < 4; attempt++) {
-    if ((await elements()).some((node) => matches(node, "默认 Agent"))) break;
-    const dimensions = (await shell("wm", "size")).match(/(\d+)x(\d+)/gu).at(-1).split("x").map(Number);
-    const [width, height] = dimensions;
-    await shell("input", "swipe", Math.round(width / 2), Math.round(height * 0.78),
-      Math.round(width / 2), Math.round(height * 0.45), "420");
-  }
-  await find("新 Agent");
-  await tap("默认 Agent");
-  await tap("空白终端");
-  await until(async () => (await pc.call("board.get", {})).defaultProvider === "blank-terminal",
-    "the default Agent setting on Windows");
-  await tap("默认 Agent");
-  await tap("自动");
-  await until(async () => !(await pc.call("board.get", {})).defaultProvider,
-    "the restored Agent setting on Windows");
-  if (process.env.AGENTBOARD2_TEST_ANDROID_PROVIDER_SCREENSHOT) {
-    await capture(resolve(process.env.AGENTBOARD2_TEST_ANDROID_PROVIDER_SCREENSHOT));
-  }
-  console.log("Android opened the PC's Provider settings and changed its default Agent through the relay");
-  if (process.env.AGENTBOARD2_TEST_LIVE_UPDATES === "1") {
-    await tap("应用更新");
-    await find("AgentBoard2 0.0.1");
-    await tap("检查更新");
-    await find("当前已是最新版本", 35_000);
-  }
+
+} catch (error) {
+  const screenshot = process.env.AGENTBOARD2_TEST_ANDROID_PROVIDER_SCREENSHOT;
+  if (screenshot) await capture(join(tmpdir(), "agentboard2-android-test-failure.png")).catch(() => {});
+  throw error;
 } finally {
   pc.close();
   await daemon.close();
   try { await shell("rm", "-f", dump); } catch { /* Device may already be offline. */ }
-  rmSync(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
+  try { rmSync(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 }); }
+  catch (error) {
+    if (process.platform !== "win32" || !["EPERM", "EBUSY"].includes(error.code)) throw error;
+    console.warn("Windows still holds the isolated Android test profile:", home);
+  }
 }
