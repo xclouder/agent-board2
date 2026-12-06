@@ -88,7 +88,12 @@ try {
     const publicField = page.getByLabel("客户端访问地址（可选）", { exact: true });
     await publicField.fill(publicEndpoint.origin);
     await page.getByRole("button", { name: "保存并重启 daemon" }).click();
-    await wait(page.getByText("Relay 已连接", { exact: true }));
+    try {
+      await page.getByText("Relay 已连接", { exact: true }).waitFor({ state: "visible", timeout: 35_000 });
+    } catch (error) {
+      const alerts = await page.getByRole("alert").allTextContents();
+      throw new Error(`Relay did not reconnect after reconfiguring: ${alerts.join(", ")}`, { cause: error });
+    }
     assert.notEqual(readConnection(localHome).pid, pid);
     assert.equal(readConnection(localHome).pairing?.connection.url, publicEndpoint.origin);
     await page.getByRole("button", { name: "显示二维码", exact: true }).click();

@@ -22,11 +22,13 @@ function directory(path: string): string {
   return realPath;
 }
 
-function gitPath(cwd: string, flag: string): string {
-  return realpathSync(execFileSync("git", ["rev-parse", "--path-format=absolute", flag], {
-    cwd, encoding: "utf8", windowsHide: true, timeout: 5_000,
+function gitPaths(cwd: string, ...flags: string[]): string[] {
+  const output = execFileSync("git", ["rev-parse", "--path-format=absolute", ...flags], {
+    cwd, encoding: "utf8", windowsHide: true, timeout: 9_000,
     stdio: ["ignore", "pipe", "pipe"],
-  }).trim());
+  });
+  const paths = flags.length === 1 ? [output.trim()] : output.trimEnd().split(/\r?\n/u);
+  return paths.map((path) => realpathSync(path));
 }
 
 function workDirectory(projectPath: string, value?: string): string {
@@ -34,8 +36,12 @@ function workDirectory(projectPath: string, value?: string): string {
   const cwd = directory(resolve(projectPath, value));
   if (cwd === projectPath) return cwd;
   try {
-    if (cwd === gitPath(cwd, "--show-toplevel") &&
-        gitPath(cwd, "--git-common-dir") === gitPath(projectPath, "--git-common-dir")) return cwd;
+    // A single Git startup is faster on Windows, where paths cannot contain newlines.
+    const [root, commonDir] = process.platform === "win32"
+      ? gitPaths(cwd, "--show-toplevel", "--git-common-dir")
+      : gitPaths(cwd, "--show-toplevel");
+    if (cwd === root && (commonDir ?? gitPaths(cwd, "--git-common-dir")[0]) ===
+        gitPaths(projectPath, "--git-common-dir")[0]) return cwd;
   } catch { /* Expose a path validation error shared by Git and plain-folder projects. */ }
   throw new Error("请指定此项目的目录或属于同一仓库的已有 worktree");
 }
