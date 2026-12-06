@@ -93,13 +93,24 @@ export interface NativeConversation {
   updatedAt?: string;
 }
 
+const providerSurface = z.enum(["chat", "cli"]);
+const providerApproval = z.enum(["manual", "automatic", "full-access", "own", "accept-edits"]);
+export type ProviderApproval = z.infer<typeof providerApproval>;
+export const providerDefaults = z.object({
+  surface: providerSurface.optional(), approval: providerApproval.optional(),
+  fallbackApproval: z.enum(["own", "full-access"]).optional(),
+  codexHistoryHome: z.string().trim().max(8192).nullable().optional(),
+});
+export type ProviderDefaults = z.infer<typeof providerDefaults>;
+
 export const providerConfig = z.object({
   enabled: z.boolean().optional(),
-  command: z.string().min(1).optional(),
-  args: z.array(z.string()).max(128).optional(),
+  command: z.string().min(1).nullable().optional(),
+  args: z.array(z.string()).max(128).nullable().optional(),
+  launchArgs: z.array(z.string()).max(128).optional(),
   env: z.record(z.string().regex(/^[^=\u0000]+$/), z.string()).optional(),
-  surface: z.enum(["chat", "cli"]).optional(),
-  approval: z.enum(["manual", "automatic"]).optional(),
+  surface: providerSurface.nullable().optional(),
+  approval: providerApproval.nullable().optional(),
 });
 export type ProviderConfig = z.infer<typeof providerConfig>;
 
@@ -109,10 +120,17 @@ export interface ProviderInfo {
   enabled: boolean;
   command: string;
   args: string[];
+  defaultCommand?: string;
+  defaultArgs?: string[];
+  launchArgs?: string[];
   envKeys: string[];
   default?: boolean;
   surface?: "chat" | "cli";
-  approval?: "manual" | "automatic";
+  approval?: ProviderApproval;
+  approvalOverride?: ProviderApproval;
+  automaticApproval?: boolean;
+  acceptEditsApproval?: boolean;
+  terminal?: boolean;
   installUrl?: string;
   detection?: { installed: boolean; path?: string; version?: string; chat: boolean; detail?: string };
   accountSupport?: "isolated" | "provider" | "antigravity";
@@ -158,6 +176,9 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
+  capabilities?: { providerDetection?: boolean; providerSettings?: boolean };
+  providerDefaults?: ProviderDefaults;
+  defaultProvider?: string;
 }
 
 const relayConnection = z.object({
@@ -189,10 +210,15 @@ export const requests = {
   "provider.set": z.object({ providerId: id, config: providerConfig }),
   "provider.detect": z.object({ providerId: id.optional() }),
   "provider.default": z.object({ providerId: id.optional() }),
+  "provider.defaults": providerDefaults,
+  "provider.environment": z.object({
+    providerId: id, name: z.string().trim().regex(/^[^=\u0000\s]+$/u).max(256), value: z.string().max(100_000).optional(),
+  }),
   "provider.accounts": z.object({ providerId: id }),
   "provider.account.add": z.object({ providerId: id, label }),
   "provider.account.select": z.object({ providerId: id, accountId: id.optional() }),
   "provider.account.remove": z.object({ providerId: id, accountId: id }),
+  "provider.account.rename": z.object({ providerId: id, accountId: id, label }),
   "provider.antigravity.auth": z.object({}),
   "provider.antigravity.configure": z.object({
     auth: antigravityChatAuth, apiKey: z.string().trim().min(1).max(4096).regex(/^\S+$/u).nullable().optional(),
@@ -229,10 +255,13 @@ export interface Results {
   "provider.set": ProviderInfo;
   "provider.detect": ProviderInfo[];
   "provider.default": ProviderInfo[];
+  "provider.defaults": ProviderDefaults;
+  "provider.environment": ProviderInfo;
   "provider.accounts": ProviderAccounts;
   "provider.account.add": ProviderAccounts;
   "provider.account.select": ProviderAccounts;
   "provider.account.remove": ProviderAccounts;
+  "provider.account.rename": ProviderAccounts;
   "provider.antigravity.auth": AntigravityChatAccount;
   "provider.antigravity.configure": AntigravityChatAccount;
   "provider.antigravity.login": AntigravityChatAccount;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
@@ -24,6 +25,7 @@ const remote = process.env.AGENTBOARD2_TEST_RELAY
 let app;
 let client;
 let pid;
+let legacy;
 const socket = (url) => new WebSocket(url);
 const profile = "--user-data-dir=" + join(home, "profile");
 
@@ -57,12 +59,25 @@ async function closeApp(application) {
 }
 
 try {
+  legacy = fork(resolve("tests/fixtures/legacy-daemon.mjs"), [localHome]);
+  const [ready] = await once(legacy, "message", { signal: AbortSignal.timeout(10_000) });
+  assert.equal(ready, "ready");
   app = await launch();
   const page = await app.firstWindow();
   page.on("pageerror", (error) => console.error("Renderer:", error));
   await wait(page.getByText("1 台在线"));
+  assert.equal(readConnection(localHome).pid, legacy.pid);
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await wait(page.getByText(/daemon 版本过旧/u));
+  await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+  const shutdown = once(legacy, "exit", { signal: AbortSignal.timeout(15_000) });
+  legacy.send("idle");
+  await shutdown;
+  await wait(page.getByText("Desktop fixture", { exact: true }));
   const local = readConnection(localHome);
   pid = local.pid;
+  assert.notEqual(pid, legacy.pid);
+  assert.equal(legacy.exitCode, 0);
   client = new BoardClient(local.direct, {}, socket);
   await client.connect();
   await client.call("provider.set", {
@@ -77,8 +92,9 @@ try {
   await page.getByRole("button", { name: "UI Checkout", exact: true }).click();
   await wait(page.getByRole("heading", { name: "UI Checkout", exact: true }));
   assert.equal(await page.getByLabel("全局任务看板", { exact: true }).count(), 0);
-  assert.equal(await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("Ctrl+Shift+I")), true);
-  if (process.platform === "win32") {
+  const checkShortcut = process.env.AGENTBOARD2_TEST_SKIP_GLOBAL_SHORTCUT !== "1";
+  if (checkShortcut) assert.equal(await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("Ctrl+Shift+I")), true);
+  if (process.platform === "win32" && checkShortcut) {
     const mainPid = await app.evaluate(() => process.pid);
     execFileSync("powershell.exe", ["-NoProfile", "-Command",
       `$keys = New-Object -ComObject WScript.Shell; if (-not $keys.AppActivate(${mainPid})) { exit 1 }; Start-Sleep -Milliseconds 220; $keys.SendKeys('^+i')`],
@@ -122,10 +138,28 @@ try {
     await page.screenshot({ path: process.env.AGENTBOARD2_TEST_DESKTOP_HISTORY_SCREENSHOT });
   }
   await page.getByRole("button", { name: "设置", exact: true }).click();
-  await wait(page.getByRole("button", { name: "配置 Codex", exact: true }));
-  await page.getByRole("button", { name: "配置 Antigravity", exact: true }).click();
+  await wait(page.getByRole("heading", { name: "新 Agent", exact: true }));
+  await wait(page.getByRole("heading", { name: "已安装", exact: true }));
+  await page.getByRole("button", { name: "默认 Agent", exact: true }).click();
+  await page.getByRole("menuitem", { name: "空白终端", exact: true }).click();
+  assert.equal((await client.call("board.get", {})).defaultProvider, "blank-terminal");
+  await page.getByRole("button", { name: "默认 Agent", exact: true }).click();
+  await page.getByRole("menuitem", { name: "自动", exact: true }).click();
+  if (process.env.AGENTBOARD2_TEST_PROVIDER_SCREENSHOT) {
+    await page.getByRole("heading", { name: "默认打开方式", exact: true }).scrollIntoViewIfNeeded();
+    await page.getByRole("button", { name: "刷新已安装 Agent", disabled: false }).waitFor({ timeout: 45_000 });
+    await page.screenshot({ path: process.env.AGENTBOARD2_TEST_PROVIDER_SCREENSHOT });
+  }
+  await page.getByRole("button", { name: "显示 Codex 详情", exact: true }).click();
+  await wait(page.getByLabel("命令", { exact: true }));
+  await page.getByLabel("新环境变量名称", { exact: true }).fill("DESKTOP_TEST");
+  await page.getByLabel("DESKTOP_TEST", { exact: true }).fill("fixture value");
+  await page.getByRole("button", { name: "保存", exact: true, disabled: false }).click();
+  await wait(page.getByRole("button", { name: "移除", exact: true }));
+  await page.getByRole("button", { name: "AI Provider 账号", exact: true }).click();
   await wait(page.getByRole("heading", { name: "Antigravity Chat 登录", exact: true }));
-  await page.getByRole("button", { name: "Gemini API Key", exact: true }).click();
+  await page.getByRole("button", { name: "Chat 账号类型", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Gemini API Key", exact: true }).click();
   await page.getByLabel("Gemini API Key", { exact: true }).fill("desktop-test-api-key");
   await page.getByRole("button", { name: "保存 Chat 登录方式", exact: true }).click();
   await wait(page.getByRole("button", { name: "移除已保存的 Key", exact: true }));
@@ -182,6 +216,7 @@ try {
     if (app) await closeApp(app).catch(() => undefined);
   } finally {
     client?.close();
+    if (legacy?.exitCode === null && legacy.signalCode === null) legacy.kill();
     await remote?.close();
     try { process.kill(pid ?? readConnection(localHome).pid); } catch { /* No test daemon to stop. */ }
     try { rmSync(home, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 }); }

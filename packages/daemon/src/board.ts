@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import type {
   AgentControls, ChatAttachment, Conversation, Message, Params, PermissionRequest, ProviderInfo, ServerFrame, Snapshot, Task,
 } from "@agentboard2/protocol";
-import { fileConversations, listNativeConversations, probeProvider, type AgentSession, type Launch, type ProviderPlugin } from "@agentboard2/providers";
+import { chatApprovalModes, fileConversations, listNativeConversations, probeProvider, terminalApprovalArgs, type AgentSession, type Launch, type ProviderPlugin } from "@agentboard2/providers";
 import { AntigravityAccount } from "./antigravity-account.js";
 import { Store, type StoredTask } from "./store.js";
 import { Accounts } from "./accounts.js";
@@ -63,6 +63,7 @@ export class Board {
   private readonly lifetime = new AbortController();
   private stopping = false;
   private readonly detection = new Map<string, NonNullable<ProviderInfo["detection"]>>();
+  private readonly detecting = new Map<string, symbol>();
   private readonly accounts: Accounts;
   readonly antigravity: AntigravityAccount;
   private readonly terminals: TerminalSessions;
@@ -82,6 +83,9 @@ export class Board {
   snapshot(): Snapshot {
     return {
       host: this.host,
+      capabilities: { providerDetection: true, providerSettings: true },
+      providerDefaults: this.store.state.providerDefaults,
+      defaultProvider: this.store.state.defaultProvider,
       projects: this.store.state.projects,
       tasks: this.store.state.tasks.filter(({ task }) => task.kind !== "chat").map(({ task }) => this.visibleTask(task)),
       chats: this.store.state.tasks.filter(({ task }) => task.kind === "chat" || task.stage !== "todo")
@@ -116,13 +120,19 @@ export class Board {
 
   setProvider({ providerId, config }: Params<"provider.set">): ProviderInfo {
     const provider = this.provider(providerId);
+    const lookupPath = (env?: Record<string, string>) => Object.entries(env ?? {})
+      .find(([key]) => key.toUpperCase() === "PATH")?.[1];
+    const pathChanged = config.env && lookupPath(config.env) !== lookupPath(this.store.state.providers[providerId]?.env);
     this.store.update((state) => {
       state.providers[providerId] = { ...state.providers[providerId], ...config };
     });
     for (const { task } of this.store.state.tasks) {
       if (task.providerId === providerId && !task.active) this.track(this.closeSession(task.id));
     }
-    if (config.command || config.args || config.env) this.detection.delete(providerId);
+    if (config.command !== undefined || config.args !== undefined || pathChanged) {
+      this.detection.delete(providerId);
+      this.detecting.delete(providerId);
+    }
     this.publishBoard();
     return this.providerInfo(provider);
   }
@@ -131,11 +141,14 @@ export class Board {
     const selected = providerId ? [this.provider(providerId)] : [...this.providers.values()];
     const detection = Promise.all(selected.map(async (plugin) => {
       const info = this.providerInfo(plugin);
+      const request = Symbol();
+      this.detecting.set(plugin.id, request);
       try {
+        const terminalCommand = plugin.terminal?.command === plugin.command ? info.command : plugin.terminal?.command;
         const result = await probeProvider({
           cwd: this.home, command: info.command, args: info.args, env: this.store.state.providers[plugin.id]?.env ?? {},
-        }, plugin.native, plugin.terminal?.command, this.lifetime.signal);
-        if (this.stopping) return;
+        }, plugin.native, terminalCommand, this.lifetime.signal);
+        if (this.stopping || this.detecting.get(plugin.id) !== request) return;
         this.detection.set(plugin.id, result);
         this.publishBoard();
       } catch (error) { if (!this.stopping) throw error; }
@@ -146,10 +159,31 @@ export class Board {
   }
 
   setDefault(providerId?: string): ProviderInfo[] {
-    if (providerId && !this.providerInfo(this.provider(providerId)).enabled) throw new Error("默认 Provider 必须已启用");
+    if (providerId && providerId !== "blank-terminal" && !this.providerInfo(this.provider(providerId)).enabled) {
+      throw new Error("默认 Provider 必须已启用");
+    }
     this.store.update((state) => { state.defaultProvider = providerId; });
     this.publishBoard();
     return this.snapshot().providers;
+  }
+
+  setProviderDefaults(defaults: Params<"provider.defaults">) {
+    if (defaults.codexHistoryHome) defaults.codexHistoryHome = directory(defaults.codexHistoryHome);
+    const next = this.store.update((state) => (
+      state.providerDefaults = { ...state.providerDefaults, ...defaults }
+    ));
+    this.publishBoard();
+    return next;
+  }
+
+  setProviderEnvironment({ providerId, name, value }: Params<"provider.environment">) {
+    const env = { ...this.store.state.providers[providerId]?.env };
+    if (process.platform === "win32") {
+      for (const key of Object.keys(env)) if (key.toUpperCase() === name.toUpperCase()) delete env[key];
+    }
+    if (value === undefined) delete env[name];
+    else Object.defineProperty(env, name, { value, writable: true, configurable: true, enumerable: true });
+    return this.setProvider({ providerId, config: { env } });
   }
 
   accountStatus({ providerId }: Params<"provider.accounts">) { return this.accounts.status(this.provider(providerId)); }
@@ -162,6 +196,10 @@ export class Board {
   }
   accountRemove({ providerId, accountId }: Params<"provider.account.remove">) {
     return this.withAccountChange(providerId, () => this.accounts.remove(this.provider(providerId), accountId));
+  }
+
+  accountRename({ providerId, accountId, label }: Params<"provider.account.rename">) {
+    return this.accounts.rename(this.provider(providerId), accountId, label);
   }
 
   async startAntigravityLogin(owner: string, signal: AbortSignal) {
@@ -205,9 +243,10 @@ export class Board {
 
   createChat({ projectId, providerId, title, cwd }: Params<"chat.create">): Task {
     const project = this.project(projectId);
-    if (!this.providerInfo(this.provider(providerId)).enabled) throw new Error("此 Provider 未启用");
+    const blank = providerId === "blank-terminal";
+    if (!blank && !this.providerInfo(this.provider(providerId)).enabled) throw new Error("此 Provider 未启用");
     const task: Task = {
-      id: randomUUID(), projectId, title: title ?? "新对话", description: "",
+      id: randomUUID(), projectId, title: title ?? (blank ? "空白终端" : "新对话"), description: "",
       kind: "chat", cwd: workDirectory(project.path, cwd), stage: "running", providerId,
       active: false, createdAt: now(), updatedAt: now(),
     };
@@ -237,7 +276,9 @@ export class Board {
     const { plugin, provider, native, cwd, accountId, files } = this.historyContext(params);
     const launch = await this.prepareLaunch(plugin, provider, cwd, accountId);
     if (files) return (await fileConversations(launch, provider.id)).conversations;
-    return listNativeConversations(launch, native, this.lifetime.signal);
+    const source = provider.id === "codex" && this.store.state.providerDefaults?.codexHistoryHome;
+    const historyLaunch = source ? { ...launch, env: { ...launch.env, CODEX_HOME: source } } : launch;
+    return listNativeConversations(historyLaunch, native, this.lifetime.signal);
   }
 
   async adoptHistory(params: Params<"chat.adopt">): Promise<Task> {
@@ -261,9 +302,12 @@ export class Board {
     try {
       const launch = await this.prepareLaunch(plugin, provider, cwd, accountId);
       const onDisk = files ? await fileConversations(launch, provider.id, params.sessionId) : undefined;
-      const matches = onDisk?.conversations ?? await listNativeConversations(launch, native, this.lifetime.signal);
+      const source = provider.id === "codex" && this.store.state.providerDefaults?.codexHistoryHome;
+      const historyLaunch = source ? { ...launch, env: { ...launch.env, CODEX_HOME: source } } : launch;
+      const matches = onDisk?.conversations ?? await listNativeConversations(historyLaunch, native, this.lifetime.signal);
       const selected = matches.find(({ id }) => id === params.sessionId);
       if (!selected) throw new Error("此 CLI 会话不属于当前工作区，或已从 Agent 的历史中移除");
+      if (source) this.copyCodexThread(selected.id, source, launch.env.CODEX_HOME, true);
       session = await plugin.open({ ...launch, captureHistory: !onDisk },
         selected.id, this.lifetime.signal);
       if (session.id !== selected.id) throw new Error("Provider 返回了不同的会话标识");
@@ -334,6 +378,16 @@ export class Board {
     if (this.stopping || task.active || this.opening.has(taskId) || this.terminalOpening.has(taskId) || !task.providerId) {
       throw new Error("请先停止当前轮次");
     }
+    if (task.providerId === "blank-terminal") {
+      this.validateWorkspace(task);
+      const shell = process.platform === "win32" ? process.env.ComSpec ?? "cmd.exe" : process.env.SHELL ?? "/bin/sh";
+      this.terminalOpening.add(taskId);
+      try {
+        await this.terminals.open(taskId, shell, [], task.cwd, {});
+        if (this.stopping) await this.terminals.close(taskId);
+        return this.visibleTask(task);
+      } finally { this.terminalOpening.delete(taskId); }
+    }
     const plugin = this.provider(task.providerId);
     const terminal = plugin.terminal;
     if (!terminal) throw new Error("该 Agent 未提供 CLI 会话");
@@ -346,8 +400,13 @@ export class Board {
       await this.closeSession(taskId);
       if (this.stopping) throw new Error("Daemon 已关闭");
       const terminalAccount = entry.sessionId || task.nativeConversationPending ? entry.sessionAccountId : this.accounts.status(plugin).selected;
-      await this.terminals.open(taskId, terminal.command, entry.sessionId ? terminal.resumeArgs?.(entry.sessionId) ?? [] : [], task.cwd, {
+      const config = this.store.state.providers[plugin.id];
+      const terminalCommand = terminal.command === plugin.command ? config?.command ?? terminal.command : terminal.command;
+      const args = entry.sessionId ? terminal.resumeArgs?.(entry.sessionId) ?? [] : [];
+      const mode = this.providerApproval(plugin, "cli");
+      await this.terminals.open(taskId, terminalCommand, [...args, ...terminalApprovalArgs(plugin.id, mode), ...(config?.launchArgs ?? [])], task.cwd, {
         ...this.store.state.providers[plugin.id]?.env, ...this.accounts.environment(plugin, terminalAccount),
+        ...(plugin.id === "goose" && mode === "full-access" && { GOOSE_MODE: "auto" }),
       });
       if (!entry.sessionId && plugin.native) {
         this.change(taskId, (row) => { row.task.nativeConversationPending = true; row.sessionAccountId = terminalAccount; });
@@ -618,7 +677,7 @@ export class Board {
     const launch = {
       cwd, command: provider.command, args: provider.args,
       env: { ...this.store.state.providers[plugin.id]?.env, ...this.accounts.environment(plugin, accountId) },
-      approval: provider.approval,
+      approval: this.providerApproval(plugin, "chat"),
     };
     if (plugin.id !== "antigravity") return launch;
     if (this.antigravity.usesHostLogin && (this.antigravity.busy || this.agyCredentialBusy)) {
@@ -633,7 +692,7 @@ export class Board {
     if (profileEnv) return this.store.state.providers[plugin.id]?.env?.[profileEnv] ?? process.env[profileEnv];
   }
 
-  private copyCodexThread(id: string, source?: string, target?: string) {
+  private copyCodexThread(id: string, source?: string, target?: string, keepExisting = false) {
     if (!/^[0-9a-f-]{36}$/iu.test(id)) return;
     const system = process.env.CODEX_HOME ?? join(homedir(), ".codex");
     const from = source ?? system;
@@ -653,6 +712,7 @@ export class Board {
     const file = locate(join(from, "sessions"), 3) ?? locate(join(from, "archived_sessions"), 0);
     if (!file) return;
     const output = join(to, relative(from, file));
+    if (keepExisting && (locate(join(to, "sessions"), 3) || locate(join(to, "archived_sessions"), 0))) return;
     mkdirSync(dirname(output), { recursive: true, mode: 0o700 });
     copyFileSync(file, output);
   }
@@ -707,14 +767,35 @@ export class Board {
     return plugin;
   }
 
+  private providerApproval(plugin: ProviderPlugin, surface: "chat" | "cli") {
+    const override = this.store.state.providers[plugin.id]?.approval;
+    const defaults = this.store.state.providerDefaults;
+    const choice = override ?? defaults?.approval;
+    const chat = surface === "chat" ? chatApprovalModes(plugin.id) : undefined;
+    if (choice === "automatic" && !(chat?.automatic ?? terminalApprovalArgs(plugin.id, choice).length)) {
+      return override ? "manual" : defaults?.fallbackApproval ?? "own";
+    }
+    if (choice === "accept-edits" && !(chat?.acceptEdits ?? terminalApprovalArgs(plugin.id, choice).length)) return "manual";
+    return choice;
+  }
+
   private providerInfo(plugin: ProviderPlugin): ProviderInfo {
     const config = this.store.state.providers[plugin.id] ?? {};
+    const defaults = this.store.state.providerDefaults;
+    const detected = this.detection.get(plugin.id);
+    const surface = plugin.terminal &&
+      ((config.surface ?? defaults?.surface) === "cli" || (detected?.installed && !detected.chat)) ? "cli" : "chat";
+    const chat = surface === "chat" ? chatApprovalModes(plugin.id) : undefined;
     return {
       id: plugin.id, name: plugin.name, enabled: config.enabled ?? plugin.defaultEnabled ?? true,
       command: config.command ?? plugin.command, args: config.args ?? plugin.args,
+      defaultCommand: plugin.command, defaultArgs: plugin.args, launchArgs: config.launchArgs ?? [], terminal: Boolean(plugin.terminal),
       envKeys: Object.keys(config.env ?? {}),
-      surface: config.surface ?? "chat",
-      approval: config.approval ?? "manual",
+      surface,
+      approval: this.providerApproval(plugin, chat ? "chat" : "cli") ?? "manual",
+      approvalOverride: config.approval ?? undefined,
+      automaticApproval: chat?.automatic ?? terminalApprovalArgs(plugin.id, "automatic").length > 0,
+      acceptEditsApproval: chat?.acceptEdits ?? terminalApprovalArgs(plugin.id, "accept-edits").length > 0,
       default: this.store.state.defaultProvider === plugin.id,
       detection: this.detection.get(plugin.id),
       installUrl: plugin.installUrl,

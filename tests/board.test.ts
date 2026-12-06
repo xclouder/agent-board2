@@ -279,6 +279,43 @@ test.each(["codex", "antigravity", "cursor", "codebuddy"])("%s supports the comp
   await expect(after.call("task.message", { taskId: task.id, text: "unexpected" })).rejects.toThrow();
 });
 
+test("persists Provider defaults and overrides without exposing secret values or restarting live chats", async () => {
+  const home = scratch();
+  const cwd = scratch();
+  const daemon = await start({ home });
+  const client = await connect(daemon.connection.direct);
+  await client.call("provider.set", { providerId: "codex", config: {
+    command: process.execPath, args: [fixture, "codex"], surface: "chat",
+  } });
+  const secret = "provider-env-fixture-secret";
+  await client.call("provider.environment", { providerId: "codex", name: "FIXTURE_RECORD_PERMISSIONS", value: "1" });
+  const configured = await client.call("provider.environment", { providerId: "codex", name: "TEST_SECRET", value: secret });
+  expect(configured.envKeys).toContain("TEST_SECRET");
+  expect(JSON.stringify(configured)).not.toContain(secret);
+  await client.call("provider.defaults", { approval: "manual", codexHistoryHome: home });
+  const project = await client.call("project.add", { path: cwd });
+  const task = await client.call("chat.create", { projectId: project.id, providerId: "codex" });
+  await client.call("task.message", { taskId: task.id, text: "Manual approval" });
+  await waitTask(client, task.id, "running");
+  expect(JSON.parse(readFileSync(join(cwd, ".agentboard-fixture-permissions.json"), "utf8")))
+    .toEqual({ policy: "on-request", sandbox: "read-only", reviewer: "user" });
+
+  await client.call("provider.default", { providerId: "blank-terminal" });
+  await client.call("provider.defaults", { surface: "cli" });
+  await client.call("task.message", { taskId: task.id, text: "Keep using this session" });
+  const continued = await waitTask(client, task.id, "running");
+  expect(continued.messages.at(-1)?.text).not.toContain("[restored]");
+  client.close();
+  await daemon.close();
+  const reopened = await connect((await start({ home })).connection.direct);
+  expect(await reopened.call("board.get", {})).toMatchObject({
+    capabilities: { providerSettings: true }, defaultProvider: "blank-terminal",
+    providerDefaults: { approval: "manual", surface: "cli" },
+  });
+  const cleared = await reopened.call("provider.environment", { providerId: "codex", name: "TEST_SECRET" });
+  expect(cleared.envKeys).not.toContain("TEST_SECRET");
+});
+
 test("imports an early JSON board once and keeps its conversation rows", async () => {
   const home = scratch();
   const path = scratch();

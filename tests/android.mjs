@@ -207,9 +207,29 @@ try {
   if (process.env.AGENTBOARD2_TEST_ANDROID_HISTORY_SCREENSHOT) {
     await capture(resolve(process.env.AGENTBOARD2_TEST_ANDROID_HISTORY_SCREENSHOT));
   }
+  await tap("机器与项目");
+  await tap("设置");
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if ((await elements()).some((node) => matches(node, "默认 Agent"))) break;
+    const dimensions = (await shell("wm", "size")).match(/(\d+)x(\d+)/gu).at(-1).split("x").map(Number);
+    const [width, height] = dimensions;
+    await shell("input", "swipe", Math.round(width / 2), Math.round(height * 0.78),
+      Math.round(width / 2), Math.round(height * 0.45), "420");
+  }
+  await find("新 Agent");
+  await tap("默认 Agent");
+  await tap("空白终端");
+  await until(async () => (await pc.call("board.get", {})).defaultProvider === "blank-terminal",
+    "the default Agent setting on Windows");
+  await tap("默认 Agent");
+  await tap("自动");
+  await until(async () => !(await pc.call("board.get", {})).defaultProvider,
+    "the restored Agent setting on Windows");
+  if (process.env.AGENTBOARD2_TEST_ANDROID_PROVIDER_SCREENSHOT) {
+    await capture(resolve(process.env.AGENTBOARD2_TEST_ANDROID_PROVIDER_SCREENSHOT));
+  }
+  console.log("Android opened the PC's Provider settings and changed its default Agent through the relay");
   if (process.env.AGENTBOARD2_TEST_LIVE_UPDATES === "1") {
-    await tap("机器与项目");
-    await tap("设置");
     await tap("应用更新");
     await find("AgentBoard2 0.0.1");
     await tap("检查更新");

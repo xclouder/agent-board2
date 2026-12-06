@@ -42,7 +42,8 @@ async function writeDraft(key: string, draft: Draft): Promise<void> {
 
 export function preferredProvider(machine: Machine) {
   const available = machine.snapshot?.providers.filter((provider) => provider.enabled) ?? [];
-  return available.find((provider) => provider.default) ?? available[0];
+  return available.find((provider) => provider.default) ??
+    available.find((provider) => provider.detection?.installed) ?? available[0];
 }
 
 function newTab(tabs: Tabs, id: string): Tabs {
@@ -89,7 +90,12 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
   }, [key, tabs, ready]);
 
   const selected = chats.find((task) => task.id === tabs.selected);
-  const activeProvider = usable.find(({ id }) => id === provider) ?? preferredProvider(machine);
+  const blank = provider === "blank-terminal" || (!provider && machine.snapshot?.defaultProvider === "blank-terminal");
+  const launchable = usable.filter((item) => !item.detection || item.detection.installed &&
+    (item.surface === "cli" ? item.terminal : item.detection.chat));
+  const activeProvider = launchable.find(({ id }) => id === provider) ??
+    launchable.find((item) => item.default) ?? launchable.find((item) => item.detection?.installed) ?? launchable[0];
+  const activeProviderId = blank ? "blank-terminal" : activeProvider?.id;
   function closeTab(id: string) {
     setTabs((current) => {
       const index = current.ids.indexOf(id);
@@ -99,14 +105,14 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
   }
 
   async function create() {
-    if (!activeProvider) return;
+    if (!activeProviderId) return;
     setError(undefined);
     setBusy(true);
     try {
-      const task = await client().call("chat.create", { projectId: project.id, providerId: activeProvider.id });
+      const task = await client().call("chat.create", { projectId: project.id, providerId: activeProviderId });
       setTabs((current) => newTab(current, task.id));
       setCreating(false);
-      if (activeProvider.surface === "cli") await client().call("chat.terminal.open", { taskId: task.id });
+      if (blank || activeProvider?.surface === "cli") await client().call("chat.terminal.open", { taskId: task.id });
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
   }
@@ -156,10 +162,11 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
         <Text style={styles.hint}>选择 Agent 开始新的会话，或从此项目的会话历史继续。</Text>
       </View>}
     {creating && <Dialog title="新建对话" close={() => setCreating(false)}>
-      <ChoiceList options={usable.map(({ id, name }) => ({ id, label: name }))} selected={activeProvider?.id ?? ""} onChange={setProvider} />
+      <ChoiceList options={[...launchable.map(({ id, name }) => ({ id, label: name })), { id: "blank-terminal", label: "空白终端" }]}
+        selected={activeProviderId ?? ""} onChange={setProvider} />
       {!usable.length && <Text style={styles.hint}>请先在设置里启用 Provider。</Text>}
       <ErrorText error={error} />
-      <Button kind="primary" disabled={!activeProvider || busy || machine.status !== "online"} onPress={() => void create()}>打开会话</Button>
+      <Button kind="primary" disabled={!activeProviderId || busy || machine.status !== "online"} onPress={() => void create()}>打开会话</Button>
     </Dialog>}
     {historyOpen && <Dialog title="会话历史" close={() => setHistoryOpen(false)}>
       <Field label="搜索会话" value={search} onChange={setSearch} placeholder="标题或 Provider" />
@@ -363,13 +370,14 @@ function ChatView({ task: currentTask, machine, fleet, compact, chooseCliHistory
   }
 
   const terminal = task.terminal?.active;
+  const blankTerminal = task.providerId === "blank-terminal";
   const provider = machine.snapshot?.providers.find(({ id }) => id === task.providerId);
-  const canReply = !task.nativeConversationPending && (task.stage === "running" || task.stage === "review");
+  const canReply = !blankTerminal && !task.nativeConversationPending && (task.stage === "running" || task.stage === "review");
   const keyboardBehavior = Platform.OS === "android" ? "height" : Platform.OS === "ios" ? "padding" : undefined;
   return <KeyboardAvoidingView behavior={keyboardBehavior} style={{ flex: 1, minHeight: 0 }}>
     <View style={styles.chatHeader}>
       <View style={{ flex: 1, minWidth: 60 }}>
-        <Text style={styles.label} numberOfLines={1}>{provider?.name ?? task.providerId ?? "Agent"}</Text>
+        <Text style={styles.label} numberOfLines={1}>{blankTerminal ? "空白终端" : provider?.name ?? task.providerId ?? "Agent"}</Text>
         <Text style={styles.hint}>{task.kind === "chat" ? "项目会话" : stageStyle[task.stage].title}
           {task.controls?.context ? ` · ${task.controls.context.used}/${task.controls.context.total}` : ""}</Text>
       </View>
@@ -380,11 +388,11 @@ function ChatView({ task: currentTask, machine, fleet, compact, chooseCliHistory
           if (updated.nativeConversationPending) chooseCliHistory(updated);
         } else if (task.nativeConversationPending) chooseCliHistory(task);
         else await client().call("chat.terminal.open", { taskId: task.id });
-      })}>{terminal || task.nativeConversationPending ? "继续聊天" : "终端"}</Button>
+      })}>{terminal && blankTerminal ? "关闭终端" : terminal || task.nativeConversationPending ? "继续聊天" : "终端"}</Button>
     </View>
     <ScrollView ref={transcript} style={{ flex: 1 }} contentContainerStyle={styles.transcript}
       onContentSizeChange={() => transcript.current?.scrollToEnd({ animated: false })}>
-      {terminal || task.nativeConversationPending
+      {terminal || blankTerminal || task.nativeConversationPending
         ? <Text selectable style={styles.code}>{task.terminal?.transcript}</Text>
         : conversation?.messages.map((entry) => <ChatMessage key={entry.id} entry={entry} />)}
       {task.active && !permission && <Pending />}

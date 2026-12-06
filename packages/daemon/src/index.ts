@@ -116,10 +116,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "provider.set": (input: unknown) => board.setProvider(requests["provider.set"].parse(input)),
       "provider.detect": (input: unknown) => board.detect(requests["provider.detect"].parse(input).providerId),
       "provider.default": (input: unknown) => board.setDefault(requests["provider.default"].parse(input).providerId),
+      "provider.defaults": (input: unknown) => board.setProviderDefaults(requests["provider.defaults"].parse(input)),
+      "provider.environment": (input: unknown) => board.setProviderEnvironment(requests["provider.environment"].parse(input)),
       "provider.accounts": (input: unknown) => board.accountStatus(requests["provider.accounts"].parse(input)),
       "provider.account.add": (input: unknown) => board.accountAdd(requests["provider.account.add"].parse(input)),
       "provider.account.select": (input: unknown) => board.accountSelect(requests["provider.account.select"].parse(input)),
       "provider.account.remove": (input: unknown) => board.accountRemove(requests["provider.account.remove"].parse(input)),
+      "provider.account.rename": (input: unknown) => board.accountRename(requests["provider.account.rename"].parse(input)),
       "provider.antigravity.auth": (_input: unknown, owner: string) => board.antigravity.status(owner),
       "provider.antigravity.configure": (input: unknown, owner: string) =>
         board.antigravity.configure(owner, requests["provider.antigravity.configure"].parse(input)),

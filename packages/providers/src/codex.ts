@@ -28,11 +28,17 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
   const rpc = new JsonRpcProcess(launch, false, signal);
   try {
     await initializeCodex(rpc);
+    const approval = launch.approval === "own" ? {} : {
+      approvalPolicy: launch.approval === "full-access" ? "never" : "on-request",
+      ...(launch.approval === "automatic" && { approvalsReviewer: "auto_review" }),
+      ...(launch.approval === "manual" && { approvalsReviewer: "user" }),
+      sandbox: launch.approval === "full-access" ? "danger-full-access"
+        : launch.approval === "manual" ? "read-only" : "workspace-write",
+    };
     const response = record(await rpc.request(previousId ? "thread/resume" : "thread/start", {
       ...(previousId && { threadId: previousId }),
       cwd: launch.cwd,
-      approvalPolicy: launch.approval === "automatic" ? "never" : "on-request",
-      ...(previousId ? {} : { sandbox: "workspace-write" }),
+      ...approval,
     }));
     const thread = record(response.thread);
     const id = thread.id;

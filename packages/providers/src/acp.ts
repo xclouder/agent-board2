@@ -126,7 +126,7 @@ export async function acpSession(
       return { outcome: { outcome: "cancelled" } };
     }
     const tool = record(params.toolCall);
-    const allowed = launch.approval === "automatic" && Array.isArray(params.options)
+    const allowed = launch.approval === "full-access" && Array.isArray(params.options)
       ? params.options.map(record).find((option) => option.kind === "allow_once")?.optionId : undefined;
     const optionId = typeof allowed === "string" ? allowed : await hooks.permission(String(tool.title ?? "Agent permission"), options);
     return { outcome: { outcome: "selected", optionId } };
@@ -150,6 +150,20 @@ export async function acpSession(
       if (typeof result.sessionId !== "string" || !result.sessionId) throw new Error("ACP session ID was missing");
       currentSession = result.sessionId;
       optionsFrom(result);
+    }
+    if (launch.approval === "automatic" || launch.approval === "accept-edits") {
+      const supported = launch.approval === "automatic" ? ["auto", "smart", "askwhenneeded"] : ["acceptedits", "autoedit", "code"];
+      const matches = (id: string) => supported.includes(id.toLowerCase().replace(/[^a-z]/gu, ""));
+      const mode = controls.options.find((option) => /mode|permission/iu.test(option.id) && option.choices.some(({ id }) => matches(id)));
+      const value = mode?.choices.find(({ id }) => matches(id))?.id;
+      const method = mode && optionMethods.get(mode.id);
+      if (!mode || !method || !value) throw new Error("此版本的 Agent 不支持所选的 Chat 权限模式");
+      if (mode.current !== value) {
+        const params = method === "session/set_config_option" ? { configId: mode.id, value } : { modeId: value };
+        optionsFrom(record(await rpc.request(method, { sessionId: currentSession, ...params })));
+        const updated = controls.options.find(({ id }) => id === mode.id);
+        if (updated) updated.current = value;
+      }
     }
     return {
       id: currentSession,

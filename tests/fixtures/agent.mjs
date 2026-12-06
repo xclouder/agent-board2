@@ -107,7 +107,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       respond(id, {});
       notify("turn/completed", { threadId: sessionId, turn: { id: turnId, status: "interrupted" } });
       break;
-    case "thread/start": create(); respond(id, { thread: { id: sessionId } }); break;
+    case "thread/start":
+      if (process.env.FIXTURE_RECORD_PERMISSIONS === "1") {
+        writeFileSync(join(process.cwd(), ".agentboard-fixture-permissions.json"), JSON.stringify({
+          policy: params.approvalPolicy, sandbox: params.sandbox, reviewer: params.approvalsReviewer,
+        }));
+      }
+      create(); respond(id, { thread: { id: sessionId } });
+      break;
     case "thread/resume": resume(params.threadId); respond(id, { thread: { id: sessionId, turns: nativeTurns(sessionId) } }); break;
     case "session/new": create(); respond(id, { sessionId }); break;
     case "session/load":

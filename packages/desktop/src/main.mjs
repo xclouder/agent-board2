@@ -40,20 +40,15 @@ function createWindow() {
 
 async function findDaemon() {
   try {
-    const { pid, direct } = JSON.parse(await readFile(join(home, "connection.json"), "utf8"));
-    process.kill(pid, 0);
-    const endpoint = new URL(direct.url);
-    if (endpoint.protocol === "ws:" && endpoint.hostname === "127.0.0.1" && endpoint.pathname === "/ws") {
-      return await daemonResponds(direct) ? direct : undefined;
-    }
+    const saved = JSON.parse(await readFile(join(home, "connection.json"), "utf8"));
+    if (!Number.isSafeInteger(saved.pid) || saved.pid <= 0 || !saved.direct) return undefined;
+    process.kill(saved.pid, 0);
+    const snapshot = await daemonRequest(saved.direct).catch(() => undefined);
+    if (snapshot?.host?.id) return { ...saved, snapshot };
   } catch (error) {
     if (!["ENOENT", "ESRCH"].includes(error.code)) throw error;
   }
   return undefined;
-}
-
-function daemonResponds({ url, token }) {
-  return daemonRequest({ url, token }).then((result) => Boolean(result?.host?.id), () => false);
 }
 
 function daemonRequest({ url, token }, method) {
@@ -84,11 +79,9 @@ function daemonRequest({ url, token }, method) {
 }
 
 let installingUpdate = false;
-async function stopManagedDaemon() {
-  let saved;
-  try { saved = JSON.parse(await readFile(join(home, "connection.json"), "utf8")); }
-  catch (error) { if (error.code !== "ENOENT") throw error; }
-  if (!saved?.managedByDesktop || !await daemonResponds(saved.direct)) return;
+let upgradeRetry;
+async function stopManagedDaemon(saved) {
+  if (!saved?.managedByDesktop) return;
   await daemonRequest(saved.direct, "daemon.shutdown");
   for (let attempt = 0; attempt < 50; attempt++) {
     try { process.kill(saved.pid, 0); }
@@ -98,10 +91,24 @@ async function stopManagedDaemon() {
   throw new Error("本机 daemon 尚未退出，请稍后重试");
 }
 
+function supportsProviderSettings(snapshot) {
+  return snapshot.capabilities?.providerSettings === true;
+}
+
 async function ensureDaemon() {
   if (installingUpdate) throw new Error("正在安装应用更新");
   const current = await findDaemon();
-  if (current) return current;
+  if (current) {
+    if (supportsProviderSettings(current.snapshot) || !current.managedByDesktop) return current.direct;
+    try { await stopManagedDaemon(current); } catch {
+      // Keep the board connected while the older service finishes active work.
+      upgradeRetry ??= setTimeout(() => {
+        upgradeRetry = undefined;
+        if (!installingUpdate) void startDaemon().catch((error) => console.warn(error.message));
+      }, 5000);
+      return current.direct;
+    }
+  }
   const daemonPath = app.isPackaged ? join(process.resourcesPath, "daemon.cjs") : bundledDaemon;
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const output = openSync(join(home, "daemon.log"), "a", 0o600);
@@ -121,7 +128,7 @@ async function ensureDaemon() {
   }
   for (let attempt = 0; attempt < 60; attempt++) {
     const connection = await findDaemon();
-    if (connection) return connection;
+    if (connection && supportsProviderSettings(connection.snapshot)) return connection.direct;
     if (spawnError) throw spawnError;
     if (child.exitCode !== null) break;
     await new Promise((done) => setTimeout(done, 150));
@@ -136,6 +143,10 @@ function assertRenderer(event) {
 }
 
 let starting;
+function startDaemon() {
+  return starting ??= ensureDaemon().finally(() => { starting = undefined; });
+}
+
 void app.whenReady().then(() => {
   const assets = app.isPackaged ? join(process.resourcesPath, "app") : repoApp;
   protocol.handle("agentboard2", (request) => {
@@ -149,7 +160,7 @@ void app.whenReady().then(() => {
   });
   ipcMain.handle("agentboard2:local", (event) => {
     assertRenderer(event);
-    return starting ??= ensureDaemon().finally(() => { starting = undefined; });
+    return startDaemon();
   });
   ipcMain.handle("agentboard2:folder", async (event) => {
     assertRenderer(event);
@@ -161,7 +172,7 @@ void app.whenReady().then(() => {
   };
   const updates = desktopUpdates(app, (value) => broadcast("agentboard2:update-state", value), async () => {
     installingUpdate = true;
-    try { await stopManagedDaemon(); } catch (error) { installingUpdate = false; throw error; }
+    try { await stopManagedDaemon(await findDaemon()); } catch (error) { installingUpdate = false; throw error; }
   });
   const updateMethods = new Map([
     ["status", updates.status], ["check", updates.check], ["download", updates.download], ["install", updates.install],
@@ -194,5 +205,8 @@ void app.whenReady().then(() => {
   })) console.warn("Ctrl+Shift+I is already registered on this host");
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
-app.on("will-quit", () => globalShortcut.unregisterAll());
+app.on("will-quit", () => {
+  clearTimeout(upgradeRetry);
+  globalShortcut.unregisterAll();
+});
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });

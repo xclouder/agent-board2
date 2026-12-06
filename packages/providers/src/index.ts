@@ -2,7 +2,7 @@ import { acpSession } from "./acp.js";
 import { codexSession } from "./codex.js";
 import type { Launch } from "./rpc.js";
 import type { NativeMessage } from "./history.js";
-import type { AgentControls, ChatAttachment, ProviderInfo, TimelineItem } from "@agentboard2/protocol";
+import type { AgentControls, ChatAttachment, ProviderApproval, ProviderInfo, TimelineItem } from "@agentboard2/protocol";
 
 export interface RunHooks {
   text(text: string): void;
@@ -83,6 +83,35 @@ export const builtInProviders: readonly ProviderPlugin[] = [
   acp("auggie", "Auggie", "auggie", ["--acp"], "https://www.augmentcode.com/"),
   acp("kiro", "Kiro CLI", "kiro-cli", ["acp"], "https://kiro.dev/"),
 ];
+
+const terminalApprovals: Partial<Record<ProviderApproval, Record<string, string[]>>> = {
+  manual: {
+    codex: ["-a", "on-request", "-s", "read-only", "-c", "approvals_reviewer=user"],
+    claude: ["--permission-mode", "default"], grok: ["--permission-mode", "default"],
+  },
+  "accept-edits": { claude: ["--permission-mode", "acceptEdits"] },
+  automatic: {
+    codex: ["--approve-for-me"], claude: ["--permission-mode", "auto"], cursor: ["--auto-review"],
+    antigravity: ["--mode", "auto"],
+  },
+  "full-access": {
+    codex: ["--dangerously-bypass-approvals-and-sandbox"], claude: ["--dangerously-skip-permissions"],
+    antigravity: ["--dangerously-skip-permissions"], codebuddy: ["--dangerously-skip-permissions"],
+    cursor: ["--yolo"], qwen: ["--approval-mode", "yolo"], kiro: ["--trust-all-tools"],
+    copilot: ["--yolo"], hermes: ["--yolo"], grok: ["--permission-mode", "bypassPermissions"],
+  },
+};
+
+export function terminalApprovalArgs(providerId: string, approval?: ProviderApproval): string[] {
+  return approval ? terminalApprovals[approval]?.[providerId] ?? [] : [];
+}
+
+export function chatApprovalModes(providerId: string): { automatic: boolean; acceptEdits: boolean } {
+  return {
+    automatic: ["codex", "claude", "codebuddy"].includes(providerId),
+    acceptEdits: ["claude", "antigravity", "codebuddy"].includes(providerId),
+  };
+}
 
 export { probeProvider, resolveExecutable } from "./probe.js";
 export { listNativeConversations } from "./history.js";
