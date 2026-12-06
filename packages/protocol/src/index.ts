@@ -68,6 +68,7 @@ export interface QueuedMessage {
 
 export interface AgentOption {
   id: string;
+  category?: "model";
   label: string;
   current?: string;
   choices: Array<{ id: string; label: string }>;
@@ -228,7 +229,7 @@ export function protocolUpgradeMessage(side: UpgradeSide) {
 export const rpcV2Methods: ReadonlySet<string> = new Set([
   "chat.page", "chat.send", "chat.queue.edit", "chat.queue.move", "chat.queue.remove",
   "chat.queue.send", "chat.queue.resume", "chat.question", "chat.find",
-  "chat.fork", "chat.rewind", "chat.continue", "chat.session.info", "chat.file", "chat.approval", "chat.goal", "chat.handoff", "chat.terminal.history",
+  "chat.fork", "chat.rewind", "chat.continue", "chat.session.info", "chat.file", "chat.approval", "chat.goal", "chat.handoff", "chat.switchProvider", "chat.terminal.history",
 ]);
 
 export interface Snapshot {
@@ -238,7 +239,7 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { providerDetection?: boolean; providerSettings?: boolean };
+  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean };
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
 }
@@ -271,6 +272,7 @@ export const requests = {
   "project.add": z.object({ name: label.optional(), path: text }),
   "provider.set": z.object({ providerId: id, config: providerConfig }),
   "provider.detect": z.object({ providerId: id.optional() }),
+  "provider.models": z.object({ providerId: id }),
   "provider.default": z.object({ providerId: id.optional() }),
   "provider.defaults": providerDefaults,
   "provider.environment": z.object({
@@ -294,6 +296,7 @@ export const requests = {
   "chat.approval": z.object({ taskId: id, approval: providerApproval.nullable() }),
   "chat.goal": z.object({ taskId: id, action: z.enum(["set", "pause", "resume", "clear"]), objective: z.string().trim().min(1).max(8000).optional() }),
   "chat.handoff": z.object({ taskId: id, providerId: id }),
+  "chat.switchProvider": z.object({ taskId: id, providerId: id, model: id.optional() }),
   "chat.page": z.object({ taskId: id, before: z.number().int().nonnegative().optional() }),
   "chat.find": z.object({ taskId: id, query: z.string().trim().min(1).max(180), before: z.number().int().nonnegative().optional() }),
   "chat.send": z.object({ taskId: id, messageId: id, draft: chatDraft, intent: z.enum(["queue", "steer"]).optional() }),
@@ -334,6 +337,7 @@ export interface Results {
   "project.add": Project;
   "provider.set": ProviderInfo;
   "provider.detect": ProviderInfo[];
+  "provider.models": Pick<AgentOption, "choices" | "current">;
   "provider.default": ProviderInfo[];
   "provider.defaults": ProviderDefaults;
   "provider.environment": ProviderInfo;
@@ -353,6 +357,7 @@ export interface Results {
   "chat.approval": Task;
   "chat.goal": AgentControls;
   "chat.handoff": Task;
+  "chat.switchProvider": Task;
   "chat.page": ConversationPage;
   "chat.find": { matches: Array<{ id: string; excerpt: string; index: number }>; next?: number };
   "chat.send": Task;

@@ -12,9 +12,43 @@ function controlsFromOptions(data: unknown): AgentOption[] {
         ? [{ id: row.value, label: String(row.name ?? row.value) }] : []);
     return choices.length ? [{
       id: option.id, label: String(option.name ?? option.id),
+      ...(option.category === "model" && { category: "model" as const }),
       current: typeof option.currentValue === "string" ? option.currentValue : undefined, choices,
     }] : [];
   });
+}
+
+function nativeModelChoices(data: unknown): AgentOption["choices"] {
+  return (Array.isArray(data) ? data.map(record) : []).flatMap((model) =>
+    typeof model.modelId === "string" ? [{ id: model.modelId, label: String(model.name ?? model.modelId) }] : []);
+}
+
+export async function listAcpModels(providerId: string, launch: Launch, signal: AbortSignal) {
+  const rpc = new JsonRpcProcess(launch, true, signal);
+  try {
+    const init = await initializeAcp(rpc, launch.authMethod);
+    if (providerId === "cursor") {
+      const result = record(await rpc.request("cursor/list_available_models", {}, 12_000));
+      const choices = (Array.isArray(result.models) ? result.models.map(record) : []).flatMap((model) =>
+        typeof model.value === "string" ? [{ id: model.value, label: String(model.name ?? model.value) }] : []);
+      return { choices };
+    }
+    if (!record(record(init.agentCapabilities).sessionCapabilities).delete) {
+      throw new Error("此 Provider 的模型列表仅在会话内提供，请打开输入框旁的模型菜单。");
+    }
+    const result = record(await rpc.request("session/new", { cwd: launch.cwd, mcpServers: [] }, 15_000));
+    const { sessionId } = result;
+    if (typeof sessionId !== "string" || !sessionId) throw new Error("Provider 未返回探测会话 ID");
+    try {
+      const configured = controlsFromOptions(result.configOptions).find(({ id, category }) => id === "model" || category === "model");
+      if (configured) return { current: configured.current, choices: configured.choices };
+      const models = record(result.models);
+      return {
+        current: typeof models.currentModelId === "string" ? models.currentModelId : undefined,
+        choices: nativeModelChoices(models.availableModels),
+      };
+    } finally { await rpc.request("session/delete", { sessionId }, 3000); }
+  } finally { await rpc.close(); }
 }
 
 function attachmentContent(attachment: ChatAttachment) {

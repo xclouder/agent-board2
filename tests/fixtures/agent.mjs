@@ -11,6 +11,13 @@ let turnId;
 let turn;
 let permission;
 let goal = null;
+let cursorModel = "cursor-default";
+const cursorModels = [{ value: "cursor-default", name: "Cursor Default" }, { value: "cursor-fast", name: "Cursor Fast" }];
+function cursorOptions() {
+  return provider === "cursor" ? { configOptions: [{
+    id: "cursor-model", category: "model", name: "Model", type: "select", currentValue: cursorModel, options: cursorModels,
+  }] } : {};
+}
 
 if (process.argv.includes("--login")) {
   console.log("https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=fixture");
@@ -142,10 +149,16 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "account/rateLimits/read":
       respond(id, { rateLimits: { primary: { usedPercent: 17 } } });
       break;
-    case "model/list":
-      respond(id, { data: [{ model: "fixture-model", displayName: "Fixture model", isDefault: true,
-        supportedReasoningEfforts: [{ reasoningEffort: "high" }] }] });
+    case "model/list": {
+      const catalog = { data: [{ model: "fixture-model", displayName: "Fixture model", isDefault: true,
+        supportedReasoningEfforts: [{ reasoningEffort: "high" }] },
+      { model: "fixture-alternate", displayName: "Fixture alternate", supportedReasoningEfforts: [{ reasoningEffort: "low" }] }] };
+      if (process.env.FIXTURE_LAZY_CODEX_ROLLOUT === "1") {
+        writeFileSync(join(process.cwd(), ".agentboard-fixture-model-query"), sessionId ?? "");
+        setTimeout(() => respond(id, catalog), 750);
+      } else respond(id, catalog);
       break;
+    }
     case "skills/list":
       respond(id, { data: [{ cwd: process.cwd(), skills: [{ name: "fixture-skill", path: join(process.cwd(), "SKILL.md") }] }] });
       break;
@@ -161,8 +174,20 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       }
       create(); respond(id, { thread: { id: sessionId, historyMode: "paginated" } });
       break;
-    case "thread/resume": resume(params.threadId); respond(id, { thread: { id: sessionId, turns: nativeTurns(sessionId), historyMode: "paginated" } }); break;
-    case "session/new": create(); respond(id, { sessionId }); break;
+    case "thread/resume":
+      if (process.env.FIXTURE_LAZY_CODEX_ROLLOUT === "1" && !readTurns(params.threadId).length) {
+        send({ id, error: { code: -32600, message: `no rollout found for thread id ${params.threadId}` } });
+        break;
+      }
+      resume(params.threadId);
+      respond(id, { thread: { id: sessionId, turns: nativeTurns(sessionId), historyMode: "paginated" } });
+      break;
+    case "cursor/list_available_models": respond(id, { models: cursorModels }); break;
+    case "session/set_config_option":
+      cursorModel = params.value;
+      respond(id, cursorOptions());
+      break;
+    case "session/new": create(); respond(id, { sessionId, ...cursorOptions() }); break;
     case "session/load":
       resume(params.sessionId);
       for (const event of nativeTurns(sessionId).flatMap((turn) => turn.items)) {
@@ -179,8 +204,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (codex && params.threadId !== sessionId || !codex && params.sessionId !== sessionId) process.exit(2);
       turn = id;
       turnId = randomUUID();
-      if (codex) saveTurns(sessionId, [...readTurns(sessionId), turnId]);
+      if (codex) {
+        saveTurns(sessionId, [...readTurns(sessionId), turnId]);
+        if (process.env.FIXTURE_LAZY_CODEX_ROLLOUT === "1") {
+          writeFileSync(join(process.cwd(), ".agentboard-fixture-turn-model"), params.model ?? "");
+        }
+      }
       const prompt = (params.input ?? params.prompt)[0].text;
+      if (provider === "cursor") writeFileSync(join(process.cwd(), ".agentboard-cursor-prompt"), JSON.stringify({ prompt, model: cursorModel }));
       if (codex) respond(id, { turn: { id: turnId } });
       if (prompt.startsWith("Wait forever")) break;
       if (codex && prompt.startsWith("Ask several questions")) {

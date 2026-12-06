@@ -1,7 +1,7 @@
 import { JsonRpcProcess, record, type Launch } from "./rpc.js";
 import { compactHistory, initializeCodex, type NativeMessage } from "./history.js";
 import type { AgentSession, RunHooks } from "./index.js";
-import type { AgentControls, ChatAttachment } from "@agentboard2/protocol";
+import type { AgentControls, AgentOption, ChatAttachment } from "@agentboard2/protocol";
 
 function codexInput(attachment: ChatAttachment) {
   if (attachment.kind === "image") return { type: "image", url: `data:${attachment.mimeType};base64,${attachment.data}` };
@@ -32,6 +32,24 @@ export async function readCodexHistory(launch: Launch, threadId: string, signal?
     const thread = record(record(await rpc.request("thread/read", { threadId, includeTurns: true })).thread);
     if (thread.id !== threadId) throw new Error("Provider 未返回所选会话");
     return threadHistory(thread);
+  } finally { await rpc.close(); }
+}
+
+async function codexModelRows(rpc: JsonRpcProcess, timeout = 3500) {
+  const result = record(await rpc.request("model/list", { limit: 100 }, timeout));
+  return Array.isArray(result.data) ? result.data.map(record) : [];
+}
+
+function codexModelChoices(models: Record<string, unknown>[]): AgentOption["choices"] {
+  return models.flatMap((row) => typeof row.model === "string"
+    ? [{ id: row.model, label: String(row.displayName ?? row.model) }] : []);
+}
+
+export async function listCodexModels(launch: Launch, signal: AbortSignal) {
+  const rpc = new JsonRpcProcess(launch, false, signal);
+  try {
+    await initializeCodex(rpc);
+    return { choices: codexModelChoices(await codexModelRows(rpc, 8000)) };
   } finally { await rpc.close(); }
 }
 

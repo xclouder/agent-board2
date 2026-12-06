@@ -118,6 +118,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "project.add": (input: unknown) => board.addProject(requests["project.add"].parse(input)),
       "provider.set": (input: unknown) => board.setProvider(requests["provider.set"].parse(input)),
       "provider.detect": (input: unknown) => board.detect(requests["provider.detect"].parse(input).providerId),
+      "provider.models": (input: unknown, _owner: string, signal: AbortSignal) =>
+        board.listModels(requests["provider.models"].parse(input).providerId, signal),
       "provider.default": (input: unknown) => board.setDefault(requests["provider.default"].parse(input).providerId),
       "provider.defaults": (input: unknown) => board.setProviderDefaults(requests["provider.defaults"].parse(input)),
       "provider.environment": (input: unknown) => board.setProviderEnvironment(requests["provider.environment"].parse(input)),
@@ -144,6 +146,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "chat.approval": (input: unknown) => board.changeApproval(requests["chat.approval"].parse(input)),
       "chat.goal": (input: unknown) => board.chatGoal(requests["chat.goal"].parse(input)),
       "chat.handoff": (input: unknown) => board.handoff(requests["chat.handoff"].parse(input)),
+      "chat.switchProvider": (input: unknown) => board.switchProvider(requests["chat.switchProvider"].parse(input)),
       "chat.find": (input: unknown) => board.findMessages(requests["chat.find"].parse(input)),
       "chat.send": (input: unknown) => board.submitChat(requests["chat.send"].parse(input)),
       "chat.queue.edit": (input: unknown) => board.editQueued(requests["chat.queue.edit"].parse(input)),

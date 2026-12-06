@@ -158,9 +158,8 @@ try {
       Math.round(width / 2), Math.round(height * 0.34), "350");
   }
   await tap("默认 Agent", (node) => node.clickable === "true");
-  await tap("空白终端");
-  console.log("Android selected Blank Terminal");
-  await until(async () => (await pc.call("board.get", {})).defaultProvider === "blank-terminal",
+  await tap("Codex");
+  await until(async () => (await pc.call("board.get", {})).defaultProvider === "codex",
     "the default Agent setting on Windows");
   await tap("默认 Agent", (node) => node.clickable === "true");
   await tap("自动");
@@ -242,6 +241,15 @@ try {
   await tap("导入 CLI 会话");
   await tap("Android native conversation");
   await find("Imported terminal response");
+  await tap("选择模型");
+  await find("搜索 Codex 模型");
+  if (process.env.AGENTBOARD2_TEST_ANDROID_MODEL_SCREENSHOT) {
+    await capture(resolve(process.env.AGENTBOARD2_TEST_ANDROID_MODEL_SCREENSHOT));
+  }
+  await tap("Fixture alternate");
+  await until(async () => (await pc.call("board.get", {})).tasks.some(({ selectedOptions }) =>
+    selectedOptions?.model === "fixture-alternate"), "the model selected from Android");
+  console.log("Android opened the anchored model menu and selected a PC Codex model");
   console.log("Android imported the PC's CLI conversation and displayed its transcript");
   if (process.env.AGENTBOARD2_TEST_ANDROID_HISTORY_SCREENSHOT) {
     await capture(resolve(process.env.AGENTBOARD2_TEST_ANDROID_HISTORY_SCREENSHOT));

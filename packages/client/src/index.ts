@@ -150,7 +150,7 @@ export class BoardClient {
     const timer = setTimeout(() => {
       this.pending.delete(id);
       promise.reject(new Error("Daemon request timed out"));
-    }, method === "chat.adopt" ? 90_000 : method === "provider.detect" || method === "chat.history" ? 60_000 : 20_000);
+    }, method === "chat.adopt" ? 90_000 : method === "provider.detect" || method === "provider.models" || method === "chat.switchProvider" || method === "chat.history" ? 60_000 : 20_000);
     this.pending.set(id, { resolve: promise.resolve, reject: promise.reject, timer });
     try {
       void Promise.resolve(send(JSON.stringify({ id, method, params }))).catch((error: Error) => {

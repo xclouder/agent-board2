@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdtemp, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
-  AgentControls, AgentQuestion, ChatAttachment, Conversation, ConversationPage, Message, Params, PermissionRequest, ProviderInfo, QueuedMessage, ServerFrame, Snapshot, Task,
+  AgentControls, AgentOption, AgentQuestion, ChatAttachment, Conversation, ConversationPage, Message, Params, PermissionRequest, ProviderInfo, QueuedMessage, ServerFrame, Snapshot, Task,
 } from "@agentboard2/protocol";
-import { chatApprovalModes, fileConversations, listNativeConversations, probeProvider, readCodexHistory, terminalApprovalArgs, type AgentSession, type Launch, type ProviderPlugin } from "@agentboard2/providers";
+import { chatApprovalModes, fileConversations, listAcpModels, listAgyModels, listCodexModels, listNativeConversations, probeProvider, readCodexHistory, terminalApprovalArgs, type AgentSession, type Launch, type ProviderPlugin } from "@agentboard2/providers";
 import { AntigravityAccount } from "./antigravity-account.js";
 import { Store, type StoredTask } from "./store.js";
 import { Accounts } from "./accounts.js";
@@ -87,7 +88,7 @@ export class Board {
   snapshot(): Snapshot {
     return {
       host: this.host,
-      capabilities: { providerDetection: true, providerSettings: true },
+      capabilities: { providerDetection: true, providerSettings: true, providerModels: true, chatProviderSwitch: true },
       providerDefaults: this.store.state.providerDefaults,
       defaultProvider: this.store.state.defaultProvider,
       projects: this.store.state.projects,
@@ -180,7 +181,7 @@ export class Board {
   async changeApproval({ taskId, approval }: Params<"chat.approval">) {
     const { task } = this.entry(taskId);
     const plugin = this.provider(this.replyProvider(task));
-    if (task.active || this.opening.has(taskId)) throw new Error("请在轮次结束后切换权限");
+    if (task.active || this.opening.has(taskId) || this.adopting.has(taskId)) throw new Error("请在会话空闲后切换权限");
     const supported = chatApprovalModes(plugin.id);
     if (approval === "automatic" && !supported.automatic || approval === "accept-edits" && !supported.acceptEdits) {
       throw new Error("该 Agent 不支持此权限选项");
@@ -211,6 +212,86 @@ export class Board {
     if (!context.trim()) throw new Error("此会话还没有可交接的内容");
     const target = this.createChat({ projectId: task.projectId, providerId, title: `${task.title.slice(0, 155)}（交接）`, cwd: task.cwd });
     return this.queue(target.id, providerId, `请基于以下会话记录继续工作，先核对工作区当前状态。\n\n${context}`);
+  }
+
+  async switchProvider({ taskId, providerId, model }: Params<"chat.switchProvider">) {
+    const entry = this.entry(taskId);
+    const { task } = entry;
+    if (this.stopping || task.active || this.adopting.has(taskId) || this.terminalOpening.has(taskId) ||
+        this.terminals.state(taskId)?.active || task.nativeConversationPending || entry.pendingRewind || entry.queued?.length) {
+      throw new Error("请在会话空闲且队列为空时切换 Provider");
+    }
+    this.replyProvider(task);
+    this.validateWorkspace(task);
+    const plugin = this.provider(providerId);
+    const target = this.providerInfo(plugin);
+    if (!target.enabled || target.detection?.chat === false) throw new Error("所选 Provider 当前不可用于 Chat");
+    if (providerId === task.providerId) {
+      if (model) await this.chatOption({ taskId, option: "model", value: model });
+      return this.entry(taskId).task;
+    }
+    this.adopting.add(taskId);
+    const switching = this.replaceProvider(entry, plugin, target, model);
+    this.track(switching.then(() => undefined, () => undefined));
+    try { return await switching; }
+    finally { this.adopting.delete(taskId); }
+  }
+
+  private async replaceProvider({ task }: StoredTask, plugin: ProviderPlugin, target: ProviderInfo, model?: string) {
+    const taskId = task.id;
+    await this.opening.get(taskId)?.catch(() => undefined);
+    const accountId = this.accounts.status(plugin).selected;
+    const revision = plugin.id === "antigravity" ? this.antigravity.revision : undefined;
+    const supported = chatApprovalModes(plugin.id);
+    let approval = task.chatApproval;
+    if ((approval === "automatic" && !supported.automatic) || (approval === "accept-edits" && !supported.acceptEdits)) {
+      approval = "manual";
+    }
+    const launch = await this.prepareLaunch(plugin, target, task.cwd, accountId);
+    if (approval) launch.approval = approval;
+    const next = await plugin.open(launch, undefined, this.lifetime.signal);
+    try {
+      let controls = await next.refreshControls?.() ?? next.controls?.();
+      if (model) {
+        const option = controls?.options.find(({ id, category }) => id === "model" || category === "model");
+        if (!option?.choices.some(({ id }) => id === model) || !next.setOption) {
+          throw new Error("所选模型在此会话中不可用，请选择其他模型");
+        }
+        if (option.current !== model) controls = await next.setOption(option.id, model);
+        if (controls?.options.find(({ id }) => id === option.id)?.current !== model) {
+          throw new Error("Provider 未确认所选模型，请重试");
+        }
+      }
+      const currentTarget = () => !this.stopping && !next.closed && this.providerInfo(plugin).enabled &&
+        this.accounts.status(plugin).selected === accountId &&
+        (plugin.id !== "antigravity" || this.antigravity.revision === revision);
+      if (!currentTarget()) throw new Error("Provider 已重新连接，请重试");
+      await this.closeSession(taskId);
+      if (!currentTarget()) throw new Error("Provider 已重新连接，请重试");
+      const updated = this.change(taskId, (row) => {
+        const boundary = row.messages.length;
+        if (boundary) {
+          row.messages = row.messages.map(({ nativeTurnId, ...message }) => message);
+          row.epoch = (row.epoch ?? 0) + 1;
+          row.sessionContextUntil = boundary;
+          row.sessionContextPending = true;
+        }
+        row.sessionOpenedEpoch = row.epoch;
+        row.sessionId = next.id;
+        row.sessionAccountId = accountId;
+        row.sessionAuthority = this.sessionAuthority(plugin);
+        delete row.sessionFromHistory;
+        row.task.chatApproval = approval;
+        delete row.task.error;
+        row.task.controls = controls;
+        row.task.providerId = plugin.id;
+        row.task.selectedOptions = model ? { model } : undefined;
+      });
+      this.sessions.set(taskId, next);
+      this.sessionAccounts.set(taskId, { id: accountId, revision });
+      this.publishTask(taskId);
+      return updated.task;
+    } finally { if (this.sessions.get(taskId) !== next) await next.close(); }
   }
 
   addProject({ name, path }: Params<"project.add">) {
@@ -261,6 +342,29 @@ export class Board {
     this.track(detection.then(() => undefined));
     await detection;
     return [...this.providers.values()].map((plugin) => this.providerInfo(plugin));
+  }
+
+  listModels(providerId: string, peer: AbortSignal) {
+    const listing = this.queryModels(providerId, peer);
+    this.track(listing.then(() => undefined, () => undefined));
+    return listing;
+  }
+
+  private async queryModels(providerId: string, peer: AbortSignal) {
+    const plugin = this.provider(providerId);
+    const provider = this.providerInfo(plugin);
+    const signal = AbortSignal.any([peer, this.lifetime.signal, AbortSignal.timeout(25_000)]);
+    signal.throwIfAborted();
+    const cwd = await mkdtemp(join(tmpdir(), "agentboard2-models-"));
+    try {
+      const accountId = this.accounts.status(plugin).selected;
+      const launch = await this.prepareLaunch(plugin, provider, cwd, accountId);
+      signal.throwIfAborted();
+      if (plugin.native === "codex") return await listCodexModels(launch, signal);
+      if (providerId === "antigravity") return await listAgyModels(launch, signal);
+      if (plugin.native === "acp") return await listAcpModels(providerId, launch, signal);
+      throw new Error("此 Provider 没有提供模型检测接口。");
+    } finally { await rm(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {}); }
   }
 
   setDefault(providerId?: string): ProviderInfo[] {
@@ -437,7 +541,8 @@ export class Board {
         next.task.controls = controls;
         delete next.task.nativeConversationPending;
         next.messages.push(...history.map(({ role, text, nativeTurnId }) => ({ ...message(role, text), nativeTurnId })));
-        const entry = Object.assign(next, { sessionId: nextSessionId, sessionAccountId: accountId, sessionAuthority: authority });
+        const entry = Object.assign(next, { sessionId: nextSessionId, sessionFromHistory: true as const,
+          sessionAccountId: accountId, sessionAuthority: authority });
         if (!row) state.tasks.push(entry);
         return entry.task;
       });
@@ -472,8 +577,9 @@ export class Board {
         error: undefined, archived: undefined,
       };
       this.store.update((state) => state.tasks.push({
-        task, sessionId: id, sessionAccountId: fresh.sessionAccountId, sessionAuthority: fresh.sessionAuthority,
+        task, sessionId: id, sessionFromHistory: true, sessionAccountId: fresh.sessionAccountId, sessionAuthority: fresh.sessionAuthority,
         messages: fresh.messages.slice(0, end),
+        sessionContextUntil: fresh.sessionContextUntil, sessionContextPending: fresh.sessionContextPending,
       }));
       this.publishTask(task.id);
       return task;
@@ -518,6 +624,7 @@ export class Board {
       }
       const changed = this.change(taskId, (row) => {
         row.messages = row.messages.slice(0, cut);
+        if (retainedTail === null && row.sessionContextUntil) row.sessionContextPending = true;
         row.epoch = (row.epoch ?? 0) + 1;
         row.task.error = undefined;
         delete row.pendingRewind;
@@ -570,20 +677,35 @@ export class Board {
 
   async chatControls(taskId: string): Promise<AgentControls> {
     const entry = this.entry(taskId);
-    if (!entry.task.providerId || entry.task.active) return entry.task.controls ?? { commands: [], options: [] };
+    if (!entry.task.providerId || entry.task.active || this.adopting.has(taskId)) return entry.task.controls ?? { commands: [], options: [] };
     const session = await this.ensureSession(taskId, this.provider(entry.task.providerId));
     const controls = await session.refreshControls?.() ?? session.controls?.() ?? { commands: [], options: [] };
+    if (session.closed || this.sessions.get(taskId) !== session) return this.entry(taskId).task.controls ?? { commands: [], options: [] };
     return this.updateControls(taskId, controls);
   }
 
   async chatOption({ taskId, option, value }: Params<"chat.option">): Promise<AgentControls> {
     const { task } = this.entry(taskId);
-    if (task.active || !task.providerId) throw new Error("请在当前轮次结束后更新设置");
-    const session = await this.ensureSession(taskId, this.provider(task.providerId));
-    if (!session.setOption) throw new Error("该 Provider 不支持在线调整");
-    const controls = await session.setOption(option, value);
-    this.change(taskId, ({ task }) => { (task.selectedOptions ??= {})[option] = value; });
-    return this.updateControls(taskId, controls);
+    if (task.active || this.adopting.has(taskId) || !task.providerId) throw new Error("请在会话空闲后更新设置");
+    this.adopting.add(taskId);
+    try {
+      const session = await this.ensureSession(taskId, this.provider(task.providerId));
+      if (!session.setOption) throw new Error("该 Provider 不支持在线调整");
+      const matches = ({ id, category }: AgentOption) => id === option || (option === "model" && category === "model");
+      if (!session.controls?.().options.some(matches)) await session.refreshControls?.();
+      const setting = session.controls?.().options.find(matches);
+      const controls = await session.setOption(setting?.id ?? option, value);
+      if (this.stopping || session.closed || this.sessions.get(taskId) !== session) throw new Error("会话已重新连接，请再选一次");
+      this.change(taskId, ({ task }) => {
+        const selected = (task.selectedOptions ??= {});
+        if (option === "model" || setting?.category === "model") {
+          selected.model = value;
+          if (option !== "model") delete selected[option];
+          if (value !== setting?.current && controls.options.find(({ id }) => id === "effort")?.current === undefined) delete selected.effort;
+        } else selected[option] = value;
+      });
+      return this.updateControls(taskId, controls);
+    } finally { this.adopting.delete(taskId); }
   }
 
   async terminalOpen(taskId: string): Promise<Task> {
@@ -956,6 +1078,11 @@ export class Board {
     this.active.set(taskId, run);
     const marker = `[[AGENTBOARD2_SUBMIT:${randomBytes(16).toString("hex")}]]`;
     const prompt = entry.task.kind === "chat" ? input : `${input}\n\nAgentBoard2 workflow: If you are explicitly submitting completed work for the human to review, give your summary followed by this exact standalone line as the last line of your reply: ${marker}\nOmit that line when giving an interim update, asking a question, or waiting for input.`;
+    const history = entry.sessionContextPending
+      ? entry.messages.slice(0, entry.sessionContextUntil).filter(({ role, text }) => role !== "system" && text).slice(-24)
+        .map(({ role, text }) => `${role === "user" ? "用户" : "Agent"}：${text.slice(0, 2500)}`).join("\n\n")
+      : "";
+    const firstPrompt = history ? `以下是此会话此前的对话，作为上下文。\n\n${history}\n\n当前用户消息：\n${prompt}` : prompt;
     const publishDraft = () => {
       run.updateTimer ??= setTimeout(() => {
         run.updateTimer = undefined;
@@ -972,7 +1099,11 @@ export class Board {
     try {
       const session = await this.ensureSession(taskId, plugin);
       if (run.cancelled) throw new Error("本轮已停止");
-      const text = await session.run(prompt, {
+      const selectedModel = entry.task.selectedOptions?.model;
+      if (selectedModel && session.controls?.().options.find(({ id, category }) => id === "model" || category === "model")?.current !== selectedModel) {
+        throw new Error("当前会话无法使用已选模型，请重新选择模型后发送");
+      }
+      const text = await session.run(firstPrompt, {
         started: (nativeTurnId) => {
           run.nativeTurnId = nativeTurnId;
           this.change(taskId, ({ messages }) => {
@@ -1018,11 +1149,13 @@ export class Board {
       const lines = text.trimEnd().split(/\r?\n/u);
       const submitted = !run.cancelled && entry.task.kind !== "chat" && lines.at(-1)?.trim() === marker;
       const summary = (submitted ? lines.slice(0, -1).join("\n") : text).trim();
-      this.change(taskId, ({ task, messages }) => {
+      this.change(taskId, (row) => {
+        const { task, messages } = row;
         messages.push(...Array.from(run.timeline.values(), (row) => ({ ...row, nativeTurnId: run.nativeTurnId })));
         if (summary) messages.push({ ...message("assistant", summary), id: run.draft?.id ?? randomUUID(), nativeTurnId: run.nativeTurnId });
         if (run.cancelled) messages.push(message("system", "本轮已停止"));
         task.active = false;
+        if (!run.cancelled) delete row.sessionContextPending;
         if (submitted && summary) task.stage = "review";
       });
     } catch (error) {
@@ -1096,7 +1229,16 @@ export class Board {
       }
       const launch = await this.prepareLaunch(plugin, provider, entry.task.cwd, accountId);
       if (entry.task.chatApproval) launch.approval = entry.task.chatApproval;
-      const session = await plugin.open(launch, entry.sessionId, this.lifetime.signal);
+      let session: AgentSession;
+      try { session = await plugin.open(launch, entry.sessionId, this.lifetime.signal); }
+      catch (error) {
+        const missingThread = error instanceof Error && /^no rollout found for thread id (\S+)$/iu.exec(error.message.trim())?.[1];
+        // Codex creates the rollout only when the first turn starts. Older records can point at an empty thread.
+        const empty = !entry.sessionFromHistory && (entry.epoch ?? 0) === (entry.sessionOpenedEpoch ?? 0) && !entry.pendingRewind &&
+          entry.messages.slice(entry.sessionContextUntil ?? 0).every(({ role, nativeTurnId }) => role === "user" && !nativeTurnId);
+        if (plugin.native !== "codex" || !entry.sessionId || missingThread !== entry.sessionId || !empty) throw error;
+        session = await plugin.open(launch, undefined, this.lifetime.signal);
+      }
       if (this.stopping) { await session.close(); throw new Error("Daemon 已关闭"); }
       this.sessions.set(taskId, session);
       this.sessionAccounts.set(taskId, { id: accountId, revision });
@@ -1108,9 +1250,9 @@ export class Board {
       const options = Object.entries(entry.task.selectedOptions ?? {}).sort(([a], [b]) => Number(b === "model") - Number(a === "model"));
       if (options.length) await session.refreshControls?.();
       for (const [key, value] of options) {
-        const option = session.controls?.().options.find(({ id }) => id === key);
+        const option = session.controls?.().options.find(({ id, category }) => id === key || (key === "model" && category === "model"));
         if (option?.current !== value && option?.choices.some(({ id }) => id === value)) {
-          try { await session.setOption?.(key, value); }
+          try { await session.setOption?.(option.id, value); }
           catch { /* The provider can change the available choices between sessions. */ }
         }
       }

@@ -61,12 +61,10 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
   }, [key, tabs, ready]);
 
   const selected = chats.find((task) => task.id === tabs.selected);
-  const blank = provider === "blank-terminal" || (!provider && machine.snapshot?.defaultProvider === "blank-terminal");
-  const launchable = usable.filter((item) => !item.detection || item.detection.installed &&
-    (item.surface === "cli" ? item.terminal : item.detection.chat));
+  const launchable = usable.filter((item) => !item.detection || item.detection.chat);
   const activeProvider = launchable.find(({ id }) => id === provider) ??
     launchable.find((item) => item.default) ?? launchable.find((item) => item.detection?.installed) ?? launchable[0];
-  const activeProviderId = blank ? "blank-terminal" : activeProvider?.id;
+  const activeProviderId = activeProvider?.id;
   function closeTab(id: string) {
     setTabs((current) => {
       const index = current.ids.indexOf(id);
@@ -83,7 +81,6 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
       const task = await client().call("chat.create", { projectId: project.id, providerId: activeProviderId });
       setTabs((current) => newTab(current, task.id));
       setCreating(false);
-      if (blank || activeProvider?.surface === "cli") await client().call("chat.terminal.open", { taskId: task.id });
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
   }
@@ -145,7 +142,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
         <Text style={styles.hint}>选择 Agent 开始新的会话，或从此项目的会话历史继续。</Text>
       </View>}
     {creating && <Dialog title="新建对话" close={() => setCreating(false)}>
-      <ChoiceList options={[...launchable.map(({ id, name }) => ({ id, label: name })), { id: "blank-terminal", label: "空白终端" }]}
+      <ChoiceList options={launchable.map(({ id, name }) => ({ id, label: name }))}
         selected={activeProviderId ?? ""} onChange={setProvider} />
       {!usable.length && <Text style={styles.hint}>请先在设置里启用 Provider。</Text>}
       <ErrorText error={error} />

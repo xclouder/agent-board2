@@ -80,6 +80,9 @@ try {
   await client.call("provider.set", {
     providerId: "codex", config: { command: process.execPath, args: [resolve("tests/fixtures/agent.mjs"), "codex"] },
   });
+  await client.call("provider.set", {
+    providerId: "cursor", config: { command: process.execPath, args: [resolve("tests/fixtures/agent.mjs"), "cursor"] },
+  });
   await page.getByRole("button", { name: "＋ 添加项目", exact: true }).click();
   await page.getByLabel("项目目录", { exact: true }).fill(projectPath);
   await page.getByLabel("显示名称（可选）", { exact: true }).fill("UI Checkout");
@@ -115,6 +118,60 @@ try {
   await wait(page.getByRole("button", { name: "关闭页签 Desktop workflow" }));
   await page.getByRole("button", { name: "＋ 对话", exact: true }).click();
   await page.getByRole("button", { name: "打开会话", exact: true }).click();
+  const model = page.getByRole("button", { name: "选择模型", exact: true });
+  const attach = page.getByRole("button", { name: "添加附件", exact: true });
+  const access = page.getByRole("button", { name: "访问权限", exact: true });
+  const send = page.getByRole("button", { name: "发送消息", exact: true });
+  for (const control of [attach, access, send]) {
+    assert.equal((await control.textContent()).trim(), "");
+    assert.equal(await control.locator("svg").count(), 1);
+  }
+  const [attachBox, accessBox, modelBox, sendBox] = await Promise.all(
+    [attach, access, model, send].map((button) => button.boundingBox()),
+  );
+  assert.ok(attachBox.x < accessBox.x && accessBox.x < modelBox.x && modelBox.x < sendBox.x);
+  assert.ok([accessBox, modelBox, sendBox].every(({ y }) => Math.abs(y - attachBox.y) <= 1));
+  assert.equal(await send.evaluate((node) => getComputedStyle(node).backgroundColor), "rgb(38, 130, 58)");
+  await model.click();
+  await page.getByLabel("搜索 Codex 模型", { exact: true }).fill("alternate");
+  assert.equal(await page.getByRole("menuitem", { name: "Fixture model", exact: true }).count(), 0);
+  await page.getByRole("menuitem", { name: "Fixture alternate", exact: true }).click();
+  await wait(model.getByText("Fixture alternate", { exact: true }));
+  await model.click();
+  const search = page.getByLabel("搜索 Codex 模型", { exact: true });
+  await wait(search);
+  const [buttonBox, searchBox] = await Promise.all([model.boundingBox(), search.boundingBox()]);
+  assert.ok(searchBox.y < buttonBox.y, "Model menu opens just above the model trigger");
+  assert.equal(await page.getByRole("heading", { name: "Agent 会话选项", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "目标", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "上下文和账号用量", exact: true }).count(), 0);
+  if (process.env.AGENTBOARD2_TEST_CHAT_MODEL_SCREENSHOT) {
+    await page.screenshot({ path: process.env.AGENTBOARD2_TEST_CHAT_MODEL_SCREENSHOT });
+  }
+  const cursor = page.getByRole("tab", { name: "Cursor", exact: true });
+  assert.equal(await cursor.locator("svg, img").count(), 1);
+  await cursor.click();
+  await page.getByLabel("搜索 Cursor 模型", { exact: true }).fill("fast");
+  await page.getByRole("menuitem", { name: "Cursor Fast", exact: true }).click();
+  await page.getByRole("button", { name: "切换到 Cursor", exact: true }).click();
+  await wait(model.getByText("Cursor Fast", { exact: true }));
+  await model.click();
+  await page.getByRole("tab", { name: "Codex", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Fixture alternate", exact: true }).click();
+  await page.getByRole("button", { name: "切换到 Codex", exact: true }).click();
+  await wait(model.getByText("Fixture alternate", { exact: true }));
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(900, 680));
+  await page.waitForFunction(() => window.innerWidth < 1000);
+  await model.click();
+  await wait(search);
+  const narrowSearch = await search.boundingBox();
+  assert.ok(narrowSearch.x >= 0 && narrowSearch.x + narrowSearch.width <= await page.evaluate(() => window.innerWidth));
+  await page.keyboard.press("Escape");
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1440, 900));
+  await access.click();
+  await wait(page.getByRole("menuitem", { name: "手动审批", exact: true }));
+  await page.keyboard.press("Escape");
+  assert.equal(await page.getByRole("menuitem", { name: "手动审批", exact: true }).count(), 0);
   await page.getByLabel("继续对话", { exact: true }).fill("Standalone conversation");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   await wait(page.getByText(/fixture session.*Standalone conversation/u));
@@ -147,13 +204,9 @@ try {
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await wait(page.getByRole("heading", { name: "新 Agent", exact: true }));
   await wait(page.getByRole("heading", { name: "已安装", exact: true }));
-  await page.getByRole("button", { name: "默认 Agent", exact: true }).click();
-  await page.getByRole("menuitem", { name: "空白终端", exact: true }).click();
-  assert.equal((await client.call("board.get", {})).defaultProvider, "blank-terminal");
-  await page.getByRole("button", { name: "默认 Agent", exact: true }).click();
-  await page.getByRole("menuitem", { name: "自动", exact: true }).click();
+  assert.equal(await page.getByRole("heading", { name: "默认打开方式", exact: true }).count(), 0);
   if (process.env.AGENTBOARD2_TEST_PROVIDER_SCREENSHOT) {
-    await page.getByRole("heading", { name: "默认打开方式", exact: true }).scrollIntoViewIfNeeded();
+
     await page.getByRole("button", { name: "刷新已安装 Agent", disabled: false }).waitFor({ timeout: 45_000 });
     await page.screenshot({ path: process.env.AGENTBOARD2_TEST_PROVIDER_SCREENSHOT });
   }

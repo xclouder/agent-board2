@@ -36,7 +36,7 @@ export const PromptField = forwardRef<PromptFieldHandle, FieldProps>(function Pr
   return <View style={styles.frame}>
     {children}
     {Platform.OS === "web"
-      ? <textarea ref={web} aria-label={label} value={value} rows={2} placeholder="向 Agent 发送消息 · @ 文件 · / 命令"
+      ? <textarea ref={web} aria-label={label} value={value} rows={2} placeholder="随心输入，@ 引用文件，/ 使用命令"
         onChange={(event) => { change(event.currentTarget.value); caret(event.currentTarget.selectionStart); }}
         onSelect={(event) => caret(event.currentTarget.selectionStart)}
         onKeyDown={(event) => {
@@ -55,11 +55,11 @@ export const PromptField = forwardRef<PromptFieldHandle, FieldProps>(function Pr
           receive(Array.from(event.clipboardData.files));
         }}
         style={{ fontFamily: "inherit", fontSize: 14, lineHeight: 1.5, minHeight: 54, maxHeight: 200,
-          width: "100%", boxSizing: "border-box", resize: "vertical", border: 0, padding: "7px 4px",
+          width: "100%", boxSizing: "border-box", fieldSizing: "content", resize: "none", border: 0, padding: "5px 7px",
           outlineColor: palette.accent, color: palette.ink, background: palette.paper }} />
       : <TextInput ref={native} accessibilityLabel={label} value={value} multiline autoCapitalize="none"
         textAlignVertical="top" placeholderTextColor={palette.muted}
-        placeholder="向 Agent 发送消息 · @ 文件 · / 命令" style={styles.native}
+        placeholder="随心输入，@ 引用文件，/ 使用命令" style={styles.native}
         onChangeText={change} onSelectionChange={({ nativeEvent }) => caret(nativeEvent.selection.start)}
         onKeyPress={({ nativeEvent }) => {
           if (nativeEvent.key === "Escape") keys("Escape", { shift: false, command: false });

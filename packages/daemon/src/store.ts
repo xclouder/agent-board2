@@ -16,6 +16,10 @@ export interface StoredTask {
   epoch?: number;
   pendingRewind?: { target: string; originalTail: string; retainedTail: string | null };
   sessionId?: string;
+  sessionFromHistory?: true;
+  sessionOpenedEpoch?: number;
+  sessionContextUntil?: number;
+  sessionContextPending?: true;
   sessionAccountId?: string;
   sessionAuthority?: string;
 }
