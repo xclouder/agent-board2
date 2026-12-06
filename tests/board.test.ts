@@ -281,6 +281,23 @@ test.each(["codex", "antigravity", "cursor", "codebuddy"])("%s supports the comp
   await expect(after.call("task.message", { taskId: task.id, text: "unexpected" })).rejects.toThrow();
 });
 
+test.each([
+  ["codex", "Fixture model"],
+  ["cursor", "Fixture Cursor model"],
+  ["codebuddy", "Fixture ACP model"],
+])("lists %s models without creating a board conversation", async (providerId, label) => {
+  const daemon = await start();
+  const client = await connect(daemon.connection.direct);
+  await client.call("provider.set", { providerId, config: {
+    command: process.execPath, args: [fixture, providerId], env: { FIXTURE_MODEL_CATALOG: "1" },
+  } });
+  const result = await client.call("provider.models", { providerId });
+  expect(result.choices).toContainEqual({ id: "fixture-model", label });
+  const snapshot = await client.call("board.get", {});
+  expect(snapshot.capabilities?.providerModels).toBe(true);
+  expect(snapshot.chats).toEqual([]);
+});
+
 test("persists Provider defaults and overrides without exposing secret values or restarting live chats", async () => {
   const home = scratch();
   const cwd = scratch();

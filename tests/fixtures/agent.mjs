@@ -76,7 +76,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   switch (method) {
     case "initialize":
       respond(id, codex ? {} : {
-        protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } },
+        protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, ...(process.env.FIXTURE_MODEL_CATALOG === "1" && { delete: {} }) } },
         authMethods: ["oauth-personal", "oauth-business", "gemini-api-key", "agent-platform"].map((method) => ({ id: method })),
       });
       break;
@@ -95,6 +95,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       respond(id, { sessions: nativeRows().map((row) => ({
         sessionId: row.id, title: row.name, cwd: row.cwd, updatedAt: new Date(row.updatedAt * 1000).toISOString(),
       })) });
+      break;
+    case "cursor/list_available_models":
+      respond(id, { models: [{ value: "fixture-model", name: "Fixture Cursor model" }] });
       break;
     case "model/list":
       respond(id, { data: [{ model: "fixture-model", displayName: "Fixture model",
@@ -116,7 +119,20 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       create(); respond(id, { thread: { id: sessionId } });
       break;
     case "thread/resume": resume(params.threadId); respond(id, { thread: { id: sessionId, turns: nativeTurns(sessionId) } }); break;
-    case "session/new": create(); respond(id, { sessionId }); break;
+    case "session/new":
+      create();
+      respond(id, {
+        sessionId,
+        ...(process.env.FIXTURE_MODEL_CATALOG === "1" && { configOptions: [
+          { id: "engine", name: "Engine", category: "model", type: "select", currentValue: "fixture-model",
+            options: [{ value: "fixture-model", name: "Fixture ACP model" }] },
+        ] }),
+      });
+      break;
+    case "session/delete":
+      if (params.sessionId !== sessionId) process.exit(2);
+      respond(id, {});
+      break;
     case "session/load":
       resume(params.sessionId);
       for (const event of nativeTurns(sessionId).flatMap((turn) => turn.items)) {

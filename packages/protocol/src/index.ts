@@ -52,6 +52,7 @@ export type ChatAttachment = z.infer<typeof chatAttachment>;
 
 export interface AgentOption {
   id: string;
+  category?: "model";
   label: string;
   current?: string;
   choices: Array<{ id: string; label: string }>;
@@ -177,7 +178,7 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; relaySettings?: boolean };
+  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; relaySettings?: boolean };
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
 }
@@ -256,6 +257,7 @@ export const requests = {
   "project.add": z.object({ name: label.optional(), path: text }),
   "provider.set": z.object({ providerId: id, config: providerConfig }),
   "provider.detect": z.object({ providerId: id.optional() }),
+  "provider.models": z.object({ providerId: id }),
   "provider.default": z.object({ providerId: id.optional() }),
   "provider.defaults": providerDefaults,
   "provider.environment": z.object({
@@ -301,6 +303,7 @@ export interface Results {
   "project.add": Project;
   "provider.set": ProviderInfo;
   "provider.detect": ProviderInfo[];
+  "provider.models": Pick<AgentOption, "choices" | "current">;
   "provider.default": ProviderInfo[];
   "provider.defaults": ProviderDefaults;
   "provider.environment": ProviderInfo;

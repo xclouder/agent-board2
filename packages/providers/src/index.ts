@@ -113,6 +113,9 @@ export function chatApprovalModes(providerId: string): { automatic: boolean; acc
   };
 }
 
+export { listAcpModels } from "./acp.js";
+export { listAgyModels } from "./agy-models.js";
+export { listCodexModels } from "./codex.js";
 export { probeProvider, resolveExecutable } from "./probe.js";
 export { listNativeConversations } from "./history.js";
 export { fileConversations } from "./file-history.js";

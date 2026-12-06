@@ -145,7 +145,10 @@ try {
   await wait(page.getByText(/fixture session.*Submit the revised result/u));
   await page.getByRole("button", { name: "验收完成", exact: true }).click();
   await wait(page.getByRole("button", { name: "关闭页签 Desktop workflow" }));
+  await client.call("provider.defaults", { surface: "cli" });
+  await client.call("provider.default", { providerId: "blank-terminal" });
   await page.getByRole("button", { name: "＋ 对话", exact: true }).click();
+  assert.equal(await page.getByText("空白终端", { exact: true }).count(), 0);
   await page.getByRole("button", { name: "打开会话", exact: true }).click();
   await page.getByLabel("继续对话", { exact: true }).fill("Standalone conversation");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
@@ -169,18 +172,19 @@ try {
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await wait(page.getByRole("heading", { name: "新 Agent", exact: true }));
   await wait(page.getByRole("heading", { name: "已安装", exact: true }));
+  assert.equal(await page.getByRole("heading", { name: "默认打开方式", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Codex CLI", exact: true }).count(), 0);
   await page.getByRole("button", { name: "默认 Agent", exact: true }).click();
-  await page.getByRole("menuitem", { name: "空白终端", exact: true }).click();
-  assert.equal((await client.call("board.get", {})).defaultProvider, "blank-terminal");
-  await page.getByRole("button", { name: "默认 Agent", exact: true }).click();
+  await wait(page.getByRole("menuitem", { name: "自动", exact: true }));
+  assert.equal(await page.getByRole("menuitem", { name: "空白终端", exact: true }).count(), 0);
   await page.getByRole("menuitem", { name: "自动", exact: true }).click();
-  if (process.env.AGENTBOARD2_TEST_PROVIDER_SCREENSHOT) {
-    await page.getByRole("heading", { name: "默认打开方式", exact: true }).scrollIntoViewIfNeeded();
-    await page.getByRole("button", { name: "刷新已安装 Agent", disabled: false }).waitFor({ timeout: 45_000 });
-    await page.screenshot({ path: process.env.AGENTBOARD2_TEST_PROVIDER_SCREENSHOT });
-  }
   await page.getByRole("button", { name: "显示 Codex 详情", exact: true }).click();
   await wait(page.getByLabel("命令", { exact: true }));
+  await page.getByRole("button", { name: "检测 Codex 的可用模型", exact: true }).click();
+  await wait(page.getByText("Fixture model · fixture-model", { exact: true }));
+  if (process.env.AGENTBOARD2_TEST_PROVIDER_SCREENSHOT) {
+    await page.screenshot({ path: process.env.AGENTBOARD2_TEST_PROVIDER_SCREENSHOT });
+  }
   await page.getByLabel("新环境变量名称", { exact: true }).fill("DESKTOP_TEST");
   await page.getByLabel("DESKTOP_TEST", { exact: true }).fill("fixture value");
   await page.getByRole("button", { name: "保存", exact: true, disabled: false }).click();

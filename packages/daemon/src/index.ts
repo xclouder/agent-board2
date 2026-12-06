@@ -112,6 +112,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "project.add": (input: unknown) => board.addProject(requests["project.add"].parse(input)),
       "provider.set": (input: unknown) => board.setProvider(requests["provider.set"].parse(input)),
       "provider.detect": (input: unknown) => board.detect(requests["provider.detect"].parse(input).providerId),
+      "provider.models": (input: unknown, _owner: string, signal: AbortSignal) =>
+        board.listModels(requests["provider.models"].parse(input).providerId, signal),
       "provider.default": (input: unknown) => board.setDefault(requests["provider.default"].parse(input).providerId),
       "provider.defaults": (input: unknown) => board.setProviderDefaults(requests["provider.defaults"].parse(input)),
       "provider.environment": (input: unknown) => board.setProviderEnvironment(requests["provider.environment"].parse(input)),

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { BackHandler, Keyboard, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { pairingLinkPrefix, stages, type Project, type Stage, type Task } from "@agentboard2/protocol";
-import { ChatWorkspace, preferredProvider } from "./ChatWorkspace";
+import { canChat, ChatWorkspace, preferredProvider } from "./ChatWorkspace";
 import { desktopBridge } from "./connectionStorage";
 import { BoardForm, ChoiceList, type FormName } from "./forms";
 import { SettingsPanel, useReleaseUpdates } from "./SettingsPanel";
@@ -237,9 +237,9 @@ function TodoDetail({ selection, close, fleet, openChat }: {
 }) {
   const machine = fleet.machines.find(({ key }) => key === selection.machine);
   const task = machine?.snapshot?.tasks.find(({ id }) => id === selection.task);
-  const providers = machine?.snapshot?.providers.filter(({ enabled }) => enabled) ?? [];
+  const providers = machine?.snapshot?.providers.filter(canChat) ?? [];
   const [provider, setProvider] = useState("");
-  const selected = provider || (machine && preferredProvider(machine)?.id);
+  const selected = providers.find(({ id }) => id === provider)?.id ?? (machine && preferredProvider(machine)?.id);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   if (!task || !machine) return null;

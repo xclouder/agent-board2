@@ -157,10 +157,11 @@ try {
     await shell("input", "swipe", Math.round(width / 2), Math.round(height * 0.73),
       Math.round(width / 2), Math.round(height * 0.34), "350");
   }
+  await until(async () => (await pc.call("board.get", {})).providers.some(({ id, detection }) => id === "codex" && detection?.chat),
+    "the Codex Chat provider on Windows", 60_000);
   await tap("默认 Agent", (node) => node.clickable === "true");
-  await tap("空白终端");
-  console.log("Android selected Blank Terminal");
-  await until(async () => (await pc.call("board.get", {})).defaultProvider === "blank-terminal",
+  await tap("Codex");
+  await until(async () => (await pc.call("board.get", {})).defaultProvider === "codex",
     "the default Agent setting on Windows");
   await tap("默认 Agent", (node) => node.clickable === "true");
   await tap("自动");

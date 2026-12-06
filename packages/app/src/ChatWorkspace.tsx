@@ -40,8 +40,12 @@ async function writeDraft(key: string, draft: Draft): Promise<void> {
   }
 }
 
+export function canChat(provider: NonNullable<Machine["snapshot"]>["providers"][number]) {
+  return provider.enabled && provider.detection?.chat !== false;
+}
+
 export function preferredProvider(machine: Machine) {
-  const available = machine.snapshot?.providers.filter((provider) => provider.enabled) ?? [];
+  const available = machine.snapshot?.providers.filter(canChat) ?? [];
   return available.find((provider) => provider.default) ??
     available.find((provider) => provider.detection?.installed) ?? available[0];
 }
@@ -90,12 +94,8 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
   }, [key, tabs, ready]);
 
   const selected = chats.find((task) => task.id === tabs.selected);
-  const blank = provider === "blank-terminal" || (!provider && machine.snapshot?.defaultProvider === "blank-terminal");
-  const launchable = usable.filter((item) => !item.detection || item.detection.installed &&
-    (item.surface === "cli" ? item.terminal : item.detection.chat));
-  const activeProvider = launchable.find(({ id }) => id === provider) ??
-    launchable.find((item) => item.default) ?? launchable.find((item) => item.detection?.installed) ?? launchable[0];
-  const activeProviderId = blank ? "blank-terminal" : activeProvider?.id;
+  const launchable = usable.filter(canChat);
+  const activeProviderId = (launchable.find(({ id }) => id === provider) ?? preferredProvider(machine))?.id;
   function closeTab(id: string) {
     setTabs((current) => {
       const index = current.ids.indexOf(id);
@@ -112,7 +112,6 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
       const task = await client().call("chat.create", { projectId: project.id, providerId: activeProviderId });
       setTabs((current) => newTab(current, task.id));
       setCreating(false);
-      if (blank || activeProvider?.surface === "cli") await client().call("chat.terminal.open", { taskId: task.id });
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
   }
@@ -162,9 +161,9 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
         <Text style={styles.hint}>选择 Agent 开始新的会话，或从此项目的会话历史继续。</Text>
       </View>}
     {creating && <Dialog title="新建对话" close={() => setCreating(false)}>
-      <ChoiceList options={[...launchable.map(({ id, name }) => ({ id, label: name })), { id: "blank-terminal", label: "空白终端" }]}
+      <ChoiceList options={launchable.map(({ id, name }) => ({ id, label: name }))}
         selected={activeProviderId ?? ""} onChange={setProvider} />
-      {!usable.length && <Text style={styles.hint}>请先在设置里启用 Provider。</Text>}
+      {!launchable.length && <Text style={styles.hint}>请先在设置里启用支持 Chat 的 Provider。</Text>}
       <ErrorText error={error} />
       <Button kind="primary" disabled={!activeProviderId || busy || machine.status !== "online"} onPress={() => void create()}>打开会话</Button>
     </Dialog>}
@@ -296,7 +295,6 @@ function ChatView({ task: currentTask, machine, fleet, compact, chooseCliHistory
   const [rename, setRename] = useState<string>();
   const [refs, setRefs] = useState<string[]>([]);
   const [answer, setAnswer] = useState("");
-  const [terminalInput, setTerminalInput] = useState("");
   const commandCatalogRequested = useRef(false);
   const transcript = useRef<ScrollView>(null);
   const calls = useRef(fleet);
@@ -382,13 +380,11 @@ function ChatView({ task: currentTask, machine, fleet, compact, chooseCliHistory
           {task.controls?.context ? ` · ${task.controls.context.used}/${task.controls.context.total}` : ""}</Text>
       </View>
       <Button label="重命名会话" onPress={() => setRename(task.title)}>重命名</Button>
-      <Button disabled={busy || !online || task.active} onPress={() => void act(async () => {
-        if (terminal) {
-          const updated = await client().call("chat.terminal.close", { taskId: task.id });
+      {(terminal || task.nativeConversationPending) && <Button disabled={busy || !online || task.active}
+        onPress={() => void act(async () => {
+          const updated = terminal ? await client().call("chat.terminal.close", { taskId: task.id }) : task;
           if (updated.nativeConversationPending) chooseCliHistory(updated);
-        } else if (task.nativeConversationPending) chooseCliHistory(task);
-        else await client().call("chat.terminal.open", { taskId: task.id });
-      })}>{terminal && blankTerminal ? "关闭终端" : terminal || task.nativeConversationPending ? "继续聊天" : "终端"}</Button>
+        })}>{blankTerminal ? "关闭终端" : "继续聊天"}</Button>}
     </View>
     <ScrollView ref={transcript} style={{ flex: 1 }} contentContainerStyle={styles.transcript}
       onContentSizeChange={() => transcript.current?.scrollToEnd({ animated: false })}>
@@ -400,16 +396,6 @@ function ChatView({ task: currentTask, machine, fleet, compact, chooseCliHistory
     <View style={styles.composer}>
       {!online && <Text style={styles.hint}>机器离线，显示最近同步的对话。</Text>}
       <ErrorText error={error ?? task.error} />
-      {terminal && <>
-        <Field label="终端输入" value={terminalInput} onChange={setTerminalInput} />
-        <View style={styles.actions}>
-          <Button disabled={!online} onPress={() => void act(async () => {
-            await client().call("chat.terminal.input", { taskId: task.id, text: terminalInput + "\r" });
-            setTerminalInput("");
-          })}>送入终端</Button>
-          <Button disabled={!online} onPress={() => void act(() => client().call("chat.terminal.input", { taskId: task.id, text: "\x03" }))}>Ctrl+C</Button>
-        </View>
-      </>}
       {permission && !terminal && <View style={styles.permission}>
         <Text style={styles.label}>{permission.title}</Text>
         {permission.allowText && <Field label="回复 Agent 提问" value={answer} onChange={setAnswer} />}

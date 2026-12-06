@@ -100,7 +100,8 @@ async function waitForDaemonExit(pid) {
 }
 
 function supportsCurrentDesktop(snapshot) {
-  return snapshot.capabilities?.providerSettings === true && snapshot.capabilities?.relaySettings === true;
+  return snapshot.capabilities?.providerSettings === true && snapshot.capabilities?.relaySettings === true &&
+    snapshot.capabilities?.providerModels === true;
 }
 
 async function ensureDaemon() {

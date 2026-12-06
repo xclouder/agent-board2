@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdtemp, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
   AgentControls, ChatAttachment, Conversation, Message, Params, PermissionRequest, ProviderInfo, ServerFrame, Snapshot, Task,
 } from "@agentboard2/protocol";
-import { chatApprovalModes, fileConversations, listNativeConversations, probeProvider, terminalApprovalArgs, type AgentSession, type Launch, type ProviderPlugin } from "@agentboard2/providers";
+import { chatApprovalModes, fileConversations, listAcpModels, listAgyModels, listCodexModels, listNativeConversations, probeProvider, terminalApprovalArgs, type AgentSession, type Launch, type ProviderPlugin } from "@agentboard2/providers";
 import { AntigravityAccount } from "./antigravity-account.js";
 import { Store, type StoredTask } from "./store.js";
 import { Accounts } from "./accounts.js";
@@ -83,7 +84,7 @@ export class Board {
   snapshot(): Snapshot {
     return {
       host: this.host,
-      capabilities: { providerDetection: true, providerSettings: true },
+      capabilities: { providerDetection: true, providerSettings: true, providerModels: true },
       providerDefaults: this.store.state.providerDefaults,
       defaultProvider: this.store.state.defaultProvider,
       projects: this.store.state.projects,
@@ -156,6 +157,29 @@ export class Board {
     this.track(detection.then(() => undefined));
     await detection;
     return [...this.providers.values()].map((plugin) => this.providerInfo(plugin));
+  }
+
+  listModels(providerId: string, peer: AbortSignal) {
+    const listing = this.queryModels(providerId, peer);
+    this.track(listing.then(() => undefined, () => undefined));
+    return listing;
+  }
+
+  private async queryModels(providerId: string, peer: AbortSignal) {
+    const plugin = this.provider(providerId);
+    const provider = this.providerInfo(plugin);
+    const signal = AbortSignal.any([peer, this.lifetime.signal, AbortSignal.timeout(25_000)]);
+    signal.throwIfAborted();
+    const cwd = await mkdtemp(join(tmpdir(), "agentboard2-models-"));
+    try {
+      const accountId = this.accounts.status(plugin).selected;
+      const launch = await this.prepareLaunch(plugin, provider, cwd, accountId);
+      signal.throwIfAborted();
+      if (plugin.native === "codex") return await listCodexModels(launch, signal);
+      if (providerId === "antigravity") return await listAgyModels(launch, signal);
+      if (plugin.native === "acp") return await listAcpModels(providerId, launch, signal);
+      throw new Error("此 Provider 没有提供模型检测接口。");
+    } finally { await rm(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {}); }
   }
 
   setDefault(providerId?: string): ProviderInfo[] {

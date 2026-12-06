@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Linking, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from "react-native";
-import type { ProviderApproval, ProviderConfig, ProviderInfo } from "@agentboard2/protocol";
+import type { ProviderApproval, ProviderConfig, ProviderInfo, Results } from "@agentboard2/protocol";
 import { desktopBridge } from "./connectionStorage";
 import { Button, ErrorText, palette } from "./ui";
 import type { Machine, useFleet } from "./useFleet";
@@ -61,48 +61,8 @@ const permissionItems: Array<{ id: ProviderApproval; label: string }> = [
   { id: "manual", label: "询问我" }, { id: "automatic", label: "代我审批" },
   { id: "full-access", label: "完全访问" }, { id: "own", label: "各 Agent 自己的设置" },
 ];
-const surfaces = [{ id: "chat", label: "Chat" }, { id: "cli", label: "CLI" }] as const;
 const labelFor = (items: Option[], value: string) => items.find(({ id }) => id === value)?.label ?? value;
 const providerOptions = [...permissionItems, { id: "inherit", label: "使用全局设置" }];
-
-function SurfaceTiles({ value, disabled, onSelect }: {
-  value: "chat" | "cli"; disabled: boolean; onSelect(surface: "chat" | "cli"): void;
-}) {
-  const { width } = useWindowDimensions();
-  return <View accessibilityRole="radiogroup" accessibilityLabel="默认打开方式"
-    style={[ui.tiles, width < 850 && { flexDirection: "column" }]}>
-    {surfaces.map(({ id }) => {
-      const selected = value === id;
-      const chat = id === "chat";
-      const title = chat ? "Chat" : "终端";
-      return <Pressable key={id} accessibilityRole="radio" accessibilityLabel={title}
-        accessibilityState={{ checked: selected, disabled }} disabled={disabled}
-        onPress={() => onSelect(id)} style={[ui.tile, selected && ui.tileSelected]}>
-        <View accessible={false} importantForAccessibility="no-hide-descendants" style={ui.preview}>
-          <View style={[ui.previewWindow, !chat && { backgroundColor: palette.dark }]}>
-            <Text style={ui.previewTab}>Codex  ×   ＋</Text>
-            <View style={ui.previewBody}>
-              {chat ? <>
-                <Text style={ui.previewBubble}>这个项目如何运行？</Text>
-                <Text style={ui.previewText}>读取 README.md</Text>
-                <Text style={ui.previewText}>先安装依赖，再运行开发命令。</Text>
-              </> : <>
-                <Text style={ui.previewTerminal}>$ codex</Text>
-                <Text style={ui.previewTerminal}>› 这个项目如何运行？</Text>
-                <Text style={ui.previewTerminal}>  Read README.md</Text>
-              </>}
-            </View>
-            <Text style={[ui.previewInput, !chat && { color: palette.onDark, borderColor: palette.dark2 }]}>
-              {chat ? "输入消息                                        ↑" : "›  输入指令"}
-            </Text>
-          </View>
-        </View>
-        <Text style={ui.label}>{selected ? "◉  " : "○  "}{title}</Text>
-        <Text style={ui.hint}>{chat ? "支持富文本、可视化和图片。" : "使用每个 Agent 自己的 CLI。"}</Text>
-      </Pressable>;
-    })}
-  </View>;
-}
 
 export function openProviderLink(url: string) {
   return desktopBridge ? desktopBridge.openExternal(url) : Linking.openURL(url);
@@ -123,10 +83,11 @@ export function ProviderCatalog({ machine, client }: { machine: Machine; client(
   const available = providers.filter((item) => !item.detection?.installed);
   const pending = !providers.some((item) => item.detection);
   const defaults = snapshot?.providerDefaults;
-  const selected = snapshot?.defaultProvider ?? providers.find((item) => item.default)?.id ?? "auto";
+  const savedDefault = snapshot?.defaultProvider ?? providers.find((item) => item.default)?.id;
+  const selected = savedDefault && savedDefault !== "blank-terminal" ? savedDefault : "auto";
   const defaultOptions = [
-    { id: "auto", label: "自动" }, { id: "blank-terminal", label: "空白终端" },
-    ...providers.filter((item) => (item.enabled && item.detection?.installed) || item.id === selected)
+    { id: "auto", label: "自动" },
+    ...providers.filter((item) => (item.enabled && item.detection?.chat) || item.id === selected)
       .map(({ id, name }) => ({ id, label: name })),
   ];
   const detection = useRef(0);
@@ -159,15 +120,12 @@ export function ProviderCatalog({ machine, client }: { machine: Machine; client(
   const rows = (items: ProviderInfo[]) => items.map((item) => <ProviderRow key={item.id} item={item}
     enabled={enabled} expanded={expanded[item.id] ?? false}
     toggle={() => setExpanded((previous) => ({ ...previous, [item.id]: !previous[item.id] }))}
-    client={client} onRefresh={refresh} historyHome={defaults?.codexHistoryHome ?? ""} />);
+    client={client} onRefresh={refresh} historyHome={defaults?.codexHistoryHome ?? ""}
+    canDetectModels={snapshot?.capabilities?.providerModels === true} />);
 
   return <View style={ui.page}>
     {!online && <ErrorText error={machine.error ?? "正在连接 Agent 主机…"} />}
     {online && !supported && <ErrorText error="这台机器的 daemon 版本过旧。更新并重启 daemon 后会自动重新连接。" />}
-    <SettingsGroup title="默认打开方式" description="选择在此机器上打开新 Agent 的方式。">
-      <SurfaceTiles value={defaults?.surface ?? "chat"} disabled={!enabled}
-        onSelect={(surface) => void client().call("provider.defaults", { surface }).catch(report)} />
-    </SettingsGroup>
     <SettingsGroup title="新 Agent" description="所选主机上新 Agent 的默认设置。">
       <View style={ui.groupRow}>
         <Text style={ui.label}>默认 Agent</Text>
@@ -212,24 +170,14 @@ export function ProviderCatalog({ machine, client }: { machine: Machine; client(
   </View>;
 }
 
-function Segments({ label, value, disabled, onSelect }: {
-  label: string; value: string; disabled?: boolean; onSelect(value: "chat" | "cli"): void;
-}) {
-  return <View style={ui.segments}>{surfaces.map(({ id, label: title }) => <Pressable key={id}
-    accessibilityRole="button" accessibilityLabel={`${label} ${title}`} accessibilityState={{ selected: value === id }}
-    disabled={disabled} onPress={() => onSelect(id)} style={[ui.segment, value === id && ui.selected]}>
-    <Text style={[ui.label, value === id && { color: palette.accent }]}>{title}</Text>
-  </Pressable>)}</View>;
-}
-
-function ProviderRow({ item, enabled, expanded, toggle, client, onRefresh, historyHome }: {
+function ProviderRow({ item, enabled, expanded, toggle, client, onRefresh, historyHome, canDetectModels }: {
   item: ProviderInfo; enabled: boolean; expanded: boolean; toggle(): void;
-  client(): SettingsClient; onRefresh(): Promise<void>; historyHome: string;
+  client(): SettingsClient; onRefresh(): Promise<void>; historyHome: string; canDetectModels: boolean;
 }) {
   const [error, setError] = useState<string>();
   const installed = item.detection?.installed === true;
   const label = item.name;
-  const info = [item.command, ...(item.launchArgs ?? []), ...item.envKeys].join(" ");
+  const info = [item.command, ...item.envKeys].join(" ");
   const permissions = providerOptions.filter(({ id }) => id !== "automatic" || item.automaticApproval);
   if (item.acceptEditsApproval) permissions.splice(2, 0, { id: "accept-edits", label: "接受编辑" });
   const update = (config: ProviderConfig) => {
@@ -247,8 +195,6 @@ function ProviderRow({ item, enabled, expanded, toggle, client, onRefresh, histo
         </View>
       </Pressable>
       <View style={ui.rowActions}>
-        {installed && item.terminal && item.detection?.chat && <Segments label={label}
-          value={item.surface ?? "chat"} disabled={!enabled || !item.enabled} onSelect={(surface) => update({ surface })} />}
         <Switch accessibilityLabel={`${label} 可用性`} value={item.enabled} disabled={!enabled}
           thumbColor={palette.paper} trackColor={{ true: palette.accent, false: palette.edge }}
           onValueChange={(value) => update({ enabled: value })} />
@@ -272,10 +218,7 @@ function ProviderRow({ item, enabled, expanded, toggle, client, onRefresh, histo
           void onRefresh();
         }} />
       {installed ? <>
-        <InlineField label="CLI 参数" value={(item.launchArgs ?? []).map(formatArgument).join(" ")} disabled={!enabled}
-          placeholder="默认 CLI 参数" onSave={async (value) => {
-            await client().call("provider.set", { providerId: item.id, config: { launchArgs: parseArguments(value) } });
-          }} />
+        <ProviderModels providerId={item.id} name={label} client={client} enabled={enabled} supported={canDetectModels} />
         {item.detection?.chat && <InlineField label="Chat 启动参数" disabled={!enabled}
           value={JSON.stringify(item.args) === JSON.stringify(item.defaultArgs) ? "" : item.args.map(formatArgument).join(" ")}
           placeholder={item.defaultArgs?.map(formatArgument).join(" ")} onSave={async (value) => {
@@ -291,6 +234,38 @@ function ProviderRow({ item, enabled, expanded, toggle, client, onRefresh, histo
       </> : <Text style={ui.hint}>如果 {label} 安装在 PATH 之外，请填写该主机上可执行文件的完整路径。</Text>}
     </View>}
     <ErrorText error={error} />
+  </View>;
+}
+
+function ProviderModels({ providerId, name, client, enabled, supported }: {
+  providerId: string; name: string; client(): SettingsClient; enabled: boolean; supported: boolean;
+}) {
+  const [models, setModels] = useState<Results["provider.models"]>();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+
+  async function detect() {
+    setPending(true);
+    setError(undefined);
+    setModels(undefined);
+    try { setModels(await client().call("provider.models", { providerId })); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+    finally { setPending(false); }
+  }
+
+  return <View style={ui.field}>
+    <View style={ui.subtitle}>
+      <Text style={ui.label}>可用模型</Text>
+      <Button label={`检测 ${name} 的可用模型`} disabled={!enabled || !supported || pending}
+        onPress={() => void detect()}>{pending ? "正在检测…" : models ? "重新检测" : "检测可用模型"}</Button>
+    </View>
+    {!supported && enabled && <Text style={ui.hint}>此主机需要更新 daemon 才能检测模型。</Text>}
+    <ErrorText error={error} />
+    {models && (models.choices.length ? <View style={ui.modelList}>
+      {models.choices.map(({ id, label }) => <Text key={id} style={ui.hint}>
+        {label}{label === id ? "" : ` · ${id}`}{id === models.current ? "（当前）" : ""}
+      </Text>)}
+    </View> : <Text style={ui.hint}>该 Provider 未返回可用模型列表。</Text>)}
   </View>;
 }
 
@@ -375,17 +350,6 @@ export const ui = StyleSheet.create({
   title: { color: palette.ink, fontSize: 14, fontWeight: "700" },
   label: { color: palette.ink, fontSize: 13, fontWeight: "600" },
   hint: { color: palette.secondary, fontSize: 12, lineHeight: 17 },
-  tiles: { flexDirection: "row", gap: 14, paddingHorizontal: 12, paddingBottom: 12 },
-  tile: { flex: 1, gap: 6, padding: 9, borderRadius: 10, borderWidth: 1, borderColor: palette.edge },
-  tileSelected: { borderColor: palette.accent },
-  preview: { height: 160, padding: 8, backgroundColor: palette.canvas, borderRadius: 7 },
-  previewWindow: { flex: 1, borderWidth: 1, borderColor: palette.edge, backgroundColor: palette.paper, borderRadius: 6, overflow: "hidden" },
-  previewTab: { padding: 5, color: palette.ink, backgroundColor: palette.accentSoft, fontSize: 10 },
-  previewBody: { gap: 5, flex: 1, justifyContent: "center", paddingHorizontal: 8, paddingVertical: 5 },
-  previewText: { color: palette.secondary, fontSize: 10 },
-  previewBubble: { alignSelf: "flex-end", color: palette.ink, fontSize: 10, backgroundColor: palette.accentSoft, borderRadius: 6, padding: 5 },
-  previewTerminal: { color: palette.onDark, fontSize: 10, fontFamily: desktopBridge ? "Consolas" : "monospace" },
-  previewInput: { margin: 5, borderRadius: 5, borderWidth: 1, borderColor: palette.edge, color: palette.muted, fontSize: 10, padding: 5 },
   subtitle: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 },
   inventory: { gap: 0 },
   inventoryHeader: { flexDirection: "row", alignItems: "center", gap: 8, padding: 9, marginTop: 8, backgroundColor: palette.canvas },
@@ -397,13 +361,12 @@ export const ui = StyleSheet.create({
     borderColor: palette.edge, backgroundColor: palette.canvas, color: palette.accent, fontWeight: "800", fontSize: 12 },
   command: { color: palette.muted, fontSize: 11, marginTop: 3, fontFamily: desktopBridge ? "Consolas" : "monospace" },
   rowActions: { marginLeft: "auto", flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4 },
-  segments: { flexDirection: "row", padding: 2, borderRadius: 7, borderWidth: 1, borderColor: palette.edge, backgroundColor: palette.canvas },
-  segment: { paddingHorizontal: 7, paddingVertical: 5, borderRadius: 5 },
   selected: { backgroundColor: palette.accentSoft },
   details: { gap: 8, paddingTop: 5, paddingBottom: 9, paddingLeft: 39, paddingRight: 9 },
   notice: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap",
     borderWidth: 1, borderStyle: "dashed", borderColor: palette.edge, borderRadius: 7, padding: 9 },
   field: { gap: 3 },
+  modelList: { gap: 4, padding: 8, backgroundColor: palette.canvas, borderRadius: 6 },
   editLine: { flexDirection: "row", alignItems: "center", gap: 6 },
   input: { minHeight: 33, color: palette.ink, flex: 1, minWidth: 90, paddingHorizontal: 8,
     backgroundColor: palette.paper, borderColor: palette.edge, borderWidth: 1, borderRadius: 6 },
