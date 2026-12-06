@@ -59,6 +59,8 @@ defmodule AgentBoard2Relay.Config do
     {:ownership_target, "local", "AGENTBOARD2_RELAY_OWNERSHIP_TARGET", :string},
     {:reroute_header, "x-reroute-target", "AGENTBOARD2_RELAY_REROUTE_HEADER", :string},
     {:minimum_cluster_size, 1, "AGENTBOARD2_RELAY_MIN_CLUSTER_SIZE", {:integer, 1..1_000}},
+    {:groups_file, nil, "AGENTBOARD2_RELAY_GROUPS_FILE", :optional_string},
+    {:groups_create_key, nil, "AGENTBOARD2_RELAY_GROUPS_CREATE_KEY", :optional_string},
     {:cluster_query, nil, "AGENTBOARD2_RELAY_CLUSTER_QUERY", :optional_string},
     {:cluster_nodes, [], "AGENTBOARD2_RELAY_CLUSTER_NODES", :nodes},
     {:node_name, nil, "RELEASE_NODE", :optional_string},
@@ -67,7 +69,17 @@ defmodule AgentBoard2Relay.Config do
 
   # The listener address, the acceptor pool and the node identity exist once per
   # VM. `ip` is the parsed `host`. DNSCluster takes its query only when it starts.
-  @boot_only [:host, :ip, :port, :acceptors, :cluster_query, :node_name, :cookie]
+  @boot_only [
+    :host,
+    :ip,
+    :port,
+    :acceptors,
+    :cluster_query,
+    :node_name,
+    :cookie,
+    :groups_file,
+    :groups_create_key
+  ]
 
   defstruct [
     {:ip, {127, 0, 0, 1}} | Enum.map(@settings, fn {field, default, _, _} -> {field, default} end)
@@ -160,6 +172,14 @@ defmodule AgentBoard2Relay.Config do
         {:error,
          "#{name.(:delivery_timeout_ms)} must be lower than #{name.(:transport_send_timeout_ms)}"}
 
+      (config.groups_file || config.groups_create_key) &&
+          not valid_groups_create_key?(config.groups_create_key) ->
+        {:error, "#{name.(:groups_create_key)} must be 16 to 256 UTF-8 bytes"}
+
+      config.groups_file &&
+          (config.cluster_query || config.cluster_nodes != [] || config.minimum_cluster_size > 1) ->
+        {:error, "#{name.(:groups_file)} requires a standalone Relay"}
+
       config.oom_min_available_percent > config.oom_recovery_available_percent ->
         {:error,
          "#{name.(:oom_recovery_available_percent)} must not be lower than #{name.(:oom_min_available_percent)}"}
@@ -168,6 +188,9 @@ defmodule AgentBoard2Relay.Config do
         :ok
     end
   end
+
+  defp valid_groups_create_key?(key),
+    do: is_binary(key) and byte_size(key) in 16..256 and String.valid?(key)
 
   for {field, _default, variable, rule} <- @settings do
     defp variable(unquote(field)), do: unquote(variable)

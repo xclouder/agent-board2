@@ -40,6 +40,17 @@ CLI 输出 JSON。用 `npm run cli -- --help` 查看任务、对话和 Provider 
 
 默认数据目录为用户目录下的 `.agentboard2`，可用环境变量 `AGENTBOARD2_HOME` 修改。常用的本机启动选项可以写入数据目录的 `settings.json`，包括 `name`、`port`、`relay`、`publicRelay`。项目、任务和对话保存在同目录的 SQLite 文件 `board.db`。daemon 默认监听本机回环地址 127.0.0.1:8765。
 
+### Relay 设备组
+
+在[单节点 Relay](relay/README.md#device-groups) 上启用设备组后，到 Windows 的「设置 → Relay」输入运营者提供的创组密钥并创建设备组。本机自动加入。管理员可以生成两种邀请。
+
+- **邀请主机**用于把另一台运行 daemon 的机器加入组。在那台机器配置同一个 Relay 后，打开邀请链接，或在「连接远程机器」中粘贴。
+- **邀请客户端**用于从手机或电脑访问组内主机。扫一次组二维码或打开邀请链接，组内在线主机会自动出现在看板侧栏，设备组设置里也能看到离线主机。发出邀请的主机关机后，其他在线主机仍可连接。
+
+应用生成的邀请有效期为 24 小时，每条邀请可使用一次。可以撤销尚未使用的邀请，也可以移除已加入的成员以收回访问权限。单机配对链接继续可用。
+
+无桌面界面的主机可用 `npm run --silent cli -- daemon group join <邀请文件>` 加入。文件里保存完整的主机邀请链接。运行 `npm run cli -- daemon group --help` 查看创建组、生成邀请及退出命令。
+
 ## 配置 Provider
 
 先在 daemon 主机安装相应 CLI。客户端的「设置 → Provider」按机器检测 CLI 和聊天协议，支持启停、默认 Provider、启动参数、环境变量与登录管理。默认启用 Codex、Antigravity、Cursor 和 CodeBuddy。目录也包含 Claude Code、OpenCode、Copilot CLI、Gemini CLI 等，可以按需启用。Codex 和 Claude Code 支持独立登录目录，Cursor 使用主机登录，Windows 可保存和切换 `agy` 的共享登录。每个 Provider 的功能取决于其 CLI 版本及协议支持。

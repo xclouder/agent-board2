@@ -102,7 +102,7 @@ export function SettingsPanel({ fleet, close, primaryMachine, updates, connect, 
           {(section === "providers" || section === "accounts") && machine && <SettingMenu label="Agent 主机" value={machine.name}
             options={fleet.machines.map(({ key, name }) => ({ id: key, label: name }))} onSelect={setKey} />}
         </View>
-        {section === "relay" ? <RelaySettings connect={connect} /> : section === "updates" ? <UpdateSettings updates={updates} /> : !machine
+        {section === "relay" ? <RelaySettings connect={connect} groups={fleet.relayGroups} /> : section === "updates" ? <UpdateSettings updates={updates} /> : !machine
           ? <Text style={styles.hint}>请先连接运行 Agent 的机器。</Text>
           : section === "providers"
             ? <ProviderCatalog key={machine.key} machine={machine} client={client} />

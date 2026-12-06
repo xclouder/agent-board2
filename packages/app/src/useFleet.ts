@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { BoardClient, ProtocolUpgradeError } from "@agentboard2/client";
 import {
-  relayPairingSchema, type Connection, type Conversation, type ConversationPage, type RelayPairing, type Snapshot, type UpgradeSide,
+  relayPairingSchema, requestRelayGroup, type Connection, type Conversation, type ConversationPage, type RelayPairing, type Snapshot, type UpgradeSide,
 } from "@agentboard2/protocol";
 import { desktopBridge, readStoredPairs, writeStoredPairs } from "./connectionStorage";
+import { useRelayGroups } from "./useRelayGroups";
 
 export interface Machine {
   key: string;
@@ -13,8 +14,10 @@ export interface Machine {
   error?: string;
   protocolVersion?: number;
   updateRequired?: UpgradeSide;
+  group?: boolean;
 }
 
+const hostIdentity = (serverId: string, publicKey: string) => JSON.stringify([serverId, publicKey]);
 function decodePairs(saved: string | null): RelayPairing[] {
   const values: unknown = JSON.parse(saved ?? "[]");
   if (!Array.isArray(values)) throw new Error("配对记录格式不正确");
@@ -48,6 +51,8 @@ export function useFleet() {
   const [conversations, setConversations] = useState<Record<string, LoadedConversation>>({});
   const clients = useRef(new Map<string, BoardClient>());
   const agents = useRef(new Map<string, { signature: string; stop(): void }>());
+  const relayGroups = useRelayGroups(clients.current.get("local"));
+  const groups = relayGroups.groups;
 
   useEffect(() => {
     let active = true;
@@ -63,7 +68,10 @@ export function useFleet() {
 
   useEffect(() => {
     const desktop = desktopBridge;
-    const sources = [
+    const sources: {
+      key: string; name: string; signature: string; offline?: boolean; group?: boolean;
+      connection: (signal: AbortSignal) => Promise<Connection>;
+    }[] = [
       ...(desktop ? [{
         key: "local",
         name: "本机",
@@ -75,19 +83,51 @@ export function useFleet() {
         connection: async () => connection,
       })),
     ];
+    const known = new Set(pairs.map(({ connection }) => hostIdentity(connection.serverId, connection.publicKey)));
+    for (const { session, directory } of groups) {
+      if (session.role === "viewer") continue;
+      const ownHost = directory?.members.find(({ memberId }) => memberId === session.memberId)?.host;
+      if (ownHost) known.add(hostIdentity(ownHost.serverId, ownHost.publicKey));
+    }
+    const grouped = groups.flatMap(({ session, directory }) =>
+      (directory?.members ?? []).flatMap(({ host, name }) => host ? [{ session, host, name }] : []))
+      .sort((a, b) => Number(b.host.online) - Number(a.host.online));
+    for (const { session, host, name } of grouped) {
+      const { endpoint, groupId, token } = session;
+      const { serverId, publicKey, online } = host;
+      const identity = hostIdentity(serverId, publicKey);
+      if (known.has(identity)) continue;
+      known.add(identity);
+      sources.push({
+        key: "group:" + encodeURIComponent(identity), name, group: true,
+        offline: !online, signature: JSON.stringify([endpoint, groupId, token, publicKey]),
+        connection: async (signal) => {
+          const { ticket } = await requestRelayGroup(endpoint, "ticket", { groupId, token, serverId }, signal);
+          return { kind: "relayGroup", url: endpoint, serverId, publicKey, groupId, ticket };
+        },
+      });
+    }
     const keys = new Set(sources.map((source) => source.key));
     for (const [key, agent] of agents.current) {
       if (keys.has(key)) continue;
       agent.stop();
       agents.current.delete(key);
     }
-    setMachines((previous) => sources.map(({ key, name }) =>
-      previous.find((machine) => machine.key === key) ?? { key, name, status: "connecting" }));
+    setMachines((previous) => sources.map(({ key, name, group }) =>
+      previous.find((machine) => machine.key === key) ?? { key, name, group, status: "connecting" }));
     for (const source of sources) {
       const current = agents.current.get(source.key);
+      if (source.offline) {
+        current?.stop();
+        agents.current.delete(source.key);
+        setMachines((previous) => previous.map((machine) => machine.key === source.key
+          ? { key: source.key, name: source.name, group: source.group, status: "offline" } : machine));
+        continue;
+      }
       if (current?.signature === source.signature) continue;
       current?.stop();
       let stopped = false;
+      const abort = new AbortController();
       let attempt = 0;
       let timer: ReturnType<typeof setTimeout>;
       let client: BoardClient | undefined;
@@ -97,7 +137,7 @@ export function useFleet() {
       };
       const connect = async () => {
         try {
-          const connection = await source.connection();
+          const connection = await source.connection(abort.signal);
           if (stopped) return;
           const next = new BoardClient(connection, {
             board: (snapshot) => update({ snapshot, name: snapshot.host.name }),
@@ -139,15 +179,16 @@ export function useFleet() {
         signature: source.signature,
         stop() {
           stopped = true;
+          abort.abort();
           clearTimeout(timer);
           client?.close();
           clients.current.delete(source.key);
         },
       });
-      update({ status: "connecting", error: undefined });
+      update({ status: "connecting", error: undefined, ...(current && { snapshot: undefined }) });
       void connect();
     }
-  }, [pairs]);
+  }, [groups, pairs]);
 
   useEffect(() => () => {
     for (const agent of agents.current.values()) agent.stop();
@@ -200,11 +241,11 @@ export function useFleet() {
   }
 
   const seen = new Set<string>();
-  const visible = machines.filter(({ snapshot, key }) => {
-    const id = snapshot?.host.id ?? key;
+  const visible = machines.filter(({ snapshot, key, group }) => {
+    const id = group ? key : snapshot?.host.id ?? key;
     if (seen.has(id)) return false;
     seen.add(id);
     return true;
   });
-  return { machines: visible, conversations, addPair, removePair, storageReady, storageError, clientFor, connectedClient: (key: string) => clients.current.get(key), openTask, loadHistory };
+  return { machines: visible, conversations, addPair, removePair, relayGroups, pairs, storageReady, storageError, clientFor, connectedClient: (key: string) => clients.current.get(key), openTask, loadHistory };
 }

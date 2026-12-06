@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import { BoardClient } from "@agentboard2/client";
 import { defaultHome, readConnection, runDaemon } from "@agentboard2/daemon";
-import { createPairingLink, parsePairingInput, providerConfig, type Method, type Params } from "@agentboard2/protocol";
+import {
+  createPairingLink, createRelayGroupLink, parsePairingInput, providerConfig, requestRelayGroup,
+  type Method, type Params, type RelayGroupRole, type Results,
+} from "@agentboard2/protocol";
 import { WebSocket } from "ws";
 
 const program = new Command()
@@ -18,14 +21,19 @@ function write(value: unknown): void { console.log(JSON.stringify(value, null, 2
 function home(): string { return program.opts<{ home: string }>().home; }
 
 async function call<M extends Method>(method: M, params: Params<M>): Promise<void> {
+  write(await request(method, params));
+}
+
+async function request<M extends Method>(method: M, params: Params<M>, localOnly = false): Promise<Results[M]> {
   const pair = program.opts<{ pair?: string }>().pair;
+  if (localOnly && pair) throw new Error("Use the local daemon to manage its Relay groups");
   const connection = pair
     ? parsePairingInput(readFileSync(pair, "utf8")).connection
     : readConnection(home()).direct;
   const client = new BoardClient(connection, {}, (url) => new WebSocket(url) as unknown as globalThis.WebSocket);
   try {
     await client.connect();
-    write(await client.call(method, params));
+    return await client.call(method, params);
   } finally { client.close(); }
 }
 
@@ -48,6 +56,33 @@ daemon.command("pair").description("Print the running daemon's relay pairing inf
   if (link) console.log(createPairingLink(pair));
   else write(pair);
 });
+
+const group = daemon.command("group").description("Manage the local daemon's Relay groups");
+const groupInfo = ({ token: _, ...session }: Results["relay.group.create"]) => session;
+group.command("list").action(async () => write((await request("relay.groups", {}, true)).map(groupInfo)));
+group.command("create <name>").description("Create a group with AGENTBOARD2_RELAY_GROUPS_CREATE_KEY")
+  .action(async (name) => {
+    const creationKey = process.env.AGENTBOARD2_RELAY_GROUPS_CREATE_KEY;
+    if (!creationKey) throw new Error("Set AGENTBOARD2_RELAY_GROUPS_CREATE_KEY to the operator's group creation key");
+    write(groupInfo(await request("relay.group.create", { name, creationKey }, true)));
+  });
+group.command("join <file>").description("Join as a host using an invitation link saved in a file")
+  .action(async (file) => write(groupInfo(await request("relay.group.join", { link: readFileSync(file, "utf8") }, true))));
+group.command("leave <groupId>").option("--delete", "Delete the group if this daemon owns it")
+  .action(async (groupId: string, options: { delete?: boolean }) => {
+    const session = (await request("relay.groups", {}, true)).find((item) => item.groupId === groupId);
+    if (session?.role === "owner" && !options.delete) throw new Error("Use --delete to delete a group you own");
+    write(await request("relay.group.leave", { groupId }, true));
+  });
+group.command("invite <groupId>")
+  .addOption(new Option("--role <role>", "Invitation role").choices(["host", "viewer"]).default("viewer"))
+  .action(async (groupId: string, { role }: { role: RelayGroupRole }) => {
+    const session = (await request("relay.groups", {}, true)).find((item) => item.groupId === groupId);
+    if (session?.role !== "owner") throw new Error("Only the group owner can create invitations");
+    const { endpoint, token } = session;
+    const { invite } = await requestRelayGroup(endpoint, "invite", { groupId, token, role, ttlSeconds: 86_400 });
+    console.log(createRelayGroupLink({ endpoint, groupId, invite, role }));
+  });
 
 program.command("board").description("Show the board snapshot").action(() => call("board.get", {}));
 const project = program.command("project").description("Manage projects on the selected machine");

@@ -107,7 +107,7 @@ export class BoardClient {
     };
     socket.onopen = () => void (async () => {
       try {
-        if (config.kind === "relay") {
+        if (config.kind !== "direct") {
           const channel = await openClientSecureChannel(transport, {
             daemonPublicKeyB64: config.publicKey,
             minimumMode: "protected",
@@ -117,7 +117,9 @@ export class BoardClient {
         } else {
           this.send = transport.send;
         }
-        const snapshot = await this.request("auth", { token: config.token, rpc: this.versions }) as Snapshot;
+        const auth = config.kind === "relayGroup"
+          ? { groupId: config.groupId, ticket: config.ticket } : { token: config.token };
+        const snapshot = await this.request("auth", { ...auth, rpc: this.versions }) as Snapshot;
         const supported = snapshot.rpc ? rpcVersionRange.parse(snapshot.rpc.supported) : legacyRpcVersions;
         const version = negotiateRpc(this.versions, supported);
         if (typeof version !== "number") throw new ProtocolUpgradeError(version);

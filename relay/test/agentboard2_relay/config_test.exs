@@ -3,6 +3,30 @@ defmodule AgentBoard2Relay.ConfigTest do
 
   alias AgentBoard2Relay.Config
 
+  test "the group directory requires a standalone Relay" do
+    settings = %{"AGENTBOARD2_RELAY_GROUPS_FILE" => "/data/groups.json"}
+
+    assert {:error, "AGENTBOARD2_RELAY_GROUPS_CREATE_KEY must be 16 to 256 UTF-8 bytes"} =
+             Config.load(settings)
+
+    for invalid <- [String.duplicate("a", 15), String.duplicate("a", 257)] do
+      assert {:error, "AGENTBOARD2_RELAY_GROUPS_CREATE_KEY must be 16 to 256 UTF-8 bytes"} =
+               Config.load(Map.put(settings, "AGENTBOARD2_RELAY_GROUPS_CREATE_KEY", invalid))
+    end
+
+    file = Map.put(settings, "AGENTBOARD2_RELAY_GROUPS_CREATE_KEY", "test-operator-key")
+    assert {:ok, %{groups_file: "/data/groups.json"}} = Config.load(file)
+
+    for {variable, value} <- [
+          {"AGENTBOARD2_RELAY_CLUSTER_QUERY", "relay.example.com"},
+          {"AGENTBOARD2_RELAY_CLUSTER_NODES", "relay@relay.example.com"},
+          {"AGENTBOARD2_RELAY_MIN_CLUSTER_SIZE", "2"}
+        ] do
+      assert {:error, "AGENTBOARD2_RELAY_GROUPS_FILE requires a standalone Relay"} =
+               Config.load(Map.put(file, variable, value))
+    end
+  end
+
   test "loads generic release settings with safe local defaults" do
     assert Config.load([]) == {:ok, Config.defaults()}
   end

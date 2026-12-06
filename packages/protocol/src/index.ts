@@ -247,8 +247,10 @@ export interface Snapshot {
 
 export const relayEndpointSchema = z.string().trim().max(512).transform((value, ctx) => {
   try {
-    const url = new URL(value);
-    if (/^wss?:\/\/[^@/?#\\\s]+\/?$/iu.test(value)) return url.origin;
+    if (/^wss?:\/\/[^@/?#\\\s]+\/?$/iu.test(value)) {
+      const origin = new URL(value.replace(/^wss?/iu, (scheme) => scheme.length === 3 ? "https" : "http")).origin;
+      if (origin) return origin.replace(/^http/u, "ws");
+    }
   } catch { /* Report the same validation error for malformed URLs. */ }
   ctx.addIssue({ code: "custom", message: "Relay 地址只能包含 ws/wss 协议、主机和端口" });
   return z.NEVER;
@@ -264,8 +266,13 @@ const relayConnection = z.object({
 export const connectionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("direct"), url: z.url({ protocol: /^wss?$/ }), token: id }),
   relayConnection,
+  relayConnection.omit({ token: true }).extend({
+    kind: z.literal("relayGroup"), groupId: z.string().min(1).max(128), ticket: z.string().min(1).max(2048),
+  }),
 ]);
 export type Connection = z.infer<typeof connectionSchema>;
+
+export * from "./relay-groups.js";
 
 export interface RelayPairing {
   name: string;
@@ -315,6 +322,10 @@ export function parsePairingInput(input: string): RelayPairing {
 }
 
 export const requests = {
+  "relay.groups": z.object({}),
+  "relay.group.create": z.object({ name: z.string().trim().min(1).max(80), creationKey: z.string().min(16).max(256) }),
+  "relay.group.join": z.object({ link: z.string().max(16_384) }),
+  "relay.group.leave": z.object({ groupId: z.string().min(1).max(128) }),
   "board.get": z.object({}),
   "project.add": z.object({ name: label.optional(), path: text }),
   "provider.set": z.object({ providerId: id, config: providerConfig }),
@@ -380,6 +391,10 @@ export const requests = {
 export type Method = keyof typeof requests;
 export type Params<M extends Method> = z.input<(typeof requests)[M]>;
 export interface Results {
+  "relay.groups": import("./relay-groups.js").RelayGroupSession[];
+  "relay.group.create": import("./relay-groups.js").RelayGroupSession;
+  "relay.group.join": import("./relay-groups.js").RelayGroupSession;
+  "relay.group.leave": boolean;
   "board.get": Snapshot;
   "project.add": Project;
   "provider.set": ProviderInfo;
@@ -457,10 +472,10 @@ export function relayUrl(
   role: "client" | "server",
   connectionId?: string,
 ): string {
-  const url = new URL("/ws", endpoint);
-  url.searchParams.set("serverId", serverId);
-  url.searchParams.set("role", role);
-  url.searchParams.set("v", "2");
-  if (connectionId) url.searchParams.set("connectionId", connectionId);
-  return url.toString();
+  const params = new URLSearchParams();
+  params.set("serverId", serverId);
+  params.set("role", role);
+  params.set("v", "2");
+  if (connectionId) params.set("connectionId", connectionId);
+  return `${relayEndpointSchema.parse(endpoint)}/ws?${params}`;
 }
