@@ -3,7 +3,7 @@ import * as Clipboard from "expo-clipboard";
 import { getRandomValues } from "expo-crypto";
 import { Buffer } from "buffer";
 import { useEffect, useRef, useState } from "react";
-import { FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { AgentQuestion, ChatAttachment, ConversationPage, Message, ProviderApproval, QueuedMessage, Results, Task } from "@agentboard2/protocol";
 import { AttachmentPreview, ChatMessage } from "./ChatTranscript";
 import { chooseAttachments, emptyDraft, readDraft, writeDraft, type Draft, type StoredDraft } from "./chatDrafts";
@@ -338,12 +338,12 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
     });
     else void Clipboard.setStringAsync(path).catch(() => {});
   };
-  return <KeyboardAvoidingView behavior={Platform.OS === "android" ? "height" : undefined} style={{ flex: 1, minHeight: 0 }}>
+  return <View style={{ flex: 1, minHeight: 0 }}>
     <View style={styles.header}>
       <View style={{ flex: 1, minWidth: 60 }}>
         <Text numberOfLines={1} style={styles.label}>{task.title}</Text>
         <Text numberOfLines={1} style={styles.hint}>{blank ? "空白终端" : provider?.name ?? task.providerId ?? "Agent"}
-          {task.kind !== "chat" ? ` · ${stageStyle[task.stage].title}` : ""}</Text>
+          {task.kind !== "chat" && <> · {task.stage === "running" && !task.active ? "等待继续" : stageStyle[task.stage].title}</>}</Text>
       </View>
       <Button label="查找消息" kind="ghost" onPress={() => setFind(!find)}>查找</Button>
       <Button label="消息导航" kind="ghost" onPress={() => setOutline(!outline)}>目录</Button>
@@ -661,7 +661,7 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
         jumpLatest();
       })}>确认回退</Button>
     </Dialog>}
-  </KeyboardAvoidingView>;
+  </View>;
 }
 
 function QuestionCard({ task, disabled, submit }: {

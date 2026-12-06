@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { BackHandler, Keyboard, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { BackHandler, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { pairingLinkPrefix, relayGroupLinkPrefix, stages, type Project, type Stage, type Task } from "@agentboard2/protocol";
 import { canChat, ChatWorkspace, preferredProvider } from "./ChatWorkspace";
@@ -18,7 +18,11 @@ type Fleet = ReturnType<typeof useFleet>;
 const date = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 export default function App() {
-  return <SafeAreaProvider><Workspace /></SafeAreaProvider>;
+  return <SafeAreaProvider>
+    <KeyboardAvoidingView behavior={Platform.OS === "android" ? "padding" : undefined} style={{ flex: 1 }}>
+      <Workspace />
+    </KeyboardAvoidingView>
+  </SafeAreaProvider>;
 }
 
 function Workspace() {
