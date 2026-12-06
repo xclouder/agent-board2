@@ -213,6 +213,10 @@ try {
   await closeApp(app);
   app = undefined;
   assert.equal(readConnection(localHome).managedByDesktop, true);
+  const localProject = snapshot.projects.find(({ name }) => name === "UI Checkout");
+  const blankTerminal = await client.call("chat.create", { projectId: localProject.id, providerId: "blank-terminal" });
+  await client.call("chat.terminal.open", { taskId: blankTerminal.id });
+  await client.call("chat.terminal.close", { taskId: blankTerminal.id });
   const deadline = Date.now() + 15_000;
   let stopped = false;
   while (!stopped) {
@@ -223,6 +227,16 @@ try {
     }
   }
   assert.equal(stopped, true);
+  let alive = true;
+  while (alive && Date.now() < deadline) {
+    try { process.kill(pid, 0); }
+    catch (error) {
+      if (error.code !== "ESRCH") throw error;
+      alive = false;
+    }
+    if (alive) await new Promise((done) => setTimeout(done, 150));
+  }
+  assert.equal(alive, false, "The managed daemon must exit after closing its Windows terminal");
   console.log("Desktop workflow passed");
 } catch (error) {
   console.error(error);

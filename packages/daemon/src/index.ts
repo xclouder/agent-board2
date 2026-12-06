@@ -81,6 +81,7 @@ function validateRelay(url: string, identity: { id: string; token: string; publi
 
 export async function startDaemon(options: DaemonOptions = {}): Promise<{
   connection: DaemonConnection;
+  closed: Promise<void>;
   close(): Promise<void>;
 }> {
   const home = resolve(options.home ?? defaultHome());
@@ -89,6 +90,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
   let relay: ReturnType<typeof startRelayTransport> | undefined;
   let store: Store | undefined;
   let closeDaemon: (() => Promise<void>) | undefined;
+  const stopped = Promise.withResolvers<void>();
+  void stopped.promise.catch(() => undefined);
   let shuttingDown = false;
   const managedByDesktop = process.env.AGENTBOARD2_MANAGED_DAEMON === "1";
   try {
@@ -362,8 +365,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       await new Promise<void>((done) => listener.close(() => done()));
     })().finally(() => {
       try { store?.close(); } finally { unlock(); }
+    }).then(stopped.resolve, (error) => {
+      stopped.reject(error);
+      throw error;
     });
-    return { connection, close: closeDaemon };
+    return { connection, closed: stopped.promise, close: closeDaemon };
   } catch (error) {
     await relay?.stop();
     server?.close();
@@ -375,10 +381,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
 export async function runDaemon(options: DaemonOptions = {}): Promise<void> {
   const daemon = await startDaemon(options);
   console.info(`AgentBoard2 daemon listening at ${daemon.connection.direct.url}`);
-  const shutdown = () => void daemon.close().catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
-  });
+  const shutdown = () => void daemon.close().catch(() => undefined);
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
+  try {
+    await daemon.closed;
+    // A closed ConPTY can still keep a native handle in Node's event loop.
+    process.exit(0);
+  } catch (error) {
+    console.error(error);
+    process.exit(1);
+  }
 }
