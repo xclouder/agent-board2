@@ -11,6 +11,10 @@ const appUrl = "agentboard2://desktop";
 const repoApp = fileURLToPath(new URL("../../app/dist", import.meta.url));
 const bundledDaemon = fileURLToPath(new URL("../dist/daemon.cjs", import.meta.url));
 const home = process.env.AGENTBOARD2_HOME || join(homedir(), ".agentboard2");
+const pairingLink = (args) => args.find((arg) => arg.startsWith("agentboard2://pair#offer=") && arg.length <= 16_384);
+let pendingPairing = pairingLink(process.argv);
+const ownsInstance = !app.isPackaged || process.env.AGENTBOARD2_TEST_DESKTOP || app.requestSingleInstanceLock();
+if (!ownsInstance) app.quit();
 
 protocol.registerSchemesAsPrivileged([{
   scheme: "agentboard2",
@@ -51,7 +55,7 @@ async function findDaemon() {
   return undefined;
 }
 
-function daemonRequest({ url, token }, method) {
+function daemonRequest({ url, token }, method, params = {}) {
   const endpoint = new URL(url);
   if (endpoint.protocol !== "ws:" || endpoint.hostname !== "127.0.0.1" || endpoint.pathname !== "/ws") {
     return Promise.reject(new Error("本机 daemon 地址无效"));
@@ -70,7 +74,7 @@ function daemonRequest({ url, token }, method) {
       try {
         const reply = JSON.parse(data);
         if (reply.error) finish(undefined, new Error(reply.error));
-        else if (reply.id === 0 && reply.result?.host?.id && method) socket.send(JSON.stringify({ id: 1, method, params: {} }));
+        else if (reply.id === 0 && reply.result?.host?.id && method) socket.send(JSON.stringify({ id: 1, method, params }));
         else if (reply.id === (method ? 1 : 0)) finish(reply.result);
       } catch (error) { finish(undefined, error); }
     };
@@ -83,30 +87,34 @@ let upgradeRetry;
 async function stopManagedDaemon(saved) {
   if (!saved?.managedByDesktop) return;
   await daemonRequest(saved.direct, "daemon.shutdown");
+  await waitForDaemonExit(saved.pid);
+}
+
+async function waitForDaemonExit(pid) {
   for (let attempt = 0; attempt < 50; attempt++) {
-    try { process.kill(saved.pid, 0); }
+    try { process.kill(pid, 0); }
     catch (error) { if (error.code === "ESRCH") return; throw error; }
     await new Promise((done) => setTimeout(done, 100));
   }
   throw new Error("本机 daemon 尚未退出，请稍后重试");
 }
 
-function supportsProviderSettings(snapshot) {
-  return snapshot.capabilities?.providerSettings === true;
+function supportsCurrentDesktop(snapshot) {
+  return snapshot.capabilities?.providerSettings === true && snapshot.capabilities?.relaySettings === true;
 }
 
 async function ensureDaemon() {
   if (installingUpdate) throw new Error("正在安装应用更新");
   const current = await findDaemon();
   if (current) {
-    if (supportsProviderSettings(current.snapshot) || !current.managedByDesktop) return current.direct;
+    if (supportsCurrentDesktop(current.snapshot) || !current.managedByDesktop) return current;
     try { await stopManagedDaemon(current); } catch {
       // Keep the board connected while the older service finishes active work.
       upgradeRetry ??= setTimeout(() => {
         upgradeRetry = undefined;
         if (!installingUpdate) void startDaemon().catch((error) => console.warn(error.message));
       }, 5000);
-      return current.direct;
+      return current;
     }
   }
   const daemonPath = app.isPackaged ? join(process.resourcesPath, "daemon.cjs") : bundledDaemon;
@@ -128,7 +136,7 @@ async function ensureDaemon() {
   }
   for (let attempt = 0; attempt < 60; attempt++) {
     const connection = await findDaemon();
-    if (connection && supportsProviderSettings(connection.snapshot)) return connection.direct;
+    if (connection && supportsCurrentDesktop(connection.snapshot)) return connection;
     if (spawnError) throw spawnError;
     if (child.exitCode !== null) break;
     await new Promise((done) => setTimeout(done, 150));
@@ -142,12 +150,33 @@ function assertRenderer(event) {
       event.senderFrame !== event.sender.mainFrame) throw new Error("Untrusted renderer");
 }
 
-let starting;
-function startDaemon() {
-  return starting ??= ensureDaemon().finally(() => { starting = undefined; });
+let daemonOperation = Promise.resolve();
+function withDaemon(action) {
+  const next = daemonOperation.then(action);
+  daemonOperation = next.catch(() => {});
+  return next;
 }
 
-void app.whenReady().then(() => {
+function startDaemon() { return withDaemon(async () => (await ensureDaemon()).direct); }
+
+function showPairing(link) {
+  if (!link) return;
+  pendingPairing = link;
+  if (!app.isReady()) return;
+  const window = BrowserWindow.getAllWindows()[0] ?? createWindow();
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+  window.webContents.send("agentboard2:pairing-link");
+}
+
+app.on("second-instance", (_event, args) => showPairing(pairingLink(args)));
+app.on("open-url", (event, url) => { event.preventDefault(); showPairing(pairingLink([url])); });
+
+if (ownsInstance) void app.whenReady().then(() => {
+  if (process.platform === "win32" && app.isPackaged && !process.env.AGENTBOARD2_TEST_DESKTOP) {
+    app.setAsDefaultProtocolClient("agentboard2");
+  }
   const assets = app.isPackaged ? join(process.resourcesPath, "app") : repoApp;
   protocol.handle("agentboard2", (request) => {
     const url = new URL(request.url);
@@ -162,6 +191,26 @@ void app.whenReady().then(() => {
     assertRenderer(event);
     return startDaemon();
   });
+  ipcMain.handle("agentboard2:relay", (event, settings) => {
+    assertRenderer(event);
+    return withDaemon(async () => {
+      let saved = await ensureDaemon();
+      if (!saved.snapshot.capabilities?.relaySettings) throw new Error("本机 daemon 版本过旧，请更新后重试");
+      if (settings !== undefined) {
+        if (!saved.managedByDesktop) throw new Error("请通过启动命令配置独立运行的 daemon");
+        await daemonRequest(saved.direct, "relay.configure", settings);
+        await waitForDaemonExit(saved.pid);
+        saved = await ensureDaemon();
+      }
+      return daemonRequest(saved.direct, "relay.settings");
+    });
+  });
+  ipcMain.handle("agentboard2:pairing-link", (event) => {
+    assertRenderer(event);
+    const link = pendingPairing;
+    pendingPairing = undefined;
+    return link;
+  });
   ipcMain.handle("agentboard2:folder", async (event) => {
     assertRenderer(event);
     const result = await dialog.showOpenDialog({ properties: ["openDirectory"] });
@@ -172,7 +221,8 @@ void app.whenReady().then(() => {
   };
   const updates = desktopUpdates(app, (value) => broadcast("agentboard2:update-state", value), async () => {
     installingUpdate = true;
-    try { await stopManagedDaemon(await findDaemon()); } catch (error) { installingUpdate = false; throw error; }
+    try { await withDaemon(async () => stopManagedDaemon(await findDaemon())); }
+    catch (error) { installingUpdate = false; throw error; }
   });
   const updateMethods = new Map([
     ["status", updates.status], ["check", updates.check], ["download", updates.download], ["install", updates.install],

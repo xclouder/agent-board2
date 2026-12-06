@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { BoardClient } from "@agentboard2/client";
+import { createPairingLink } from "@agentboard2/protocol";
 import { startDaemon } from "@agentboard2/daemon";
 
 const apk = resolve(process.env.AGENTBOARD2_TEST_APK ?? "artifacts/AgentBoard2-android.apk");
@@ -138,11 +139,10 @@ try {
   } else {
     await shell("am", "force-stop", appId);
   }
-  await openApp();
-  await find("全局看板");
-  await tap("机器与项目");
-  await tap("连接远程机器");
-  await fill("配对 JSON", JSON.stringify(daemon.connection.pairing));
+  const link = createPairingLink(daemon.connection.pairing);
+  const launched = await shell("am", "start", "-a", "android.intent.action.VIEW", "-d", `'${link}'`, appId);
+  assert.ok(!launched.includes("Error:"), "The APK must register the AgentBoard2 pairing link");
+  await find(`连接到 ${daemon.connection.pairing.name} · ${daemon.connection.pairing.connection.url}`);
   await tap("连接机器");
   await openWindowsProject();
   console.log("Android authenticated the Windows daemon through the relay");

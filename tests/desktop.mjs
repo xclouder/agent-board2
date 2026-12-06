@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { _electron } from "playwright-core";
 import { BoardClient } from "@agentboard2/client";
+import { createPairingLink } from "@agentboard2/protocol";
 import { readConnection, startDaemon } from "@agentboard2/daemon";
 import { WebSocket } from "ws";
 
@@ -74,6 +75,34 @@ try {
   legacy.send("idle");
   await shutdown;
   await wait(page.getByText("Desktop fixture", { exact: true }));
+  pid = readConnection(localHome).pid;
+  assert.notEqual(pid, legacy.pid);
+  if (remote) {
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("button", { name: "Relay", exact: true }).click();
+    await wait(page.getByText("Relay 未启用"));
+    await page.getByLabel("Relay 地址", { exact: true }).fill("https://invalid.example");
+    await page.getByRole("button", { name: "保存并重启 daemon" }).click();
+    await wait(page.getByText(/请输入有效的/u));
+    assert.equal(readConnection(localHome).pid, pid);
+    await page.getByLabel("Relay 地址", { exact: true }).fill(process.env.AGENTBOARD2_TEST_RELAY);
+    const publicEndpoint = new URL(process.env.AGENTBOARD2_TEST_RELAY);
+    publicEndpoint.hostname = "localhost";
+    const publicField = page.getByLabel("客户端访问地址（可选）", { exact: true });
+    await publicField.fill(publicEndpoint.origin);
+    await page.getByRole("button", { name: "保存并重启 daemon" }).click();
+    await wait(page.getByText("Relay 已连接", { exact: true }));
+    assert.notEqual(readConnection(localHome).pid, pid);
+    assert.equal(readConnection(localHome).pairing?.connection.url, publicEndpoint.origin);
+    await page.getByRole("button", { name: "显示二维码", exact: true }).click();
+    await wait(page.getByLabel("Relay 配对二维码", { exact: true }));
+    await page.getByLabel("Relay 地址", { exact: true }).fill("");
+    await publicField.fill("");
+    await page.getByRole("button", { name: "保存并重启 daemon" }).click();
+    await wait(page.getByText("Relay 未启用"));
+    assert.equal(readConnection(localHome).pairing, undefined);
+    await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+  }
   const local = readConnection(localHome);
   pid = local.pid;
   assert.notEqual(pid, legacy.pid);
@@ -181,7 +210,7 @@ try {
       await remoteClient.call("task.create", { projectId: project.id, title: "Remote card", description: "Separate machine" });
     } finally { remoteClient.close(); }
     await page.getByRole("button", { name: "连接远程机器", exact: true }).click();
-    await page.getByLabel("配对 JSON", { exact: true }).fill(JSON.stringify(remote.connection.pairing));
+    await page.getByLabel("配对链接", { exact: true }).fill(createPairingLink(remote.connection.pairing));
     await page.getByRole("button", { name: "连接机器", exact: true }).click();
     await wait(page.getByText("2 台在线"));
     await wait(page.getByRole("button", { name: "Remote card", exact: true }));

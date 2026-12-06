@@ -1,8 +1,11 @@
-import type { Connection, RelayPairing } from "@agentboard2/protocol";
+import type { Connection, RelayPairing, RelaySettings, RelayStatus } from "@agentboard2/protocol";
 import type { UpdateState } from "./updates";
 
 export interface DesktopBridge {
   localConnection(): Promise<Connection>;
+  relaySettings(settings?: RelaySettings): Promise<RelayStatus>;
+  takePairingLink(): Promise<string | undefined>;
+  onPairingLink(listener: () => void): () => void;
   pickFolder(): Promise<string | null>;
   openExternal(url: string): Promise<void>;
   update(action: "status" | "check" | "download" | "install"): Promise<UpdateState | undefined>;

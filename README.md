@@ -28,13 +28,15 @@ CLI 输出 JSON。用 `npm run cli -- --help` 查看任务、对话和 Provider 
 
 在配置好 Android SDK 和 JDK 的机器上运行 `npm run build:android`，得到 `artifacts/AgentBoard2-android.apk`。默认同时包含 arm64-v8a 和 x86_64，支持主流 Android 真机和 x86_64 模拟器。开发构建使用调试证书。发布构建通过 `AGENTBOARD2_ANDROID_KEYSTORE`、`AGENTBOARD2_ANDROID_STORE_PASSWORD` 和 `AGENTBOARD2_ANDROID_KEY_ALIAS` 指定签名凭据。后续发布使用同一签名，并递增 `packages/app/app.json` 的 Android `versionCode`。
 
-安装后在 Android 点「连接远程机器」，粘贴 daemon 输出的配对 JSON。手机需要能访问配对信息中的 Relay URL。Android 将连接凭据存入系统安全存储。公网上部署时使用 `wss://` 地址。
+安装后在 Android 点「连接远程机器」，扫描主机的配对二维码或粘贴配对链接。也可以直接打开 `agentboard2://pair` 配对链接，再确认连接。Android 将连接凭据存入系统安全存储。
 
 ## 连接远程机器
 
-1. 从 [relay](relay/README.md) 构建并部署独立服务，对外提供 WSS。
-2. 在远程机器启动 `npm run cli -- daemon start --relay wss://relay.example.com`。
-3. 在远程机器执行 `npm run --silent cli -- daemon pair`，把结果粘贴进桌面端「连接远程机器」。配对 JSON 包含连接凭据，请仅提供给需要访问该机器的客户端。CLI 可以通过 `--pair <file>` 使用同一份 JSON。
+1. 用 [Relay npm 包](relay/README.md) 安装独立服务，或用 Docker 部署。公网使用 `wss://`。
+2. 在主机的 Windows 客户端打开「设置 → Relay」，填写地址并保存。客户端会重启本机 daemon。若内网和外网使用不同地址，在「客户端访问地址」中填手机和其他电脑能访问的地址。
+3. 等待显示「Relay 已连接」，复制配对链接或显示二维码。在其他 Windows 客户端打开或粘贴该链接。在 Android 可打开或粘贴链接，也可以从「连接远程机器」扫码。
+
+独立运行的 daemon 可以用 `npm run cli -- daemon start --relay wss://relay.example.com` 启动，并用 `npm run --silent cli -- daemon pair --link` 输出配对链接。原有配对 JSON 仍可导入。CLI 的 `--pair <file>` 接受保存为文件的配对链接或 JSON。链接和二维码含连接凭据，请仅发给需要访问主机的人。
 
 默认数据目录为用户目录下的 `.agentboard2`，可用环境变量 `AGENTBOARD2_HOME` 修改。常用的本机启动选项可以写入数据目录的 `settings.json`，包括 `name`、`port`、`relay`、`publicRelay`。项目、任务和对话保存在同目录的 SQLite 文件 `board.db`。daemon 默认监听本机回环地址 127.0.0.1:8765。
 

@@ -4,6 +4,7 @@ import type { Project } from "@agentboard2/protocol";
 import type { Machine } from "./useFleet";
 import { desktopBridge } from "./connectionStorage";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
+import { PairingEditor } from "./PairingEditor";
 
 export type FormName = "task" | "project" | "relay";
 type Fleet = ReturnType<typeof import("./useFleet").useFleet>;
@@ -26,8 +27,8 @@ function ProjectSelector({ projects, id, setId }: { projects: Project[]; id: str
   return <ChoiceList selected={id} onChange={setId} options={projects.map(({ id, name }) => ({ id, label: name }))} />;
 }
 
-export function BoardForm({ kind, fleet, machine: requested, project, close }: {
-  kind: FormName; fleet: Fleet; machine?: Machine; project?: Project; close(): void;
+export function BoardForm({ kind, fleet, machine: requested, project, close, pairingLink }: {
+  kind: FormName; fleet: Fleet; machine?: Machine; project?: Project; close(): void; pairingLink?: string;
 }) {
   const online = fleet.machines.filter((machine) => machine.status === "online");
   const [key, setKey] = useState((requested?.status === "online" ? requested : online[0])?.key ?? "");
@@ -87,8 +88,8 @@ export function BoardForm({ kind, fleet, machine: requested, project, close }: {
           fleet.clientFor(key).call("project.add", { path, name: title.trim() || undefined }))}>添加项目</Button>
       </>}
       {kind === "relay" && <>
-        <Field label="配对 JSON" value={body} onChange={setBody} multiline placeholder="粘贴远程 daemon 输出的配对信息" />
-        <Button kind="primary" disabled={busy || !fleet.storageReady || !body.trim()} onPress={() => void run(() => fleet.addPair(body))}>连接机器</Button>
+        <PairingEditor initial={pairingLink} ready={fleet.storageReady} busy={busy}
+          onConnect={(pair) => void run(() => fleet.addPair(pair))} />
         <ErrorText error={fleet.storageError} />
         {fleet.machines.filter((item) => item.key !== "local").map((item) => <View key={item.key} style={style.machine}>
           <View style={{ flex: 1 }}>

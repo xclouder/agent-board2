@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import type { AntigravityChatAccount, AntigravityChatAuth, ProviderAccount, ProviderAccounts, ProviderInfo } from "@agentboard2/protocol";
 import { desktopBridge } from "./connectionStorage";
+import { RelaySettings } from "./RelaySettings";
 import { openProviderLink, ProviderCatalog, SettingMenu, SettingsGroup, ui } from "./ProviderSettings";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
 import { checkAndroidUpdate, releasePage, type UpdateState } from "./updates";
@@ -66,11 +67,13 @@ const pages = [
   { id: "providers", label: "Agents" },
   { id: "accounts", label: "AI Provider 账号" },
   { id: "updates", label: "应用更新" },
+  { id: "relay", label: "Relay" },
 ] as const;
 
-export function SettingsPanel({ fleet, close, primaryMachine, updates, initial = "providers" }: {
+export function SettingsPanel({ fleet, close, primaryMachine, updates, connect, initial = "providers" }: {
   fleet: Fleet;
   close(): void;
+  connect(): void;
   primaryMachine?: string;
   updates: ReturnType<typeof useReleaseUpdates>;
   initial?: "providers" | "updates";
@@ -96,10 +99,10 @@ export function SettingsPanel({ fleet, close, primaryMachine, updates, initial =
         style={{ flex: 1 }} contentContainerStyle={{ gap: 14, paddingBottom: 6 }}>
         <View style={styles.row}>
           <Text accessibilityRole="header" style={styles.pageTitle}>{pages.find(({ id }) => id === section)?.label}</Text>
-          {section !== "updates" && machine && <SettingMenu label="Agent 主机" value={machine.name}
+          {(section === "providers" || section === "accounts") && machine && <SettingMenu label="Agent 主机" value={machine.name}
             options={fleet.machines.map(({ key, name }) => ({ id: key, label: name }))} onSelect={setKey} />}
         </View>
-        {section === "updates" ? <UpdateSettings updates={updates} /> : !machine
+        {section === "relay" ? <RelaySettings connect={connect} /> : section === "updates" ? <UpdateSettings updates={updates} /> : !machine
           ? <Text style={styles.hint}>请先连接运行 Agent 的机器。</Text>
           : section === "providers"
             ? <ProviderCatalog key={machine.key} machine={machine} client={client} />
