@@ -534,7 +534,7 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
     {handoff && <Dialog title="交接给 Agent" close={() => setHandoff(false)}>
       <Text style={styles.hint}>所选 Agent 将在当前工作区开新会话并收到最近对话。</Text>
       <ScrollView style={{ maxHeight: 285 }}>{machine.snapshot?.providers.filter((item) => item.enabled &&
-        item.detection?.chat !== false).map((item) => <Button key={item.id} disabled={busy || !online}
+        item.surface !== "cli" && (!item.detection || item.detection.chat)).map((item) => <Button key={item.id} disabled={busy || !online}
           onPress={() => void act(async () => {
             const next = await client().call("chat.handoff", { taskId: task.id, providerId: item.id });
             setHandoff(false);

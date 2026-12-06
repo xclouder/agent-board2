@@ -100,6 +100,11 @@ async function waitForDaemonExit(pid) {
   throw new Error("本机 daemon 尚未退出，请稍后重试");
 }
 
+function supportsCurrentDesktop(snapshot) {
+  return snapshot.capabilities?.providerSettings === true && snapshot.capabilities?.relaySettings === true &&
+    snapshot.capabilities?.providerModels === true;
+}
+
 let daemonBuild;
 async function ensureDaemon() {
   if (installingUpdate) throw new Error("正在安装应用更新");
@@ -109,15 +114,17 @@ async function ensureDaemon() {
     .catch((error) => { daemonBuild = undefined; throw error; }));
   const current = await findDaemon();
   if (current) {
-    if (!current.managedByDesktop || current.snapshot.rpc?.localBuild === build) return current;
+    if (!current.managedByDesktop) {
+      if (supportsCurrentDesktop(current.snapshot) && current.snapshot.rpc?.supported?.max === 2) return current;
+      throw new Error("本机独立运行的 daemon 需要更新。请退出它后重新打开 AgentBoard2。");
+    }
+    if (current.snapshot.rpc?.localBuild === build && supportsCurrentDesktop(current.snapshot)) return current;
     try { await stopManagedDaemon(current); } catch {
       // Let active work finish before replacing the managed daemon.
       upgradeRetry ??= setTimeout(() => {
         upgradeRetry = undefined;
         if (!installingUpdate) void startDaemon().catch((error) => console.warn(error.message));
       }, 5000);
-      const { capabilities } = current.snapshot;
-      if (capabilities?.providerSettings && capabilities?.providerModels && capabilities?.relaySettings) return current;
       throw new Error("本机正在使用旧版 daemon。Agent 和终端空闲后将自动更新。");
     }
   }
@@ -139,7 +146,7 @@ async function ensureDaemon() {
   }
   for (let attempt = 0; attempt < 60; attempt++) {
     const connection = await findDaemon();
-    if (connection?.snapshot.rpc?.localBuild === build) return connection;
+    if (connection?.snapshot.rpc?.localBuild === build && supportsCurrentDesktop(connection.snapshot)) return connection;
     if (spawnError) throw spawnError;
     if (child.exitCode !== null) break;
     await new Promise((done) => setTimeout(done, 150));
