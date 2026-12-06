@@ -186,7 +186,8 @@ try {
   }
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await wait(page.getByRole("heading", { name: "新 Agent", exact: true }));
-  await wait(page.getByRole("heading", { name: "已安装", exact: true }));
+  // Host CLI probing has a 30-second per-provider deadline.
+  await page.getByRole("heading", { name: "已安装", exact: true }).waitFor({ state: "visible", timeout: 45_000 });
   assert.equal(await page.getByRole("heading", { name: "默认打开方式", exact: true }).count(), 0);
   assert.equal(await page.getByRole("button", { name: "Codex CLI", exact: true }).count(), 0);
   await page.getByRole("button", { name: "默认 Agent", exact: true }).click();
