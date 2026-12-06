@@ -73,11 +73,14 @@ defmodule AgentBoard2Relay.GroupDirectory do
 
       {:error, _, _} = error ->
         {:reply, error, state}
+
+      {:error, _, _, _} = error ->
+        {:reply, error, state}
     end
   end
 
   defp operate(%{"op" => "create"} = params, state) do
-    with :ok <- creation_access(params["creationKey"], state.creation_key_digest),
+    with {:ok, creator_token} <- creation_access(params, state.creation_key_digest),
          {:ok, name} <- name(params["name"]),
          {:ok, member_name} <- name(params["memberName"]),
          :ok <- capacity(state.groups, @max_groups, "Relay group limit reached") do
@@ -85,7 +88,9 @@ defmodule AgentBoard2Relay.GroupDirectory do
       {member, token} = new_member(member_name, "owner")
       group = %{"name" => name, "members" => %{member["id"] => member}, "invites" => %{}}
 
-      {:ok, membership(group_id, group, member, token), put_in(state.groups[group_id], group)}
+      result = membership(group_id, group, member, token)
+      result = if creator_token, do: Map.put(result, :creatorToken, creator_token), else: result
+      {:ok, result, put_in(state.groups[group_id], group)}
     end
   end
 
@@ -254,15 +259,38 @@ defmodule AgentBoard2Relay.GroupDirectory do
   defp member_operation(_, _params, _group, _member, _state),
     do: {:error, 400, "Unknown group operation"}
 
-  defp creation_access(key, digest)
+  defp creation_access(%{"creationKey" => key} = params, digest)
        when is_binary(key) and byte_size(key) in 16..256 and is_binary(digest) do
     if :crypto.hash_equals(:crypto.hash(:sha256, key), digest),
-      do: :ok,
+      do: {:ok, creator_token(params["creatorId"], digest)},
       else: creation_forbidden()
   end
 
-  defp creation_access(_key, _digest), do: creation_forbidden()
-  defp creation_forbidden, do: {:error, 403, "A valid Relay group creation key is required"}
+  defp creation_access(%{"creatorId" => id, "creatorToken" => token}, digest)
+       when is_binary(token) and byte_size(token) == 43 do
+    case creator_token(id, digest) do
+      nil ->
+        creation_forbidden()
+
+      expected ->
+        if :crypto.hash_equals(expected, token), do: {:ok, nil}, else: creation_forbidden()
+    end
+  end
+
+  defp creation_access(_params, _digest), do: creation_forbidden()
+
+  # Derive a separate authorization for each daemon. Changing the operator key
+  # invalidates these authorizations without changing member credentials.
+  defp creator_token(id, digest) when is_binary(id) and byte_size(id) in 1..128 do
+    :crypto.mac(:hmac, :sha256, digest, "group-creator-v1:" <> id)
+    |> Base.url_encode64(padding: false)
+  end
+
+  defp creator_token(_id, _digest), do: nil
+
+  defp creation_forbidden do
+    {:error, 403, "A valid Relay group creation key is required", "group_creation_unauthorized"}
+  end
 
   defp host_options(%{"serverId" => server_id, "publicKey" => key, "online" => online})
        when is_binary(server_id) and byte_size(server_id) in 1..128 and

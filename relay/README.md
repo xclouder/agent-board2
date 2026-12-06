@@ -31,6 +31,8 @@ The service defaults to `127.0.0.1:4000` outside the container. The container bi
 
 Set `AGENTBOARD2_RELAY_GROUPS_FILE` to a writable file on durable storage and `AGENTBOARD2_RELAY_GROUPS_CREATE_KEY` to a strong secret of 16–256 bytes to enable the group directory on a standalone Relay. Share the creation key with people who may create groups. Invited members only need their invitation links. For Docker, mount the directory containing the file and export the creation key in the shell.
 
+A daemon saves its own Relay-issued creation authorization after the first successful group creation. Use a unique creation key for each independent Relay deployment. Operators can rotate the creation key to require PCs to reauthorize. Existing groups and their membership credentials remain valid.
+
 ```sh
 docker run --rm -p 127.0.0.1:4000:4000 \
   -v agentboard2-relay-data:/data \

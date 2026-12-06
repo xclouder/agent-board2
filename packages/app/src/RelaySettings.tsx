@@ -101,7 +101,8 @@ export function RelaySettings({ connect, groups }: { connect(): void; groups: Re
         {showCode && <RelayCode link={link} label="Relay 配对二维码" />}
       </View>}
     </>}
-    <RelayGroupSettings groups={groups} canCreate={Boolean(status?.endpoint)} renderCode={(link) =>
+    <RelayGroupSettings groups={groups} canCreate={Boolean(status?.endpoint)}
+      authorized={status?.groupCreationAuthorized === true} renderCode={(link) =>
       <RelayCode link={link} label="设备组邀请二维码" />} />
     <View style={styles.actions}><Button onPress={connect}>连接远程机器</Button></View>
   </View>;

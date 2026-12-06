@@ -116,7 +116,7 @@ export function useRelayGroups(local: BoardClient | undefined) {
     }
   }
 
-  async function create(name: string, creationKey: string) {
+  async function create(name: string, creationKey?: string) {
     if (!local) throw new Error("本机 daemon 尚未连接");
     await local.call("relay.group.create", { name, creationKey });
     refresh();

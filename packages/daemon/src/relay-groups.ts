@@ -1,15 +1,19 @@
 import {
   parseRelayGroupLink, RelayGroupError, relayGroupSessionSchema, requestRelayGroup, type RelayGroupSession,
 } from "@agentboard2/protocol";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import { readJson, writeJson } from "./store.js";
 
 const storedGroups = z.array(relayGroupSessionSchema.extend({ internalEndpoint: z.string() }));
 type StoredGroup = z.infer<typeof storedGroups>[number];
+const storedCreators = z.record(z.string(), z.string().min(1).max(2048));
 const accessEnded = (error: unknown) => error instanceof RelayGroupError && error.status === 401;
 
 export class RelayGroupHosts {
   private groups: StoredGroup[];
+  private creators: Record<string, string>;
+  private readonly creatorsFile: string;
   private pending: Promise<unknown> = Promise.resolve();
   private readonly abort = new AbortController();
   private readonly heartbeat: ReturnType<typeof setInterval>;
@@ -23,6 +27,8 @@ export class RelayGroupHosts {
     private readonly connected: () => boolean,
   ) {
     this.groups = storedGroups.parse(readJson<unknown>(file, () => []));
+    this.creatorsFile = join(dirname(file), "relay-group-creators.json");
+    this.creators = storedCreators.parse(readJson<unknown>(this.creatorsFile, () => ({})));
     this.heartbeat = setInterval(() => void this.refresh(), 10_000);
     void this.refresh();
   }
@@ -32,10 +38,28 @@ export class RelayGroupHosts {
       .map(({ internalEndpoint: _, ...group }) => group);
   }
 
-  create(name: string, creationKey: string): Promise<RelayGroupSession> {
-    return this.mutate(async () => this.add(await requestRelayGroup(this.endpoint, "create", {
-      name, creationKey, memberName: this.memberName,
-    }, this.abort.signal)));
+  get hasCreationAccess(): boolean {
+    return Boolean(this.creators[this.endpoint]);
+  }
+
+  create(name: string, creationKey?: string): Promise<RelayGroupSession> {
+    return this.mutate(async () => {
+      const creatorToken = creationKey ? undefined : this.creators[this.endpoint];
+      if (!creationKey && !creatorToken) throw new Error("请先输入 Relay 创组密钥，为本机授权");
+      const result = await requestRelayGroup(this.endpoint, "create", {
+        name, creationKey, creatorToken, creatorId: this.host.id, memberName: this.memberName,
+      }, this.abort.signal).catch((error: unknown) => {
+        if (!creationKey && error instanceof RelayGroupError && error.code === "group_creation_unauthorized") {
+          const creators = { ...this.creators };
+          delete creators[this.endpoint];
+          this.saveCreators(creators);
+          throw new Error("本机的创组权限已失效，请重新输入 Relay 创组密钥");
+        }
+        throw error;
+      });
+      const { creatorToken: issued, ...credentials } = result;
+      return this.add(credentials, issued);
+    });
   }
 
   join(link: string): Promise<RelayGroupSession> {
@@ -98,12 +122,13 @@ export class RelayGroupHosts {
     }, this.abort.signal);
   }
 
-  private async add(credentials: Omit<RelayGroupSession, "endpoint">) {
+  private async add(credentials: Omit<RelayGroupSession, "endpoint">, creatorToken?: string) {
     const group = { ...credentials, endpoint: this.publicEndpoint };
     try {
       await this.register(group);
-      this.save([...this.groups.filter((item) => item.internalEndpoint !== this.endpoint || item.groupId !== group.groupId),
-        { ...group, internalEndpoint: this.endpoint }]);
+      if (creatorToken) this.saveCreators({ ...this.creators, [this.endpoint]: creatorToken });
+      const groups = this.groups.filter((item) => item.internalEndpoint !== this.endpoint || item.groupId !== group.groupId);
+      this.saveGroups([...groups, { ...group, internalEndpoint: this.endpoint }]);
       return group;
     } catch (error) {
       await requestRelayGroup(this.endpoint, group.role === "owner" ? "delete" : "leave", groupAuth(group)).catch(() => undefined);
@@ -131,12 +156,17 @@ export class RelayGroupHosts {
   }
 
   private forget({ token }: RelayGroupSession) {
-    this.save(this.groups.filter((group) => group.token !== token));
+    this.saveGroups(this.groups.filter((group) => group.token !== token));
   }
 
-  private save(groups: StoredGroup[]) {
+  private saveGroups(groups: StoredGroup[]) {
     writeJson(this.file, groups);
     this.groups = groups;
+  }
+
+  private saveCreators(creators: Record<string, string>) {
+    writeJson(this.creatorsFile, creators);
+    this.creators = creators;
   }
 }
 

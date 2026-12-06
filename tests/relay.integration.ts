@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { BoardClient } from "@agentboard2/client";
 import { startDaemon } from "@agentboard2/daemon";
 import { createRelayGroupLink, requestRelayGroup } from "@agentboard2/protocol";
@@ -133,6 +133,25 @@ test.skipIf(!process.env.AGENTBOARD2_TEST_RELAY_GROUPS)(
       await expect(requestRelayGroup(endpoint, "ticket", { ...access, serverId: bravo.serverId })).rejects.toMatchObject({ status: 401 });
       await expect.poll(() => disconnected, { timeout: 16_000 }).toBe(true);
       await requestRelayGroup(endpoint, "delete", admin);
+      const restarted = await createHost("Alpha");
+      const originalFetch = globalThis.fetch;
+      const proxy = vi.spyOn(globalThis, "fetch").mockImplementation((url, options) => {
+        if (typeof options?.body === "string" && JSON.parse(options.body).name === "Blocked by proxy") {
+          return Promise.resolve(new Response("Forbidden", { status: 403 }));
+        }
+        return originalFetch(url, options);
+      });
+      try {
+        await expect(restarted.call("relay.group.create", { name: "Blocked by proxy" })).rejects.toThrow();
+      } finally {
+        proxy.mockRestore();
+      }
+      const next = await restarted.call("relay.group.create", { name: "Another group" });
+      expect(JSON.parse(readFileSync(join(home, "Alpha", "relay-groups.json"), "utf8"))).toBeInstanceOf(Array);
+      const nextAdmin = { groupId: next.groupId, token: next.token };
+      const invite = await requestRelayGroup(endpoint, "invite", { ...nextAdmin, role: "viewer", ttlSeconds: 60 });
+      expect(invite.role).toBe("viewer");
+      await restarted.call("relay.group.leave", { groupId: next.groupId });
     } finally {
       for (const client of clients) client.close();
       await Promise.all(daemons.map((daemon) => daemon.close()));

@@ -293,6 +293,7 @@ export type RelaySettings = z.infer<typeof relaySettingsSchema>;
 export interface RelayStatus extends RelaySettings {
   managed: boolean;
   connected: boolean;
+  groupCreationAuthorized?: boolean;
   pairing?: RelayPairing;
 }
 
@@ -323,7 +324,7 @@ export function parsePairingInput(input: string): RelayPairing {
 
 export const requests = {
   "relay.groups": z.object({}),
-  "relay.group.create": z.object({ name: z.string().trim().min(1).max(80), creationKey: z.string().min(16).max(256) }),
+  "relay.group.create": z.object({ name: z.string().trim().min(1).max(80), creationKey: z.string().min(16).max(256).optional() }),
   "relay.group.join": z.object({ link: z.string().max(16_384) }),
   "relay.group.leave": z.object({ groupId: z.string().min(1).max(128) }),
   "board.get": z.object({}),

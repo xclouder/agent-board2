@@ -319,6 +319,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
               publicEndpoint: (options.publicRelay ?? settings.publicRelay) ? pairing?.connection.url : undefined,
               managed: managedByDesktop,
               connected: relay?.connected() ?? false,
+              groupCreationAuthorized: groups?.hasCreationAccess,
               pairing,
             };
             send({ id, result: status });

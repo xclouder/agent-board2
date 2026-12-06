@@ -18,6 +18,57 @@ defmodule AgentBoard2Relay.GroupDirectoryTest do
   end
 
   @tag :tmp_dir
+  test "a PC can keep creating groups until the operator key changes", %{
+    directory: directory,
+    groups_file: file
+  } do
+    params = %{
+      "op" => "create",
+      "name" => "Studio",
+      "memberName" => "PC",
+      "creatorId" => "desktop-a"
+    }
+
+    assert {:error, 403, _, "group_creation_unauthorized"} =
+             GroupDirectory.request(params, directory)
+
+    assert {:ok, %{creatorToken: creator_token} = owner} =
+             GroupDirectory.request(Map.put(params, "creationKey", @creation_key), directory)
+
+    assert {:error, 403, _, "group_creation_unauthorized"} =
+             GroupDirectory.request(Map.put(params, "creatorToken", owner.token), directory)
+
+    saved = Map.put(params, "creatorToken", creator_token)
+
+    assert {:error, 403, _, "group_creation_unauthorized"} =
+             GroupDirectory.request(Map.put(saved, "creatorId", "desktop-b"), directory)
+
+    assert {:ok, %{}} = request(directory, owner, "delete")
+    assert {:ok, next_group} = GroupDirectory.request(saved, directory)
+    refute next_group.groupId == owner.groupId
+    refute File.read!(file) =~ creator_token
+
+    stop_supervised!(GroupDirectory)
+
+    restarted =
+      start_supervised!({GroupDirectory, path: file, creation_key_digest: @creation_key_digest})
+
+    assert {:ok, _} = GroupDirectory.request(saved, restarted)
+    stop_supervised!(GroupDirectory)
+
+    rotated =
+      start_supervised!(
+        {GroupDirectory,
+         path: file, creation_key_digest: :crypto.hash(:sha256, "new-operator-key")}
+      )
+
+    assert {:error, 403, _, "group_creation_unauthorized"} =
+             GroupDirectory.request(saved, rotated)
+
+    assert {:ok, %{name: "Studio"}} = request(rotated, next_group, "list")
+  end
+
+  @tag :tmp_dir
   test "an invitation gives access to the changing host roster and scoped tickets", %{
     directory: directory
   } do

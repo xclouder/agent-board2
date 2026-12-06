@@ -49,7 +49,7 @@ export type RelayGroupDirectory = z.infer<typeof relayGroupDirectory>;
 type Auth = { groupId: string; token: string };
 type Target = Auth & { serverId: string };
 type Operations = {
-  create: { name: string; memberName: string; creationKey: string };
+  create: { name: string; memberName: string; creatorId?: string; creationKey?: string; creatorToken?: string };
   join: { groupId: string; invite: string; memberName: string; expectedRole: RelayGroupRole };
   list: Auth;
   invite: Auth & { role: RelayGroupRole; ttlSeconds: number };
@@ -64,14 +64,14 @@ type Operations = {
 };
 const empty = z.object({});
 const responses = {
-  create: credentials, join: credentials, list: relayGroupDirectory,
+  create: credentials.extend({ creatorToken: opaque.optional() }), join: credentials, list: relayGroupDirectory,
   invite: inviteMetadata.extend({ invite: opaque }),
   revokeInvite: empty, removeMember: empty, leave: empty, delete: empty, register: empty,
   ticket: z.object({ ticket: opaque }), authorize: z.object({ memberId: groupId }), session: empty,
 } as const;
 
 export class RelayGroupError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
   }
 }
@@ -96,7 +96,8 @@ export async function requestRelayGroup<K extends keyof Operations>(
     if (!response.ok) {
       const failure = await response.json().catch(() => undefined);
       const message = typeof failure?.error === "string" ? failure.error : "设备组服务不可用";
-      throw new RelayGroupError(response.status, message);
+      const code = typeof failure?.code === "string" ? failure.code : undefined;
+      throw new RelayGroupError(response.status, message, code);
     }
     return responses[op].parse(await response.json()) as z.infer<(typeof responses)[K]>;
   } finally {

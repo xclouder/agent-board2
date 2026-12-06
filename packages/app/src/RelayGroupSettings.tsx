@@ -8,20 +8,23 @@ type Groups = ReturnType<typeof useRelayGroups>;
 const roleLabel = { owner: "管理员", host: "主机", viewer: "客户端" };
 const time = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
-export function RelayGroupSettings({ groups, canCreate, renderCode }: {
-  groups: Groups; canCreate: boolean; renderCode(link: string): ReactNode;
+export function RelayGroupSettings({ groups, canCreate, authorized, renderCode }: {
+  groups: Groups; canCreate: boolean; authorized: boolean; renderCode(link: string): ReactNode;
 }) {
   const [name, setName] = useState("");
   const [creationKey, setCreationKey] = useState("");
+  const [reauthorizing, setReauthorizing] = useState(false);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const needsKey = !authorized || reauthorizing;
   async function create() {
     setBusy(true);
     setError(undefined);
     try {
-      await groups.create(name.trim(), creationKey);
+      await groups.create(name.trim(), needsKey ? creationKey : undefined);
       setName("");
       setCreationKey("");
+      setReauthorizing(false);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -33,10 +36,13 @@ export function RelayGroupSettings({ groups, canCreate, renderCode }: {
     {groups.groups.map((group) => <GroupCard key={group.key} group={group} groups={groups} renderCode={renderCode} />)}
     {canCreate && <>
       <Field label="设备组名称" value={name} onChange={setName} />
-      <Field label="Relay 创组密钥" value={creationKey} onChange={setCreationKey} secret />
+      {needsKey && <Field label="Relay 创组密钥" value={creationKey} onChange={setCreationKey} secret />}
       <View style={style.row}><Button disabled={busy || !groups.ready || !name.trim() || name.trim().length > 80 ||
-        creationKey.length < 16 || creationKey.length > 256}
-        onPress={() => void create()}>创建设备组</Button></View>
+        (needsKey && (creationKey.length < 16 || creationKey.length > 256))}
+        onPress={() => void create()}>创建设备组</Button>
+        {authorized && error && !reauthorizing && <Button disabled={busy}
+          onPress={() => setReauthorizing(true)}>重新输入创组密钥</Button>}
+      </View>
     </>}
     <ErrorText error={error ?? groups.storageError} />
   </View>;

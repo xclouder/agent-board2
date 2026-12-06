@@ -104,6 +104,7 @@ try {
       await page.getByLabel("Relay 创组密钥", { exact: true }).fill(process.env.AGENTBOARD2_RELAY_GROUPS_CREATE_KEY);
       await page.getByRole("button", { name: "创建设备组", exact: true }).click();
       await wait(page.getByText("Desktop group", { exact: true }));
+      await page.getByLabel("Relay 创组密钥", { exact: true }).waitFor({ state: "hidden" });
       await page.getByRole("button", { name: "邀请主机", exact: true }).click();
       await page.getByRole("button", { name: "显示邀请二维码", exact: true }).click();
       await wait(page.getByLabel("设备组邀请二维码", { exact: true }));
@@ -138,6 +139,13 @@ try {
       await page.getByRole("button", { name: "确认解散设备组", exact: true }).click();
       await page.getByText("Desktop group", { exact: true }).waitFor({ state: "hidden", timeout: 12_000 });
       await wait(page.getByText("Relay 已连接", { exact: true }));
+      assert.equal(await page.getByLabel("Relay 创组密钥", { exact: true }).count(), 0);
+      await page.getByLabel("设备组名称", { exact: true }).fill("Another desktop group");
+      await page.getByRole("button", { name: "创建设备组", exact: true }).click();
+      await wait(page.getByText("Another desktop group", { exact: true }));
+      await page.getByRole("button", { name: "解散设备组", exact: true }).click();
+      await page.getByRole("button", { name: "确认解散设备组", exact: true }).click();
+      await page.getByText("Another desktop group", { exact: true }).waitFor({ state: "hidden" });
     }
     await page.getByLabel("Relay 地址", { exact: true }).fill("");
     await publicField.fill("");

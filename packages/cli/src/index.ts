@@ -60,10 +60,9 @@ daemon.command("pair").description("Print the running daemon's relay pairing inf
 const group = daemon.command("group").description("Manage the local daemon's Relay groups");
 const groupInfo = ({ token: _, ...session }: Results["relay.group.create"]) => session;
 group.command("list").action(async () => write((await request("relay.groups", {}, true)).map(groupInfo)));
-group.command("create <name>").description("Create a group with AGENTBOARD2_RELAY_GROUPS_CREATE_KEY")
+group.command("create <name>").description("Create a group; set AGENTBOARD2_RELAY_GROUPS_CREATE_KEY for first use")
   .action(async (name) => {
     const creationKey = process.env.AGENTBOARD2_RELAY_GROUPS_CREATE_KEY;
-    if (!creationKey) throw new Error("Set AGENTBOARD2_RELAY_GROUPS_CREATE_KEY to the operator's group creation key");
     write(groupInfo(await request("relay.group.create", { name, creationKey }, true)));
   });
 group.command("join <file>").description("Join as a host using an invitation link saved in a file")

@@ -50,6 +50,9 @@ defmodule AgentBoard2Relay.GroupHandler do
   defp reply(request, {:ok, result}), do: json(request, 200, result)
   defp reply(request, {:error, status, message}), do: json(request, status, %{error: message})
 
+  defp reply(request, {:error, status, message, code}),
+    do: json(request, status, %{error: message, code: code})
+
   defp json(request, status, data) do
     :cowboy_req.reply(
       status,
