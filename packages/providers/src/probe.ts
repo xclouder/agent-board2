@@ -1,7 +1,7 @@
 import { spawn } from "cross-spawn";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, extname, isAbsolute, resolve } from "node:path";
-import { JsonRpcProcess, record, type Launch } from "./rpc.js";
+import { JsonRpcProcess, record, stopProviderProcess, type Launch } from "./rpc.js";
 import type { ProviderInfo } from "@agentboard2/protocol";
 
 export function resolveExecutable(command: string, environment: Record<string, string> = {}, cwd = process.cwd()): string | undefined {
@@ -31,7 +31,7 @@ function versionFor(command: string, launch: Launch): Promise<string | undefined
     });
     let output = "";
     child.stdout?.on("data", (data) => { output = (output + String(data)).slice(0, 1024); });
-    const timer = setTimeout(() => { child.kill(); done(undefined); }, 3500);
+    const timer = setTimeout(() => { stopProviderProcess(child); done(undefined); }, 9000);
     child.once("error", () => { clearTimeout(timer); done(undefined); });
     child.once("close", (code) => {
       clearTimeout(timer);
@@ -52,14 +52,14 @@ export async function probeProvider(
   }
   const version = versionFor(path, launch);
   if (!native) return { installed: true, path, version: await version, chat: true };
-  const rpc = new JsonRpcProcess({ ...launch, command: path }, native === "acp", AbortSignal.timeout(6500));
+  const rpc = new JsonRpcProcess({ ...launch, command: path }, native === "acp", AbortSignal.timeout(30_000));
   let chat = false;
   let detail: string | undefined;
   try {
     const init = record(await rpc.request("initialize", {
       ...(native === "acp" && { protocolVersion: 1, clientCapabilities: {} }),
       clientInfo: { name: "agentboard2", title: "AgentBoard2", version: "0.0.1" },
-    }, 6000));
+    }, 28_000));
     chat = native === "codex" || init.protocolVersion === 1;
     if (!chat) detail = "ACP 协议版本不兼容";
   } catch {

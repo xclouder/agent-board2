@@ -16,6 +16,16 @@ export interface Launch {
   approval?: "manual" | "automatic";
 }
 
+export function stopProviderProcess(child: Pick<ChildProcessWithoutNullStreams, "pid" | "spawnfile" | "kill">): void {
+  const pid = child.pid;
+  if (process.platform === "win32" && pid && child.spawnfile.toLowerCase().endsWith("cmd.exe")) {
+    execFile("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 2_000 },
+      (error) => { if (error) child.kill(); });
+  } else {
+    child.kill();
+  }
+}
+
 export class JsonRpcProcess {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly pending = new Map<number, {
@@ -78,13 +88,7 @@ export class JsonRpcProcess {
     this.closing = true;
     this.fail(new Error("Provider session closed"));
     if (this.child.exitCode === null && this.child.signalCode === null) {
-      const pid = this.child.pid;
-      if (process.platform === "win32" && pid && this.child.spawnfile.toLowerCase().endsWith("cmd.exe")) {
-        execFile("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 2_000 },
-          (error) => { if (error) this.child.kill(); });
-      } else {
-        this.child.kill();
-      }
+      stopProviderProcess(this.child);
     }
     const deadline = setTimeout(() => {
       if (this.child.exitCode === null && this.child.signalCode === null) this.child.kill("SIGKILL");

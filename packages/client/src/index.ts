@@ -131,7 +131,7 @@ export class BoardClient {
     const timer = setTimeout(() => {
       this.pending.delete(id);
       promise.reject(new Error("Daemon request timed out"));
-    }, 20_000);
+    }, method === "provider.detect" ? 40_000 : 20_000);
     this.pending.set(id, { resolve: promise.resolve, reject: promise.reject, timer });
     try {
       void Promise.resolve(send(JSON.stringify({ id, method, params }))).catch((error: Error) => {

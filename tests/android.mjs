@@ -164,6 +164,11 @@ try {
       notified = true;
       console.log("Codex is waiting for a command decision in the Android app");
     }
+    if (process.env.AGENTBOARD2_TEST_APPROVE_ANDROID === "1" && task.permission && !existsSync(proof)) {
+      const [executable, command] = task.permission.title.split(" -Command ");
+      if (/^"?[a-z]:[\\/]+windows[\\/]+system32[\\/]+windowspowershell[\\/]+v1\.0[\\/]+powershell\.exe"?$/iu.test(executable) &&
+          command === `'Set-Content android-relay-check.txt ${marker}'`) await tap("允许一次");
+    }
     return existsSync(proof);
   }, "the file created by the PC agent", 180_000);
   assert.equal(readFileSync(proof, "utf8").trim(), marker);
@@ -185,6 +190,14 @@ try {
   await tap(taskTitle);
   await find(`关闭页签 ${taskTitle}`);
   console.log("Android accepted the result and recovered the connection and task after relaunch");
+  if (process.env.AGENTBOARD2_TEST_LIVE_UPDATES === "1") {
+    await tap("机器与项目");
+    await tap("设置");
+    await tap("应用更新");
+    await find("AgentBoard2 0.0.1");
+    await tap("检查更新");
+    await find("当前已是最新版本", 35_000);
+  }
 } finally {
   pc.close();
   await daemon.close();

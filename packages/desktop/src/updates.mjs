@@ -1,20 +1,39 @@
 import updaterPackage from "electron-updater";
 
 const repository = "xclouder/agent-board2";
+const releasesPage = `https://github.com/${repository}/releases`;
+const newestFirst = (a, b) => b.localeCompare(a, "en", { numeric: true });
+const installer = (tag) => `AgentBoard2-${tag.slice(1)}-x64-setup.exe`;
+
+async function fetchWindowsFeed(fetcher, options) {
+  const feed = await fetcher(`${releasesPage}.atom`, options);
+  if (!feed.ok) throw new Error(`GitHub 更新检查失败 (HTTP ${feed.status})`);
+  const text = await feed.text();
+  const tags = [...new Set([...text.matchAll(/\/releases\/tag\/(v\d+\.\d+\.\d+)(?=["<])/gu)].map((m) => m[1]))]
+    .sort(newestFirst).slice(0, 3);
+  for (const tag of tags) {
+    const download = `${releasesPage}/download/${tag}`;
+    const files = await Promise.all(["latest.yml", installer(tag)].map((file) =>
+      fetcher(`${download}/${file}`, { ...options, method: "HEAD" })));
+    if (files.every((file) => file.ok)) return tag;
+  }
+  return undefined;
+}
 
 export async function findWindowsUpdate(fetcher = fetch) {
+  const options = { signal: AbortSignal.timeout(10_000), headers: { "User-Agent": "AgentBoard2" } };
   const response = await fetcher(`https://api.github.com/repos/${repository}/releases?per_page=100`, {
-    headers: { Accept: "application/vnd.github+json", "User-Agent": "AgentBoard2" },
-    signal: AbortSignal.timeout(10_000),
+    ...options, headers: { ...options.headers, Accept: "application/vnd.github+json" },
   });
+  if (response.status === 403 || response.status === 429) return fetchWindowsFeed(fetcher, options);
   if (response.status === 404) return undefined;
   if (!response.ok) throw new Error(`GitHub 更新检查失败 (HTTP ${response.status})`);
   const releases = await response.json();
   return releases.filter(({ tag_name: tag, draft, prerelease, assets }) =>
     !draft && !prerelease && /^v\d+\.\d+\.\d+$/u.test(tag) &&
     assets?.some(({ name }) => name === "latest.yml") &&
-    assets.some(({ name }) => name === `AgentBoard2-${tag.slice(1)}-x64-setup.exe`))
-    .sort((a, b) => b.tag_name.localeCompare(a.tag_name, "en", { numeric: true }))[0]?.tag_name;
+    assets.some(({ name }) => name === installer(tag)))
+    .map(({ tag_name }) => tag_name).sort(newestFirst)[0];
 }
 
 export function desktopUpdates(app, publish, beforeInstall) {

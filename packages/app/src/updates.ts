@@ -25,11 +25,26 @@ function compare(left: string, right: string): number {
   return 0;
 }
 
+async function checkAndroidFeed(installed: string, fetcher: typeof fetch, signal?: AbortSignal): Promise<UpdateState> {
+  const feed = await fetcher(`${releasePage}.atom`, { signal });
+  if (!feed.ok) throw new Error(`GitHub 更新检查失败 (HTTP ${feed.status})`);
+  const text = await feed.text();
+  const versions = [...new Set([...text.matchAll(/\/releases\/tag\/android-v(\d+\.\d+\.\d+)(?=["<])/gu)].map((match) => match[1]))]
+    .filter((version) => compare(version, installed) > 0).sort((a, b) => compare(b, a)).slice(0, 3);
+  for (const version of versions) {
+    const tag = `android-v${version}`;
+    const apk = await fetcher(`${releasePage}/download/${tag}/AgentBoard2-android.apk`, { signal, method: "HEAD" });
+    if (apk.ok) return { kind: "available", installed, version, url: `${releasePage}/tag/${tag}` };
+  }
+  return { kind: "current", installed };
+}
+
 export async function checkAndroidUpdate(installed: string, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<UpdateState> {
   const root = `https://api.github.com/repos/${repository}`;
   const prefix = "refs/tags/android-v";
   const options = { signal, headers: { Accept: "application/vnd.github+json" } };
   const refs = await fetcher(`${root}/git/matching-refs/tags/android-v`, options);
+  if (refs.status === 403 || refs.status === 429) return checkAndroidFeed(installed, fetcher, signal);
   if (refs.status === 404) return { kind: "current", installed };
   if (!refs.ok) throw new Error(`GitHub 更新检查失败 (HTTP ${refs.status})`);
   const data: Array<{ ref?: string }> = await refs.json();
@@ -39,6 +54,7 @@ export async function checkAndroidUpdate(installed: string, fetcher: typeof fetc
   for (const version of versions) {
     const tag = `android-v${version}`;
     const release = await fetcher(`${root}/releases/tags/${tag}`, options);
+    if (release.status === 403 || release.status === 429) return checkAndroidFeed(installed, fetcher, signal);
     if (release.status === 404) continue;
     if (!release.ok) throw new Error(`GitHub 更新检查失败 (HTTP ${release.status})`);
     const candidate: { draft?: boolean; assets?: Array<{ name?: string }> } = await release.json();

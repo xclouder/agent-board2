@@ -38,7 +38,13 @@ const wait = (locator) => locator.waitFor({ state: "visible", timeout: 12_000 })
 async function closeApp(application) {
   const launcher = application.process();
   const mainPid = await application.evaluate(() => process.pid);
-  await application.evaluate(({ app }) => { setImmediate(() => app.quit()); });
+  const timeout = new AbortController();
+  const delay = new Promise((done) => {
+    const timer = setTimeout(done, 5000);
+    timeout.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  });
+  await Promise.race([application.close().catch(() => undefined), delay]);
+  timeout.abort();
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
     try { process.kill(mainPid, 0); } catch (error) {
@@ -107,6 +113,10 @@ try {
   await wait(page.getByRole("button", { name: "配置 Codex", exact: true }));
   await page.getByRole("button", { name: "应用更新", exact: true }).click();
   await wait(page.getByText(/0\.0\.1/u).last());
+  if (process.env.AGENTBOARD2_TEST_LIVE_UPDATES === "1") {
+    await page.getByRole("button", { name: "检查更新", exact: true }).click();
+    await wait(page.getByText("当前已是最新版本", { exact: true }));
+  }
   await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
   await page.getByRole("button", { name: /全局看板/u }).click();
 

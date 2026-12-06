@@ -128,8 +128,8 @@ export class Board {
       this.detection.set(plugin.id, await probeProvider({
         cwd: this.home, command: info.command, args: info.args, env: this.store.state.providers[plugin.id]?.env ?? {},
       }, plugin.native, plugin.terminal?.command));
+      this.publishBoard();
     }));
-    this.publishBoard();
     return [...this.providers.values()].map((plugin) => this.providerInfo(plugin));
   }
 

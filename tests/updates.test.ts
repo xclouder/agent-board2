@@ -31,3 +31,18 @@ test("Windows selects the latest stable desktop manifest independently of Androi
   ]))).resolves.toBe("v0.0.10");
   await expect(findWindowsUpdate(async () => new Response(null, { status: 404 }))).resolves.toBeUndefined();
 });
+
+test("both clients check published assets when the GitHub API is rate limited", async () => {
+  const fetcher: typeof fetch = async (input, options) => {
+    const url = String(input);
+    if (url.includes("api.github.com")) return new Response(null, { status: 403 });
+    if (url.endsWith(".atom")) return new Response(`
+      <link href="https://github.com/xclouder/agent-board2/releases/tag/android-v0.0.3"/>
+      <link href="https://github.com/xclouder/agent-board2/releases/tag/v0.0.2"/>
+    `);
+    expect(options?.method).toBe("HEAD");
+    return new Response(null, { status: 200 });
+  };
+  await expect(findWindowsUpdate(fetcher)).resolves.toBe("v0.0.2");
+  await expect(checkAndroidUpdate("0.0.1", fetcher)).resolves.toMatchObject({ kind: "available", version: "0.0.3" });
+});
