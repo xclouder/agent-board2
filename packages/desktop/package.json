@@ -21,6 +21,7 @@
   },
   "build": {
     "appId": "app.agentboard2.desktop",
+    "protocols": [{ "name": "AgentBoard2 配对链接", "schemes": ["agentboard2"] }],
     "electronVersion": "44.2.0",
     "directories": { "output": "release/${version}" },
     "files": ["src/**/*", "package.json"],

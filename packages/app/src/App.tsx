@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { BackHandler, Keyboard, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { BackHandler, Keyboard, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
-import { stages, type Project, type Stage, type Task } from "@agentboard2/protocol";
+import { pairingLinkPrefix, stages, type Project, type Stage, type Task } from "@agentboard2/protocol";
 import { ChatWorkspace, preferredProvider } from "./ChatWorkspace";
 import { desktopBridge } from "./connectionStorage";
 import { BoardForm, ChoiceList, type FormName } from "./forms";
@@ -29,9 +29,27 @@ function Workspace() {
   const [selection, setSelection] = useState<Selection>();
   const [focus, setFocus] = useState<string>();
   const [form, setForm] = useState<FormName>();
+  const [pairingLink, setPairingLink] = useState<string>();
   const [settings, setSettings] = useState<"providers" | "updates">();
   const [filter, setFilter] = useState("");
   const updates = useReleaseUpdates();
+  useEffect(() => {
+    let active = true;
+    const receive = (url?: string | null) => {
+      if (!active || !url?.startsWith(pairingLinkPrefix) || url.length > 16_384) return;
+      setSettings(undefined);
+      setShowProjects(false);
+      setPairingLink(url);
+      setForm("relay");
+    };
+    const desktop = desktopBridge;
+    const readDesktop = () => void desktop?.takePairingLink().then(receive).catch(() => {});
+    const detach = desktop?.onPairingLink(readDesktop);
+    const subscription = Platform.OS === "android" ? Linking.addEventListener("url", ({ url }) => receive(url)) : undefined;
+    if (desktop) readDesktop();
+    else if (subscription) void Linking.getInitialURL().then(receive).catch(() => {});
+    return () => { active = false; detach?.(); subscription?.remove(); };
+  }, []);
   useEffect(() => desktopBridge?.onNewTask(() => {
     setSettings(undefined);
     setShowProjects(false);
@@ -70,6 +88,7 @@ function Workspace() {
 
   function openForm(next: FormName) {
     setShowProjects(false);
+    setPairingLink(undefined);
     setForm(next);
   }
 
@@ -190,8 +209,10 @@ function Workspace() {
     {showProjects && <Dialog title="机器与项目" close={() => setShowProjects(false)}>{navigation}</Dialog>}
     {selection && <TodoDetail key={`${selection.machine}/${selection.task}`} selection={selection}
       fleet={fleet} close={() => setSelection(undefined)} openChat={(task) => openChat(selection.machine, task)} />}
-    {form && <BoardForm kind={form} fleet={fleet} machine={scopedMachine} project={scopedProject} close={() => setForm(undefined)} />}
+    {form && <BoardForm key={`${form}:${pairingLink ?? ""}`} kind={form} fleet={fleet} machine={scopedMachine} project={scopedProject}
+      pairingLink={pairingLink} close={() => { setForm(undefined); setPairingLink(undefined); }} />}
     {settings && <SettingsPanel key={settings} fleet={fleet} close={() => setSettings(undefined)}
+      connect={() => { setSettings(undefined); openForm("relay"); }}
       primaryMachine={scopedMachine?.key} updates={updates} initial={settings} />}
   </SafeAreaView>;
 }

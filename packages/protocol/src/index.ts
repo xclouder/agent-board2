@@ -1,3 +1,4 @@
+import { Buffer } from "buffer";
 import { z } from "zod";
 
 const id = z.string().min(1).max(256);
@@ -176,10 +177,19 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { providerDetection?: boolean; providerSettings?: boolean };
+  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; relaySettings?: boolean };
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
 }
+
+export const relayEndpointSchema = z.string().trim().max(512).transform((value, ctx) => {
+  try {
+    const url = new URL(value);
+    if (/^wss?:\/\/[^@/?#\\\s]+\/?$/iu.test(value)) return url.origin;
+  } catch { /* Report the same validation error for malformed URLs. */ }
+  ctx.addIssue({ code: "custom", message: "Relay 地址只能包含 ws/wss 协议、主机和端口" });
+  return z.NEVER;
+});
 
 const relayConnection = z.object({
   kind: z.literal("relay"),
@@ -203,6 +213,43 @@ export const relayPairingSchema = z.object({
   name: label,
   connection: relayConnection,
 });
+
+export const relaySettingsSchema = z.object({
+  endpoint: relayEndpointSchema.optional(),
+  publicEndpoint: relayEndpointSchema.optional(),
+}).refine(({ endpoint, publicEndpoint }) => endpoint || !publicEndpoint, "请先设置 Relay 地址");
+export type RelaySettings = z.infer<typeof relaySettingsSchema>;
+
+export interface RelayStatus extends RelaySettings {
+  managed: boolean;
+  connected: boolean;
+  pairing?: RelayPairing;
+}
+
+export const pairingLinkPrefix = "agentboard2://pair#offer=";
+
+export function createPairingLink(pairing: RelayPairing): string {
+  return pairingLinkPrefix + Buffer.from(JSON.stringify(pairing), "utf8").toString("base64")
+    .replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
+}
+
+export function parsePairingInput(input: string): RelayPairing {
+  const value = input.trim();
+  try {
+    if (value.length > 16_384) throw new Error();
+    let json = value;
+    if (value.startsWith(pairingLinkPrefix)) {
+      const offer = value.slice(pairingLinkPrefix.length);
+      if (!/^[\w-]+$/u.test(offer)) throw new Error();
+      json = Buffer.from(offer, "base64").toString("utf8");
+    }
+    const pairing = relayPairingSchema.parse(JSON.parse(json));
+    pairing.connection.url = relayEndpointSchema.parse(pairing.connection.url);
+    return pairing;
+  } catch {
+    throw new Error("配对链接或 JSON 无效，请从主机的 Relay 设置复制完整链接。");
+  }
+}
 
 export const requests = {
   "board.get": z.object({}),
