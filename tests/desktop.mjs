@@ -112,6 +112,8 @@ try {
   await client.call("provider.set", {
     providerId: "codex", config: { command: process.execPath, args: [resolve("tests/fixtures/agent.mjs"), "codex"] },
   });
+  // Relay reconfiguration can finish before the board reconnects to the new daemon.
+  await wait(page.getByText("1 台在线", { exact: true }));
   await page.getByRole("button", { name: "＋ 添加项目", exact: true }).click();
   await page.getByLabel("项目目录", { exact: true }).fill(projectPath);
   await page.getByLabel("显示名称（可选）", { exact: true }).fill("UI Checkout");
