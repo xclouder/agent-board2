@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
@@ -164,10 +163,13 @@ try {
     client?.close();
     await remote?.close();
     try { process.kill(pid ?? readConnection(localHome).pid); } catch { /* No test daemon to stop. */ }
-    try { await rm(home, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 }); }
+    try { rmSync(home, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 }); }
     catch (error) {
       if (process.platform !== "win32" || !["EPERM", "EBUSY"].includes(error.code)) throw error;
       console.warn("Windows still holds the isolated Electron test profile:", home);
     }
   }
 }
+
+// The packaged Electron debugger can leave its transport open after both windows have exited.
+process.exit(0);
