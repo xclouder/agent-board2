@@ -3,7 +3,7 @@ import { resolve, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
 import pino from "pino";
-import {
+import { legacyRpcVersions, negotiateRpc, protocolUpgradeMessage, rpcV2Methods, rpcVersionRange, rpcVersions,
   connectionSchema, requests, requestEnvelope,
   type Connection, type RelayPairing, type ServerFrame,
 } from "@agentboard2/protocol";
@@ -136,6 +136,22 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         return board.antigravity.cancel(owner, flowId);
       },
       "project.files": (input: unknown) => board.files(requests["project.files"].parse(input)),
+      "chat.file": (input: unknown) => board.previewFile(requests["chat.file"].parse(input)),
+      "chat.approval": (input: unknown) => board.changeApproval(requests["chat.approval"].parse(input)),
+      "chat.goal": (input: unknown) => board.chatGoal(requests["chat.goal"].parse(input)),
+      "chat.handoff": (input: unknown) => board.handoff(requests["chat.handoff"].parse(input)),
+      "chat.find": (input: unknown) => board.findMessages(requests["chat.find"].parse(input)),
+      "chat.send": (input: unknown) => board.submitChat(requests["chat.send"].parse(input)),
+      "chat.queue.edit": (input: unknown) => board.editQueued(requests["chat.queue.edit"].parse(input)),
+      "chat.queue.move": (input: unknown) => board.moveQueued(requests["chat.queue.move"].parse(input)),
+      "chat.queue.remove": (input: unknown) => board.removeQueued(requests["chat.queue.remove"].parse(input)),
+      "chat.queue.send": (input: unknown) => board.sendQueued(requests["chat.queue.send"].parse(input)),
+      "chat.queue.resume": (input: unknown) => board.resumeQueue(requests["chat.queue.resume"].parse(input).taskId),
+      "chat.question": (input: unknown) => board.answerQuestions(requests["chat.question"].parse(input)),
+      "chat.session.info": (input: unknown) => board.sessionInfo(requests["chat.session.info"].parse(input).taskId),
+      "chat.fork": (input: unknown) => board.forkChat(requests["chat.fork"].parse(input)),
+      "chat.rewind": (input: unknown) => board.rewindChat(requests["chat.rewind"].parse(input)),
+      "chat.continue": (input: unknown) => board.continueChat(requests["chat.continue"].parse(input)),
       "chat.create": (input: unknown) => board.createChat(requests["chat.create"].parse(input)),
       "chat.history": (input: unknown) => board.nativeHistory(requests["chat.history"].parse(input)),
       "chat.adopt": (input: unknown) => board.adoptHistory(requests["chat.adopt"].parse(input)),
@@ -160,7 +176,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       sockets.add(socket);
       const owner = randomUUID();
       const peer = new AbortController();
-      let authenticated = false;
+      let version: number | undefined;
       const authTimer = setTimeout(() => socket.close(1008, "Authentication timed out"), 20_000);
       const transport: Transport = {
         send: (data) => new Promise<void>((accept, reject) => {
@@ -192,9 +208,24 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           .catch(() => socket.terminate())
           .finally(() => { queuedBytes -= bytes; });
       };
+      const viewed = new Map<string, { total: number; epoch: number }>();
+      const forward = (frame: ServerFrame) => {
+        if (version === 2 && "event" in frame && frame.event === "conversation") {
+          const { id } = frame.data.task;
+          const previous = viewed.get(id);
+          if (!previous) return;
+          const page = board.conversationPage({ taskId: id });
+          const overlap = page.epoch === previous.epoch && previous.total >= page.start && previous.total <= page.total;
+          const start = overlap ? Math.max(page.start, Math.min(previous.total, frame.dirtyIndex ?? previous.total)) : page.start;
+          viewed.set(id, { epoch: page.epoch, total: page.total });
+          send({ event: "chat.page", data: { ...page, start, messages: page.messages.slice(start - page.start) } });
+          return;
+        }
+        send(frame);
+      };
       socket.on("close", (...args) => {
         sockets.delete(socket);
-        peers.delete(send);
+        peers.delete(forward);
         clearTimeout(authTimer);
         peer.abort(new Error("客户端连接已关闭"));
         board.antigravity.disconnect(owner);
@@ -210,26 +241,53 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         try { parsed = requestEnvelope.safeParse(JSON.parse(data)); } catch { return; }
         if (!parsed.success) return;
         const { id, method, params } = parsed.data;
-        if (!authenticated) {
+        if (version === undefined) {
           const token = params && typeof params === "object" && "token" in params ? params.token : undefined;
           if (method !== "auth" || !sameToken(identity.token, token)) {
             send({ id, error: "认证失败" });
             void queue.then(() => socket.close(1008, "Authentication failed"));
             return;
           }
-          authenticated = true;
+          const range = params && typeof params === "object" && "rpc" in params ? params.rpc : legacyRpcVersions;
+          const offered = rpcVersionRange.safeParse(range);
+          if (!offered.success) {
+            send({ id, error: "业务协议版本范围无效" });
+            void queue.then(() => socket.close(1008, "Invalid RPC version range"));
+            return;
+          }
+          const selected = negotiateRpc(offered.data, rpcVersions);
+          if (typeof selected !== "number") {
+            send({ id, error: protocolUpgradeMessage(selected), upgrade: selected });
+            void queue.then(() => socket.close(1008, "RPC version mismatch"));
+            return;
+          }
+          version = selected;
           clearTimeout(authTimer);
-          peers.add(send);
-          send({ id, result: board.snapshot() });
+          peers.add(forward);
+          send({ id, result: { ...board.snapshot(), rpc: {
+            version, supported: rpcVersions,
+            localBuild: protectedRelay ? undefined : process.env.AGENTBOARD2_MANAGED_BUILD,
+          } } });
           return;
         }
         try {
           if (shuttingDown) throw new Error("Daemon 正在关闭");
+          if (version < 2 && rpcV2Methods.has(method)) {
+            send({ id, error: protocolUpgradeMessage("client"), upgrade: "client" });
+            return;
+          }
           if (method === "daemon.shutdown" && !protectedRelay && managedByDesktop) {
             if (board.busy) throw new Error("请先结束正在运行的 Agent 与终端，再重启安装更新");
             shuttingDown = true;
             send({ id, result: true });
             void queue.then(() => closeDaemon?.()).catch((error) => log.error({ err: error }, "Daemon shutdown error"));
+            return;
+          }
+          if (method === "chat.page") {
+            const input = requests["chat.page"].parse(params);
+            const page = board.conversationPage(input);
+            if (input.before === undefined) viewed.set(input.taskId, { epoch: page.epoch, total: page.total });
+            send({ id, result: page });
             return;
           }
           if (!Object.hasOwn(methods, method)) throw new Error("方法不存在");

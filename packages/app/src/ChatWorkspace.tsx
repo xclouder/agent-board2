@@ -1,44 +1,14 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import * as Clipboard from "expo-clipboard";
-import * as DocumentPicker from "expo-document-picker";
-import { Directory, File, Paths } from "expo-file-system";
-import { Buffer } from "buffer";
 import { useEffect, useRef, useState } from "react";
-import { Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import type { ChatAttachment, Message, NativeConversation, Project, Task } from "@agentboard2/protocol";
-import { desktopBridge } from "./connectionStorage";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import type { NativeConversation, Project, Task } from "@agentboard2/protocol";
+import { ChatPane } from "./ChatPane";
 import { ChoiceList } from "./forms";
-import { Button, Dialog, ErrorText, Field, palette, Pending, stageStyle } from "./ui";
+import { Button, Dialog, ErrorText, Field, Pending, palette } from "./ui";
 import type { Machine, useFleet } from "./useFleet";
 
 type Fleet = ReturnType<typeof useFleet>;
-type Draft = { text: string; attachments: ChatAttachment[] };
 type Tabs = { ids: string[]; selected?: string };
-const emptyDraft: Draft = { text: "", attachments: [] };
-
-function getDraftFile(key: string) {
-  const directory = new Directory(Paths.document, "agentboard2-drafts");
-  directory.create({ intermediates: true, idempotent: true });
-  return new File(directory, encodeURIComponent(key) + ".json");
-}
-
-async function readDraft(key: string): Promise<string | null> {
-  if (Platform.OS === "web") return AsyncStorage.getItem(key);
-  const file = getDraftFile(key);
-  return file.exists ? file.text() : null;
-}
-
-async function writeDraft(key: string, draft: Draft): Promise<void> {
-  const value = draft.text || draft.attachments.length ? JSON.stringify(draft) : undefined;
-  if (Platform.OS === "web") {
-    if (value) await AsyncStorage.setItem(key, value);
-    else await AsyncStorage.removeItem(key);
-  } else {
-    const file = getDraftFile(key);
-    if (value) file.write(value);
-    else if (file.exists) file.delete();
-  }
-}
 
 export function preferredProvider(machine: Machine) {
   const available = machine.snapshot?.providers.filter((provider) => provider.enabled) ?? [];
@@ -65,6 +35,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
   const [cliHistory, setCliHistory] = useState<{ task?: Task }>();
   const [showArchived, setShowArchived] = useState(false);
   const [search, setSearch] = useState("");
+  const [split, setSplit] = useState<{ id: string; direction: "right" | "down" }>();
   const [provider, setProvider] = useState("");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -155,8 +126,20 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
     </View>
     <ErrorText error={error} />
     {selected
-      ? <ChatView key={selected.id} machine={machine} fleet={fleet} task={selected} compact={compact}
-        chooseCliHistory={(task) => setCliHistory({ task })} />
+      ? <View style={{ flex: 1, minHeight: 0, flexDirection: split?.direction === "right" ? "row" : "column" }}>
+        <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+          <ChatPane key={selected.id} machine={machine} fleet={fleet} task={selected} compact={compact}
+            chooseCliHistory={(task) => setCliHistory({ task })} open={(id) => setTabs((current) => newTab(current, id))}
+            split={compact ? undefined : (direction, id) => setSplit({ direction, id })}
+            otherChats={chats.filter((row) => row.id !== selected.id && !row.archived)} />
+        </View>
+        {split && split.id !== selected.id && chats.find((row) => row.id === split.id) && <View style={styles.splitPane}>
+          <Button kind="ghost" onPress={() => setSplit(undefined)}>关闭分屏</Button>
+          <ChatPane key={split.id} machine={machine} fleet={fleet} task={chats.find((row) => row.id === split.id)!} compact
+            chooseCliHistory={(task) => setCliHistory({ task })} open={(id) => setTabs((current) => newTab(current, id))}
+            otherChats={[]} />
+        </View>}
+      </View>
       : <View style={styles.empty}>
         <Text style={styles.emptyTitle}>打开一条对话</Text>
         <Text style={styles.hint}>选择 Agent 开始新的会话，或从此项目的会话历史继续。</Text>
@@ -236,6 +219,7 @@ function CliHistoryDialog({ machine, project, task, client, close, open }: {
     finally { setImporting(false); }
   }
 
+  const canCopy = (machine.protocolVersion ?? 1) >= 2 && provider === "codex";
   const filtered = rows.filter(({ id, title }) => (title + " " + id).toLowerCase().includes(search.trim().toLowerCase()));
   return <Dialog title={task ? "继续 CLI 会话" : "导入 CLI 会话"} close={importing ? () => {} : close}>
     <Text style={styles.hint}>{task?.cwd ?? project.path}</Text>
@@ -245,12 +229,18 @@ function CliHistoryDialog({ machine, project, task, client, close, open }: {
     <ScrollView style={{ maxHeight: 360 }} keyboardShouldPersistTaps="handled">
       {working && <Pending />}
       {!working && !filtered.length && !error && <Text style={styles.hint}>此工作区暂无可接续的 CLI 会话。</Text>}
-      {filtered.map((row) => <Pressable key={row.id} accessibilityRole="button" disabled={importing || !online}
-        onPress={() => void adopt(() => client().call("chat.adopt", { projectId, providerId: provider, taskId, sessionId: row.id }))}
-        style={styles.historyRow}>
-        <Text style={styles.label}>{row.title}</Text>
-        <Text style={styles.hint}>{row.updatedAt ? new Date(row.updatedAt).toLocaleString() : row.id}</Text>
-      </Pressable>)}
+      {filtered.map((row) => <View key={row.id} style={styles.historyRow}>
+        <Pressable accessibilityRole="button" disabled={importing || !online}
+          onPress={() => void adopt(() => client().call("chat.adopt", {
+            projectId, providerId: provider, taskId, sessionId: row.id, ...(canCopy && { copy: true }),
+          }))}>
+          <Text style={styles.label}>{row.title}</Text>
+          <Text style={styles.hint}>{row.updatedAt ? new Date(row.updatedAt).toLocaleString() : row.id}</Text>
+        </Pressable>
+        {canCopy && <Button kind="ghost" disabled={importing || !online} onPress={() => void adopt(() => client().call("chat.adopt", {
+          projectId, providerId: provider, taskId, sessionId: row.id, copy: true, surface: "terminal",
+        }))}>在新终端继续</Button>}
+      </View>)}
     </ScrollView>
     {importing && <Pending />}
     <ErrorText error={error} />
@@ -260,276 +250,6 @@ function CliHistoryDialog({ machine, project, task, client, close, open }: {
         onPress={() => void adopt(() => client().call("chat.terminal.newChat", { taskId }))}>开始新的 Chat</Button>}
     </View>
   </Dialog>;
-}
-
-async function chooseAttachments(): Promise<ChatAttachment[]> {
-  const result = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true });
-  if (result.canceled) return [];
-  return Promise.all(result.assets.slice(0, 3).map(async (asset): Promise<ChatAttachment> => {
-    const input = Platform.OS === "web" ? asset.file : new File(asset.uri);
-    if (!input) throw new Error("无法读取附件");
-    const name = asset.name.slice(0, 180);
-    const type = asset.mimeType ?? ("type" in input ? input.type : undefined);
-    if (type === "image/png" || type === "image/jpeg" || type === "image/webp" || type === "image/gif") {
-      if ((asset.size ?? input.size ?? 0) > 2_000_000) throw new Error("图片附件需小于 2 MB");
-      const bytes = await input.arrayBuffer();
-      if (bytes.byteLength > 2_000_000) throw new Error("图片附件需小于 2 MB");
-      return { kind: "image", name, mimeType: type, data: Buffer.from(bytes).toString("base64") };
-    }
-    if ((asset.size ?? input.size ?? 0) > 100_000) throw new Error("文本附件需小于 100 KB");
-    const text = await input.text();
-    if (text.length > 100_000 || text.includes("\0")) throw new Error("请选择文本文件或支持的图片");
-    return { kind: "text", name, text };
-  }));
-}
-
-function ChatView({ task: currentTask, machine, fleet, compact, chooseCliHistory }: {
-  task: Task; machine: Machine; fleet: Fleet; compact: boolean; chooseCliHistory(task: Task): void;
-}) {
-  const conversation = fleet.conversations[`${machine.key}/${currentTask.id}`];
-  const task = currentTask;
-  const [draft, setDraft] = useState<Draft>(emptyDraft);
-  const [draftLoaded, setDraftLoaded] = useState(false);
-  const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const [optionsOpen, setOptionsOpen] = useState(false);
-  const [rename, setRename] = useState<string>();
-  const [refs, setRefs] = useState<string[]>([]);
-  const [answer, setAnswer] = useState("");
-  const [terminalInput, setTerminalInput] = useState("");
-  const commandCatalogRequested = useRef(false);
-  const transcript = useRef<ScrollView>(null);
-  const calls = useRef(fleet);
-  calls.current = fleet;
-  const key = `agentboard2:draft:${machine.key}:${task.id}`;
-  const online = machine.status === "online";
-  const client = () => calls.current.clientFor(machine.key);
-  const permission = task.permission;
-  const refQuery = /(?:^|\s)@([^\s]*)$/u.exec(draft.text)?.[1];
-  const commandPrefix = /^\/([^\s]*)$/u.exec(draft.text)?.[1];
-  const commands = commandPrefix === undefined ? [] :
-    (task.controls?.commands ?? []).filter(({ name }) => name.startsWith(commandPrefix)).slice(0, 7);
-
-  useEffect(() => {
-    let live = true;
-    void readDraft(key).then((value) => {
-      if (live && value) {
-        const saved: Draft = JSON.parse(value);
-        if (typeof saved.text === "string" && Array.isArray(saved.attachments)) setDraft(saved);
-      }
-    }).catch(() => {}).finally(() => { if (live) setDraftLoaded(true); });
-    return () => { live = false; };
-  }, [key]);
-  useEffect(() => {
-    if (!draftLoaded) return;
-    void writeDraft(key, draft).catch(() => setError("无法在设备上保存草稿"));
-  }, [draft, draftLoaded, key]);
-  useEffect(() => {
-    if (online) void calls.current.openTask(machine.key, task.id).catch((err: unknown) => setError(String(err)));
-  }, [machine.key, task.id, online]);
-  useEffect(() => {
-    if (!online || commandPrefix === undefined || task.active || task.nativeConversationPending || commandCatalogRequested.current) return;
-    commandCatalogRequested.current = true;
-    void calls.current.clientFor(machine.key).call("chat.controls", { taskId: task.id }).catch(() => {
-      commandCatalogRequested.current = false;
-    });
-  }, [machine.key, task.id, online, task.active, task.nativeConversationPending, commandPrefix]);
-  useEffect(() => {
-    if (!online || refQuery === undefined) { setRefs([]); return; }
-    let current = true;
-    const timer = setTimeout(() => {
-      void calls.current.clientFor(machine.key).call("project.files", { projectId: task.projectId, taskId: task.id, query: refQuery })
-        .then((paths) => { if (current) setRefs(paths.slice(0, 7)); }).catch(() => {});
-    }, 150);
-    return () => { current = false; clearTimeout(timer); };
-  }, [machine.key, online, refQuery, task.id, task.projectId]);
-
-  async function act(work: () => Promise<unknown>) {
-    setBusy(true);
-    setError(undefined);
-    try { await work(); }
-    catch (err) { setError(err instanceof Error ? err.message : String(err)); }
-    finally { setBusy(false); }
-  }
-
-  function send() {
-    if (!online || busy || task.active || (!draft.text.trim() && !draft.attachments.length)) return;
-    void act(async () => {
-      await client().call("task.message", {
-        taskId: task.id, text: draft.text.trim() || "请查看附件", attachments: draft.attachments,
-      });
-      setDraft(emptyDraft);
-    });
-  }
-
-  function addReference(path: string) {
-    setDraft((value) => ({
-      text: value.text.replace(/(^|\s)@[^\s]*$/u, "$1"),
-      attachments: [...value.attachments, { kind: "reference" as const, name: path, path }].slice(0, 3),
-    }));
-  }
-
-  const terminal = task.terminal?.active;
-  const blankTerminal = task.providerId === "blank-terminal";
-  const provider = machine.snapshot?.providers.find(({ id }) => id === task.providerId);
-  const canReply = !blankTerminal && !task.nativeConversationPending && (task.stage === "running" || task.stage === "review");
-  const keyboardBehavior = Platform.OS === "android" ? "height" : Platform.OS === "ios" ? "padding" : undefined;
-  return <KeyboardAvoidingView behavior={keyboardBehavior} style={{ flex: 1, minHeight: 0 }}>
-    <View style={styles.chatHeader}>
-      <View style={{ flex: 1, minWidth: 60 }}>
-        <Text style={styles.label} numberOfLines={1}>{blankTerminal ? "空白终端" : provider?.name ?? task.providerId ?? "Agent"}</Text>
-        <Text style={styles.hint}>{task.kind === "chat" ? "项目会话" : stageStyle[task.stage].title}
-          {task.controls?.context ? ` · ${task.controls.context.used}/${task.controls.context.total}` : ""}</Text>
-      </View>
-      <Button label="重命名会话" onPress={() => setRename(task.title)}>重命名</Button>
-      <Button disabled={busy || !online || task.active} onPress={() => void act(async () => {
-        if (terminal) {
-          const updated = await client().call("chat.terminal.close", { taskId: task.id });
-          if (updated.nativeConversationPending) chooseCliHistory(updated);
-        } else if (task.nativeConversationPending) chooseCliHistory(task);
-        else await client().call("chat.terminal.open", { taskId: task.id });
-      })}>{terminal && blankTerminal ? "关闭终端" : terminal || task.nativeConversationPending ? "继续聊天" : "终端"}</Button>
-    </View>
-    <ScrollView ref={transcript} style={{ flex: 1 }} contentContainerStyle={styles.transcript}
-      onContentSizeChange={() => transcript.current?.scrollToEnd({ animated: false })}>
-      {terminal || blankTerminal || task.nativeConversationPending
-        ? <Text selectable style={styles.code}>{task.terminal?.transcript}</Text>
-        : conversation?.messages.map((entry) => <ChatMessage key={entry.id} entry={entry} />)}
-      {task.active && !permission && <Pending />}
-    </ScrollView>
-    <View style={styles.composer}>
-      {!online && <Text style={styles.hint}>机器离线，显示最近同步的对话。</Text>}
-      <ErrorText error={error ?? task.error} />
-      {terminal && <>
-        <Field label="终端输入" value={terminalInput} onChange={setTerminalInput} />
-        <View style={styles.actions}>
-          <Button disabled={!online} onPress={() => void act(async () => {
-            await client().call("chat.terminal.input", { taskId: task.id, text: terminalInput + "\r" });
-            setTerminalInput("");
-          })}>送入终端</Button>
-          <Button disabled={!online} onPress={() => void act(() => client().call("chat.terminal.input", { taskId: task.id, text: "\x03" }))}>Ctrl+C</Button>
-        </View>
-      </>}
-      {permission && !terminal && <View style={styles.permission}>
-        <Text style={styles.label}>{permission.title}</Text>
-        {permission.allowText && <Field label="回复 Agent 提问" value={answer} onChange={setAnswer} />}
-        <View style={styles.actions}>
-          {permission.options.map((option) => <Button key={option.id} disabled={!online || busy} onPress={() =>
-            void act(() => client().call("task.permission", { taskId: task.id, permissionId: permission.id, optionId: option.id }))}>{option.label}</Button>)}
-          {permission.allowText && <Button kind="primary" disabled={!online || !answer.trim()} onPress={() => void act(async () => {
-            await client().call("task.permission", { taskId: task.id, permissionId: permission.id, optionId: "answer", answer });
-            setAnswer("");
-          })}>提交回答</Button>}
-        </View>
-      </View>}
-      {!terminal && canReply && <>
-        {refs.length > 0 && <ScrollView style={{ maxHeight: 145 }} keyboardShouldPersistTaps="handled">
-          {refs.map((path) => <Pressable key={path} style={styles.suggestion} onPress={() => addReference(path)}>
-            <Text style={styles.label}>@{path}</Text>
-          </Pressable>)}
-        </ScrollView>}
-        {commands.map((command) => <Pressable key={command.name} style={styles.suggestion}
-          onPress={() => setDraft((value) => ({ ...value, text: `/${command.name} ` }))}>
-          <Text style={styles.label}>/{command.name} {command.description ?? ""}</Text>
-        </Pressable>)}
-        {draft.attachments.length > 0 && <View style={styles.actions}>
-          {draft.attachments.map((attachment, index) => <Button key={`${attachment.name}/${index}`}
-            onPress={() => setDraft((value) => ({ ...value, attachments: value.attachments.filter((_, position) => position !== index) }))}>
-            {attachment.name.length > 22 ? attachment.name.slice(0, 20) + "…" : attachment.name} ×
-          </Button>)}
-        </View>}
-        {!task.active && <Field label={task.stage === "review" ? "审核反馈" : "继续对话"} value={draft.text}
-          onChange={(text) => setDraft((value) => ({ ...value, text }))} multiline placeholder="@ 文件 · / 命令" />}
-        <View style={styles.actions}>
-          {task.active
-            ? <Button disabled={!online || busy} onPress={() => void act(() => client().call("task.cancel", { taskId: task.id }))}>停止</Button>
-            : <>
-              <Button disabled={!online || !draftLoaded || draft.attachments.length >= 3}
-                onPress={() => void act(async () => {
-                  const items = await chooseAttachments();
-                  setDraft((value) => ({ ...value, attachments: [...value.attachments, ...items].slice(0, 3) }));
-                })}>附件</Button>
-              <Button disabled={!online || busy} onPress={() => void act(async () => {
-                await client().call("chat.controls", { taskId: task.id });
-                setOptionsOpen(true);
-              })}>{compact ? "选项" : "模型与选项"}</Button>
-              <Button kind="primary" disabled={!online || !draftLoaded || busy || (!draft.text.trim() && !draft.attachments.length)} onPress={send}>
-                {task.stage === "review" ? "退回继续执行" : "发送消息"}
-              </Button>
-              {task.stage === "review" && <Button disabled={!online || busy} onPress={() => void act(() => client().call("task.finish", { taskId: task.id }))}>验收完成</Button>}
-            </>}
-        </View>
-      </>}
-    </View>
-    {optionsOpen && <Dialog title="Agent 会话选项" close={() => setOptionsOpen(false)}>
-      <ScrollView style={{ maxHeight: 410 }}>
-        {(task.controls?.options ?? []).map((option) => <View key={option.id} style={{ paddingBottom: 11, gap: 5 }}>
-          <Text style={styles.label}>{option.label}</Text>
-          <ChoiceList options={option.choices} selected={option.current ?? ""} onChange={(value) => void act(() =>
-            client().call("chat.option", { taskId: task.id, option: option.id, value }))} />
-        </View>)}
-        {!task.controls?.options.length && <Text style={styles.hint}>此 Agent 暂未提供在线选项。</Text>}
-        {(task.controls?.commands ?? []).slice(0, 14).map((command) => <Pressable key={command.name}
-          onPress={() => { setDraft((old) => ({ ...old, text: `/${command.name} ` })); setOptionsOpen(false); }} style={styles.suggestion}>
-          <Text style={styles.label}>/{command.name} {command.description ?? ""}</Text>
-        </Pressable>)}
-      </ScrollView>
-      <ErrorText error={error} />
-    </Dialog>}
-    {rename !== undefined && <Dialog title="重命名会话" close={() => setRename(undefined)}>
-      <Field label="会话名称" value={rename} onChange={setRename} />
-      <Button kind="primary" disabled={!rename.trim() || !online || busy} onPress={() => void act(async () => {
-        await client().call("chat.rename", { taskId: task.id, title: rename });
-        setRename(undefined);
-      })}>保存</Button>
-    </Dialog>}
-  </KeyboardAvoidingView>;
-}
-
-function ChatMessage({ entry }: { entry: Message }) {
-  const [expanded, setExpanded] = useState(false);
-  if (entry.timeline) return <View style={styles.event}>
-    <Pressable accessibilityRole="button" onPress={() => setExpanded((open) => !open)}>
-      <Text style={styles.label}>{expanded ? "▾" : "▸"} {entry.timeline.title} {entry.timeline.status ?? ""}</Text>
-    </Pressable>
-    {expanded && !!entry.timeline.text && <Text selectable style={styles.code}>{entry.timeline.text}</Text>}
-  </View>;
-  return <View style={[styles.bubble, entry.role === "user" && styles.userBubble]}>
-    <View style={styles.actions}>
-      <Text style={[styles.hint, { flex: 1 }]}>{entry.role === "user" ? "你" : entry.role === "assistant" ? "Agent" : "系统"}</Text>
-      {!!entry.text && !entry.pending && <Pressable accessibilityRole="button" accessibilityLabel="复制消息"
-        onPress={() => void Clipboard.setStringAsync(entry.text)}><Text style={styles.hint}>复制</Text></Pressable>}
-    </View>
-    <ChatMarkdown text={entry.text} />
-    {entry.attachments?.map((attachment, index) => attachment.kind === "image"
-      ? <Image key={index} accessibilityLabel={attachment.name} source={{ uri: `data:${attachment.mimeType};base64,${attachment.data}` }}
-        style={{ width: "100%", height: 135 }} resizeMode="contain" />
-      : <Text key={index} selectable style={styles.hint}>📎 {attachment.name}</Text>)}
-  </View>;
-}
-
-function ChatMarkdown({ text }: { text: string }) {
-  return <View style={{ gap: 7 }}>
-    {text.split(/(```[^\n]*\n[\s\S]*?(?:```|$))/gu).filter(Boolean).map((block, index) => {
-      if (block.startsWith("```")) {
-        const code = block.replace(/^```[^\n]*\n/u, "").replace(/```$/u, "");
-        return <View key={index} style={{ gap: 4 }}>
-          <Pressable accessibilityRole="button" onPress={() => void Clipboard.setStringAsync(code)}><Text style={styles.hint}>复制代码</Text></Pressable>
-          <Text selectable style={styles.code}>{code}</Text>
-        </View>;
-      }
-      return <Text selectable key={index} style={styles.markdown}>
-        {block.split(/(\*\*[^*]+\*\*|`[^`\n]+`|\[[^\]]+\]\(https:\/\/[^)]+\))/gu).map((part, inner) => {
-          const link = /^\[([^\]]+)\]\((https:\/\/[^)]+)\)$/u.exec(part);
-          if (link) return <Text key={inner} style={{ color: palette.accent }} onPress={() =>
-            void (desktopBridge ? desktopBridge.openExternal(link[2]) : Linking.openURL(link[2]))}>{link[1]}</Text>;
-          if (part.startsWith("**")) return <Text key={inner} style={{ fontWeight: "700" }}>{part.slice(2, -2)}</Text>;
-          if (part.startsWith("`")) return <Text key={inner} style={styles.code}>{part.slice(1, -1)}</Text>;
-          return part.replace(/^#{1,6}\s+/gmu, "");
-        })}
-      </Text>;
-    })}
-  </View>;
 }
 
 const styles = StyleSheet.create({
@@ -543,18 +263,9 @@ const styles = StyleSheet.create({
   tabSelected: { backgroundColor: palette.paper, borderColor: palette.edge },
   tabHit: { paddingLeft: 9, paddingVertical: 8, maxWidth: 182 },
   tabClose: { padding: 8 },
-  chatHeader: { flexDirection: "row", alignItems: "center", gap: 6, padding: 9, paddingHorizontal: 13, borderBottomWidth: 1, borderColor: palette.edge },
-  transcript: { padding: 14, gap: 11, backgroundColor: palette.paper },
-  composer: { borderTopWidth: 1, borderColor: palette.edge, padding: 11, gap: 8, backgroundColor: palette.paper },
+  splitPane: { flex: 1, minWidth: 0, minHeight: 0, borderWidth: 1, borderColor: palette.edge },
+  actions: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 5 },
   historyRow: { borderTopWidth: 1, borderColor: palette.edge, paddingVertical: 10, gap: 3 },
-  actions: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 7 },
-  bubble: { borderRadius: 10, backgroundColor: palette.canvas, padding: 10, gap: 7, maxWidth: "100%" },
-  userBubble: { backgroundColor: palette.accentSoft, alignSelf: "flex-end" },
   hint: { color: palette.secondary, fontSize: 12 },
   label: { fontSize: 13, fontWeight: "600", color: palette.ink },
-  markdown: { color: palette.ink, lineHeight: 21, fontSize: 14 },
-  code: { fontFamily: Platform.OS === "android" ? "monospace" : "Consolas", color: palette.ink, backgroundColor: palette.canvas, fontSize: 12 },
-  event: { borderWidth: 1, borderColor: palette.edge, padding: 8, borderRadius: 7 },
-  permission: { padding: 7, borderRadius: 7, borderWidth: 1, borderColor: palette.edge, gap: 6 },
-  suggestion: { padding: 7, borderBottomWidth: 1, borderColor: palette.edge },
 });

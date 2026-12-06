@@ -12,12 +12,13 @@ function codexInput(attachment: ChatAttachment) {
 function threadHistory(thread: Record<string, unknown>): NativeMessage[] {
   const transcript: NativeMessage[] = [];
   for (const turn of Array.isArray(thread.turns) ? thread.turns.map(record) : []) {
+    const nativeTurnId = typeof turn.id === "string" ? turn.id : undefined;
     for (const item of Array.isArray(turn.items) ? turn.items.map(record) : []) {
-      if (item.type === "agentMessage" && typeof item.text === "string") transcript.push({ role: "assistant", text: item.text });
+      if (item.type === "agentMessage" && typeof item.text === "string") transcript.push({ role: "assistant", text: item.text, nativeTurnId });
       if (item.type === "userMessage" && Array.isArray(item.content)) {
         const text = item.content.map(record).filter((part) => part.type === "text" && typeof part.text === "string")
           .map((part) => part.text as string).join("\n");
-        transcript.push({ role: "user", text });
+        transcript.push({ role: "user", text, nativeTurnId });
       }
     }
   }
@@ -43,7 +44,13 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
     const thread = record(response.thread);
     const id = thread.id;
     if (typeof id !== "string" || !id) throw new Error("Codex thread ID was missing");
-    const controls: AgentControls = { options: [], image: true, resume: true, commands: [] };
+    const controls: AgentControls = {
+      options: [], image: true, resume: true, steer: true, fork: true, rewind: thread.historyMode === "paginated", commands: [],
+    };
+    let selectedMode = "default";
+    let planAvailable = false;
+    let checkedGoal = false;
+    let checkedUsageAt = 0;
     let selectedModel = typeof response.model === "string" ? response.model : undefined;
     let selectedEffort = typeof response.reasoningEffort === "string" ? response.reasoningEffort : undefined;
     let models: Record<string, unknown>[] = [];
@@ -63,12 +70,33 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         choices: efforts.flatMap((row) => typeof row.reasoningEffort === "string"
           ? [{ id: row.reasoningEffort, label: row.reasoningEffort }] : []),
       }].filter((option) => option.choices.length);
+      if (planAvailable && selectedModel) controls.options.push({
+        id: "interactionMode", label: "交互模式", current: selectedMode,
+        choices: [{ id: "default", label: "默认" }, { id: "plan", label: "计划" }],
+      });
+    }
+    function setGoal(result: unknown) {
+      const goal = record(record(result).goal);
+      controls.goal = typeof goal.objective === "string"
+        ? { objective: goal.objective, status: String(goal.status ?? "active") } : null;
+    }
+    function setUsage(result: unknown) {
+      const limits = record(record(result).rateLimits);
+      const windows = [{ label: "主要限额", data: record(limits.primary) }, { label: "次要限额", data: record(limits.secondary) }];
+      controls.usage = windows.flatMap(({ label, data }) => typeof data.usedPercent === "number"
+        ? [{ label, usedPercent: data.usedPercent, resetsAt: typeof data.resetsAt === "number" ? data.resetsAt : undefined }] : []);
     }
     async function refreshControls() {
         await Promise.all([
+          !checkedGoal && rpc.request("thread/goal/get", { threadId: id }, 2500)
+            .then(setGoal).catch(() => {}).finally(() => { checkedGoal = true; }),
+          Date.now() - checkedUsageAt > 30_000 && rpc.request("account/rateLimits/read", {}, 2500)
+            .then(setUsage).catch(() => {}).finally(() => { checkedUsageAt = Date.now(); }),
           !models.length && rpc.request("model/list", { limit: 100 }, 3500).then((answer) => {
             const result = record(answer);
             models = Array.isArray(result.data) ? result.data.map(record) : [];
+            if (!selectedModel) selectedModel = models.find((row) => row.isDefault === true)?.model as string | undefined ?? selectedModel;
+            planAvailable = Boolean(selectedModel);
             updateOptions();
           }).catch(() => {}),
           !loadedSkills && rpc.request("skills/list", { cwds: [launch.cwd] }, 3500).then((answer) => {
@@ -85,10 +113,29 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         ]);
       return structuredClone(controls);
     }
+    async function nativeTail(threadId: string): Promise<string | null> {
+      const answer = record(await rpc.request("thread/turns/list", { threadId, sortDirection: "desc", limit: 1 }));
+      if (!Array.isArray(answer.data)) throw new Error("Provider 未返回原生会话历史");
+      const tail = record(answer.data[0]).id;
+      if (typeof tail === "string") return tail;
+      if (!answer.data.length) return null;
+      throw new Error("Provider 未返回原生轮次标识");
+    }
     return {
       id,
+      async goal(action, objective) {
+        const params = { threadId: id, origin: "user" };
+        if (action === "clear") {
+          await rpc.request("thread/goal/clear", params);
+          controls.goal = null;
+        } else setGoal(await rpc.request("thread/goal/set", {
+          ...params, ...(objective && { objective }), status: action === "pause" ? "paused" : "active",
+        }));
+        return structuredClone(controls);
+      },
       ...(launch.captureHistory && previousId && { history: threadHistory(thread) }),
       get closed() { return rpc.closed; },
+      nativeTail: () => nativeTail(id),
       controls: () => structuredClone(controls),
       refreshControls,
       async setOption(option, value) {
@@ -98,9 +145,35 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         if (option === "model") {
           selectedModel = value;
           selectedEffort = undefined;
-        } else selectedEffort = value;
+        } else if (option === "interactionMode") selectedMode = value;
+        else selectedEffort = value;
         updateOptions();
         return structuredClone(controls);
+      },
+      async steer(text, attachments, messageId) {
+        const expectedTurnId = activeTurn;
+        if (!expectedTurnId || interrupted) throw new Error("当前轮次已结束");
+        const reply = record(await rpc.request("turn/steer", {
+          threadId: id, expectedTurnId, clientUserMessageId: messageId,
+          input: [{ type: "text", text, text_elements: [] }, ...attachments.map(codexInput)],
+        }));
+        if (reply.turnId !== expectedTurnId) throw new Error("Provider 未确认插话目标");
+        return expectedTurnId;
+      },
+      async fork(lastTurnId) {
+        const forked = record(record(await rpc.request("thread/fork", {
+          threadId: id, cwd: launch.cwd, excludeTurns: true,
+          ...(lastTurnId && { lastTurnId }), ...(selectedModel && { model: selectedModel }),
+          ...(selectedEffort && { reasoningEffort: selectedEffort }),
+        })).thread);
+        if (typeof forked.id !== "string" || !forked.id || forked.id === id) throw new Error("Provider 未创建新会话");
+        if (lastTurnId && await nativeTail(forked.id) !== lastTurnId) throw new Error("Provider 未复制到选中的轮次");
+        return forked.id;
+      },
+      async rewind(beforeTurnId) {
+        if (activeTurn || !controls.rewind) throw new Error("此会话当前无法回退");
+        const reverted = record(record(await rpc.request("thread/revert", { threadId: id, beforeTurnId })).thread);
+        if (reverted.id !== id) throw new Error("Provider 未确认回退");
       },
       async cancel() {
         interrupted = true;
@@ -116,6 +189,11 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         const onNotify = (method: string, params: Record<string, unknown>) => {
           if (params.threadId !== id) return;
           const turn = record(params.turn);
+          if (method === "thread/goal/updated" || method === "thread/goal/cleared") {
+            setGoal(params);
+            hooks.controls?.(controls);
+            return;
+          }
           if ((params.turnId ?? turn.id) !== turnId) return;
           if (method === "item/agentMessage/delta" && typeof params.delta === "string") {
             const key = String(params.itemId);
@@ -131,13 +209,16 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
           }
           if (method === "item/started" || method === "item/completed") {
             const item = record(params.item);
-            const kind = item.type === "reasoning" ? "thought" : item.type === "plan" ? "plan" : "tool";
+            const kind = item.type === "reasoning" ? "thought" : item.type === "plan" ? "plan"
+              : item.type === "collabAgentToolCall" ? "worker" : item.type === "fileChange" ? "file" : "tool";
             if (item.type !== "agentMessage" && item.type !== "userMessage" && typeof item.id === "string") {
               const summary = Array.isArray(item.summary) ? item.summary.join("\n") : undefined;
               hooks.timeline?.({
                 id: item.id, kind, title: String(item.command ?? item.tool ?? item.type ?? "工具"),
                 status: String(item.status ?? (method === "item/completed" ? "completed" : "running")),
-                text: String(item.aggregatedOutput ?? item.text ?? summary ?? "").slice(0, 50_000),
+                text: String(item.aggregatedOutput ?? item.text ?? summary ?? item.prompt ?? "").slice(0, 50_000),
+                ...(Array.isArray(item.changes) && { paths: item.changes.map(record).flatMap(({ path }) =>
+                  typeof path === "string" ? [path] : []).slice(0, 100) }),
               });
             }
           }
@@ -159,6 +240,11 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
           }
         };
         rpc.onNotify = (method, params) => {
+          if (method === "account/rateLimits/updated") {
+            setUsage(params);
+            hooks.controls?.(controls);
+            return;
+          }
           if (params.threadId !== id) return;
           if (turnId === undefined) early.push({ method, params });
           else onNotify(method, params);
@@ -171,16 +257,21 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
             );
             return { decision };
           }
-          if (method === "item/tool/requestUserInput" && Array.isArray(params.questions) && hooks.question) {
-            const answers: Record<string, { answers: string[] }> = {};
-            for (const question of params.questions.map(record)) {
+          if (method === "item/tool/requestUserInput" && Array.isArray(params.questions) && (hooks.questions || hooks.question)) {
+            const mapped = params.questions.map(record).map((question) => {
               const options = Array.isArray(question.options) ? question.options.map(record).flatMap((option) =>
-                typeof option.label === "string" ? [{ id: option.label, label: option.label }] : []) : [];
-              const answer = await hooks.question(String(question.question ?? question.header ?? "Codex 提问"), options,
-                options.length === 0 || question.isOther === true);
-              answers[String(question.id)] = { answers: [answer] };
+                typeof option.label === "string" ? [{ id: option.label, label: option.label,
+                  description: typeof option.description === "string" ? option.description : undefined }] : []) : [];
+              return { id: String(question.id), title: String(question.question ?? question.header ?? "Codex 提问"),
+                options, allowText: options.length === 0 || question.isOther === true };
+            });
+            let chosen: Record<string, string>;
+            if (hooks.questions) chosen = await hooks.questions(mapped);
+            else {
+              chosen = {};
+              for (const question of mapped) chosen[question.id] = await hooks.question!(question.title, question.options, question.allowText);
             }
-            return { answers };
+            return { answers: Object.fromEntries(mapped.map(({ id }) => [id, { answers: [chosen[id]] }])) };
           }
           throw new Error(`Unsupported Codex request: ${method}`);
         };
@@ -199,8 +290,12 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
             ],
             ...(selectedModel ? { model: selectedModel } : {}),
             ...(selectedEffort ? { effort: selectedEffort } : {}),
+            ...(planAvailable && selectedModel && { collaborationMode: {
+              mode: selectedMode, settings: { model: selectedModel, reasoning_effort: selectedEffort ?? null, developer_instructions: null },
+            } }),
           }));
           const startedId = record(result.turn).id;
+          if (typeof startedId === "string") hooks.started?.(startedId);
           if (typeof startedId !== "string") throw new Error("Codex turn ID was missing");
           turnId = activeTurn = startedId;
           if (interrupted) void rpc.request("turn/interrupt", { threadId: id, turnId }).catch(completion.reject);

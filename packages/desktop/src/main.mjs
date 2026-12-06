@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -91,32 +92,36 @@ async function stopManagedDaemon(saved) {
   throw new Error("本机 daemon 尚未退出，请稍后重试");
 }
 
-function supportsProviderSettings(snapshot) {
-  return snapshot.capabilities?.providerSettings === true;
-}
-
+let daemonBuild;
 async function ensureDaemon() {
   if (installingUpdate) throw new Error("正在安装应用更新");
+  const daemonPath = app.isPackaged ? join(process.resourcesPath, "daemon.cjs") : bundledDaemon;
+  const build = await (daemonBuild ??= readFile(daemonPath)
+    .then((bytes) => createHash("sha256").update(bytes).digest("hex"))
+    .catch((error) => { daemonBuild = undefined; throw error; }));
   const current = await findDaemon();
   if (current) {
-    if (supportsProviderSettings(current.snapshot) || !current.managedByDesktop) return current.direct;
+    if (!current.managedByDesktop) {
+      if (current.snapshot.rpc?.supported?.max === 2) return current.direct;
+      throw new Error("本机独立运行的 daemon 需要更新。请退出它后重新打开 AgentBoard2。");
+    }
+    if (current.snapshot.rpc?.localBuild === build) return current.direct;
     try { await stopManagedDaemon(current); } catch {
-      // Keep the board connected while the older service finishes active work.
+      // Let active work finish before replacing the managed daemon.
       upgradeRetry ??= setTimeout(() => {
         upgradeRetry = undefined;
         if (!installingUpdate) void startDaemon().catch((error) => console.warn(error.message));
       }, 5000);
-      return current.direct;
+      throw new Error("本机正在使用旧版 daemon。Agent 和终端空闲后将自动更新。");
     }
   }
-  const daemonPath = app.isPackaged ? join(process.resourcesPath, "daemon.cjs") : bundledDaemon;
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const output = openSync(join(home, "daemon.log"), "a", 0o600);
   let spawnError;
   let child;
   try {
     child = spawn(process.execPath, [daemonPath], {
-      env: { ...process.env, AGENTBOARD2_HOME: home, AGENTBOARD2_MANAGED_DAEMON: "1", ELECTRON_RUN_AS_NODE: "1" },
+      env: { ...process.env, AGENTBOARD2_HOME: home, AGENTBOARD2_MANAGED_DAEMON: "1", AGENTBOARD2_MANAGED_BUILD: build, ELECTRON_RUN_AS_NODE: "1" },
       windowsHide: true,
       detached: true,
       stdio: ["ignore", output, output],
@@ -128,7 +133,7 @@ async function ensureDaemon() {
   }
   for (let attempt = 0; attempt < 60; attempt++) {
     const connection = await findDaemon();
-    if (connection && supportsProviderSettings(connection.snapshot)) return connection.direct;
+    if (connection?.snapshot.rpc?.localBuild === build) return connection.direct;
     if (spawnError) throw spawnError;
     if (child.exitCode !== null) break;
     await new Promise((done) => setTimeout(done, 150));

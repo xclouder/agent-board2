@@ -10,6 +10,8 @@ let sessionId;
 let turnId;
 let turn;
 let permission;
+let goal = null;
+const turns = new Map();
 
 if (process.argv.includes("--login")) {
   console.log("https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=fixture");
@@ -96,8 +98,43 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         sessionId: row.id, title: row.name, cwd: row.cwd, updatedAt: new Date(row.updatedAt * 1000).toISOString(),
       })) });
       break;
+    case "thread/goal/get":
+      respond(id, { goal });
+      break;
+    case "thread/goal/set":
+      goal = { objective: params.objective ?? goal?.objective, status: params.status };
+      respond(id, { goal });
+      break;
+    case "thread/goal/clear":
+      goal = null;
+      respond(id, {});
+      break;
+    case "thread/fork": {
+      const idForFork = randomUUID();
+      writeFileSync(sessionPath(idForFork), "created");
+      const source = turns.get(params.threadId) ?? [];
+      const cut = params.lastTurnId ? source.indexOf(params.lastTurnId) + 1 : source.length;
+      turns.set(idForFork, source.slice(0, cut));
+      respond(id, { thread: { id: idForFork, historyMode: "paginated" } });
+      break;
+    }
+    case "thread/turns/list":
+      respond(id, { data: (turns.get(params.threadId) ?? []).slice().reverse().slice(0, params.limit).map((id) => ({ id })) });
+      break;
+    case "thread/revert": {
+      const source = turns.get(params.threadId) ?? [];
+      turns.set(params.threadId, source.slice(0, source.indexOf(params.beforeTurnId)));
+      respond(id, { thread: { id: params.threadId } });
+      break;
+    }
+    case "turn/steer":
+      respond(id, { turnId: params.expectedTurnId });
+      break;
+    case "account/rateLimits/read":
+      respond(id, { rateLimits: { primary: { usedPercent: 17 } } });
+      break;
     case "model/list":
-      respond(id, { data: [{ model: "fixture-model", displayName: "Fixture model",
+      respond(id, { data: [{ model: "fixture-model", displayName: "Fixture model", isDefault: true,
         supportedReasoningEfforts: [{ reasoningEffort: "high" }] }] });
       break;
     case "skills/list":
@@ -113,9 +150,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           policy: params.approvalPolicy, sandbox: params.sandbox, reviewer: params.approvalsReviewer,
         }));
       }
-      create(); respond(id, { thread: { id: sessionId } });
+      create(); respond(id, { thread: { id: sessionId, historyMode: "paginated" } });
       break;
-    case "thread/resume": resume(params.threadId); respond(id, { thread: { id: sessionId, turns: nativeTurns(sessionId) } }); break;
+    case "thread/resume": resume(params.threadId); respond(id, { thread: { id: sessionId, turns: nativeTurns(sessionId), historyMode: "paginated" } }); break;
     case "session/new": create(); respond(id, { sessionId }); break;
     case "session/load":
       resume(params.sessionId);
@@ -133,9 +170,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (codex && params.threadId !== sessionId || !codex && params.sessionId !== sessionId) process.exit(2);
       turn = id;
       turnId = randomUUID();
+      if (codex) turns.set(sessionId, [...(turns.get(sessionId) ?? []), turnId]);
       const prompt = (params.input ?? params.prompt)[0].text;
       if (codex) respond(id, { turn: { id: turnId } });
       if (prompt.startsWith("Wait forever")) break;
+      if (codex && prompt.startsWith("Ask several questions")) {
+        send({ id: "questions", method: "item/tool/requestUserInput", params: { questions: [
+          { id: "choice", question: "Choose one", options: [{ label: "One", description: "First option" }, { label: "Two" }] },
+          { id: "text", question: "Explain the choice", options: [] },
+        ] } });
+        break;
+      }
       if (prompt.startsWith("Permission")) {
         permission = prompt;
         if (codex) send({ id: "permission", method: "item/commandExecution/requestApproval", params: { command: "fixture command" } });
@@ -148,6 +193,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       break;
     }
     default:
+      if (id === "questions" && result?.answers) {
+        reply(`${result.answers.choice.answers[0]} / ${result.answers.text.answers[0]}`);
+      }
       if (id === "permission" && (result?.decision === "accept" || result?.outcome?.optionId === "accept")) reply(permission);
   }
 });

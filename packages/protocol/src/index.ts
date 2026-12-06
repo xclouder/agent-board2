@@ -13,12 +13,20 @@ export interface Project {
   path: string;
 }
 
+export interface AgentQuestion {
+  id: string;
+  title: string;
+  options: Array<{ id: string; label: string; description?: string }>;
+  allowText?: boolean;
+}
+
 export interface PermissionRequest {
   id: string;
   title: string;
   options: Array<{ id: string; label: string }>;
   kind?: "permission" | "question";
   allowText?: boolean;
+  questions?: AgentQuestion[];
 }
 
 export interface Task {
@@ -37,6 +45,7 @@ export interface Task {
   kind?: "chat";
   archived?: boolean;
   controls?: AgentControls;
+  chatApproval?: ProviderApproval;
   selectedOptions?: Record<string, string>;
   terminal?: { active: boolean; transcript: string };
   nativeConversationPending?: boolean;
@@ -48,6 +57,14 @@ export const chatAttachment = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("reference"), name: label, path: text }),
 ]);
 export type ChatAttachment = z.infer<typeof chatAttachment>;
+const attachments = z.array(chatAttachment).max(3);
+const chatDraft = z.object({ text: z.string().trim().max(100_000), attachments: attachments.optional() })
+  .refine((draft) => Boolean(draft.text || draft.attachments?.length), "请输入消息或添加附件");
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  attachments?: ChatAttachment[];
+}
 
 export interface AgentOption {
   id: string;
@@ -61,15 +78,21 @@ export interface AgentControls {
   commands: Array<{ name: string; description?: string; kind?: "skill" }>;
   image?: boolean;
   resume?: boolean;
+  steer?: boolean;
+  fork?: boolean;
+  rewind?: boolean;
+  goal?: { objective: string; status: string } | null;
+  usage?: Array<{ label: string; usedPercent: number; resetsAt?: number }>;
   context?: { used: number; total: number };
 }
 
 export interface TimelineItem {
   id: string;
-  kind: "tool" | "thought" | "plan";
+  kind: "tool" | "thought" | "plan" | "worker" | "file";
   title: string;
   text?: string;
   status?: string;
+  paths?: string[];
 }
 
 export interface Message {
@@ -78,6 +101,7 @@ export interface Message {
   text: string;
   at: string;
   pending?: boolean;
+  nativeTurnId?: string;
   attachments?: ChatAttachment[];
   timeline?: TimelineItem;
 }
@@ -85,6 +109,15 @@ export interface Message {
 export interface Conversation {
   task: Task;
   messages: Message[];
+  queued?: QueuedMessage[];
+  queuePaused?: boolean;
+  sideView?: "chat" | "terminal";
+}
+
+export interface ConversationPage extends Conversation {
+  start: number;
+  total: number;
+  epoch: number;
 }
 
 export interface NativeConversation {
@@ -170,8 +203,37 @@ export interface AntigravityChatAccount {
   };
 }
 
+// This is the encrypted client/daemon RPC protocol, independent of Relay routing.
+export const rpcVersions = { min: 1, max: 2 } as const;
+export const legacyRpcVersions = { min: 1, max: 1 } as const;
+export const rpcVersionRange = z.object({
+  min: z.number().int().positive(),
+  max: z.number().int().positive(),
+}).refine(({ min, max }) => min <= max);
+export type RpcVersionRange = z.infer<typeof rpcVersionRange>;
+export type UpgradeSide = "client" | "daemon";
+
+export function negotiateRpc(client: RpcVersionRange, daemon: RpcVersionRange): number | UpgradeSide {
+  if (client.max < daemon.min) return "client";
+  if (daemon.max < client.min) return "daemon";
+  return Math.min(client.max, daemon.max);
+}
+
+export function protocolUpgradeMessage(side: UpgradeSide) {
+  return side === "client"
+    ? "此机器需要更新的 AgentBoard2 客户端。请检查客户端更新。"
+    : "此机器的 AgentBoard2 daemon 版本过旧。请在该机器上更新 AgentBoard2。";
+}
+
+export const rpcV2Methods: ReadonlySet<string> = new Set([
+  "chat.page", "chat.send", "chat.queue.edit", "chat.queue.move", "chat.queue.remove",
+  "chat.queue.send", "chat.queue.resume", "chat.question", "chat.find",
+  "chat.fork", "chat.rewind", "chat.continue", "chat.session.info", "chat.file", "chat.approval", "chat.goal", "chat.handoff",
+]);
+
 export interface Snapshot {
   host: { id: string; name: string };
+  rpc?: { version: number; supported: RpcVersionRange; localBuild?: string };
   projects: Project[];
   tasks: Task[];
   providers: ProviderInfo[];
@@ -227,9 +289,26 @@ export const requests = {
   "provider.antigravity.answer": z.object({ flowId: id, answer: z.string().trim().min(1).max(16_384) }),
   "provider.antigravity.cancel": z.object({ flowId: id }),
   "project.files": z.object({ projectId: id, taskId: id.optional(), query: z.string().max(180) }),
+  "chat.file": z.object({ taskId: id, path: text }),
+  "chat.approval": z.object({ taskId: id, approval: providerApproval.nullable() }),
+  "chat.goal": z.object({ taskId: id, action: z.enum(["set", "pause", "resume", "clear"]), objective: z.string().trim().min(1).max(8000).optional() }),
+  "chat.handoff": z.object({ taskId: id, providerId: id }),
+  "chat.page": z.object({ taskId: id, before: z.number().int().nonnegative().optional() }),
+  "chat.find": z.object({ taskId: id, query: z.string().trim().min(1).max(180), before: z.number().int().nonnegative().optional() }),
+  "chat.send": z.object({ taskId: id, messageId: id, draft: chatDraft, intent: z.enum(["queue", "steer"]).optional() }),
+  "chat.queue.edit": z.object({ taskId: id, messageId: id, draft: chatDraft }),
+  "chat.queue.move": z.object({ taskId: id, messageId: id, direction: z.enum(["up", "down"]) }),
+  "chat.queue.remove": z.object({ taskId: id, messageId: id }),
+  "chat.queue.send": z.object({ taskId: id, messageId: id }),
+  "chat.queue.resume": z.object({ taskId: id }),
+  "chat.question": z.object({ taskId: id, permissionId: id, answers: z.record(id, z.string().max(16_384)) }),
+  "chat.fork": z.object({ taskId: id, messageId: id.optional(), projectId: id.optional() }),
+  "chat.rewind": z.object({ taskId: id, messageId: id }),
+  "chat.continue": z.object({ taskId: id, surface: z.enum(["chat", "terminal"]) }),
+  "chat.session.info": z.object({ taskId: id }),
   "chat.create": z.object({ projectId: id, providerId: id, title: label.optional(), cwd: text.optional() }),
   "chat.history": z.object({ projectId: id, providerId: id, taskId: id.optional() }),
-  "chat.adopt": z.object({ projectId: id, providerId: id, taskId: id.optional(), sessionId: id }),
+  "chat.adopt": z.object({ projectId: id, providerId: id, taskId: id.optional(), sessionId: id, copy: z.boolean().optional(), surface: z.enum(["chat", "terminal"]).optional() }),
   "chat.rename": z.object({ taskId: id, title: label }),
   "chat.archive": z.object({ taskId: id, archived: z.boolean() }),
   "chat.controls": z.object({ taskId: id }),
@@ -268,6 +347,23 @@ export interface Results {
   "provider.antigravity.answer": AntigravityChatAccount;
   "provider.antigravity.cancel": AntigravityChatAccount;
   "project.files": string[];
+  "chat.file": ChatAttachment;
+  "chat.approval": Task;
+  "chat.goal": AgentControls;
+  "chat.handoff": Task;
+  "chat.page": ConversationPage;
+  "chat.find": { matches: Array<{ id: string; excerpt: string; index: number }>; next?: number };
+  "chat.send": Task;
+  "chat.queue.edit": Task;
+  "chat.queue.move": Task;
+  "chat.queue.remove": Task;
+  "chat.queue.send": Task;
+  "chat.queue.resume": Task;
+  "chat.question": Task;
+  "chat.fork": Task;
+  "chat.rewind": Task;
+  "chat.continue": Task;
+  "chat.session.info": { id?: string; cwd: string; providerId?: string };
   "chat.create": Task;
   "chat.history": NativeConversation[];
   "chat.adopt": Task;
@@ -296,9 +392,10 @@ export const requestEnvelope = z.object({
 
 export type ServerFrame =
   | { id: number; result: unknown }
-  | { id: number; error: string }
+  | { id: number; error: string; upgrade?: UpgradeSide }
   | { event: "board"; data: Snapshot }
-  | { event: "conversation"; data: Conversation };
+  | { event: "conversation"; data: Conversation; dirtyIndex?: number }
+  | { event: "chat.page"; data: ConversationPage };
 
 export function relayUrl(
   endpoint: string,

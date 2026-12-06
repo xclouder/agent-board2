@@ -102,6 +102,7 @@ function Workspace() {
             {machine.status !== "online" && <Text style={styles.offline}>{machine.status === "connecting" ? "连接中" : "离线"}</Text>}
           </Pressable>
           {machine.error && <Text numberOfLines={2} style={styles.machineError}>{machine.error}</Text>}
+          {machine.updateRequired === "client" && <Button onPress={() => setSettings("updates")}>检查客户端更新</Button>}
           {machine.snapshot?.projects.map((project) => <Pressable key={project.id} accessibilityRole="button" accessibilityLabel={project.name}
             onPress={() => changeScope({ machine: machine.key, project: project.id })}
             style={[styles.navProject, scope?.machine === machine.key && scope.project === project.id && styles.navCurrent]}>

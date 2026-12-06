@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
-  AgentControls, ChatAttachment, Conversation, Message, Params, PermissionRequest, ProviderInfo, ServerFrame, Snapshot, Task,
+  AgentControls, AgentQuestion, ChatAttachment, Conversation, ConversationPage, Message, Params, PermissionRequest, ProviderInfo, QueuedMessage, ServerFrame, Snapshot, Task,
 } from "@agentboard2/protocol";
 import { chatApprovalModes, fileConversations, listNativeConversations, probeProvider, terminalApprovalArgs, type AgentSession, type Launch, type ProviderPlugin } from "@agentboard2/providers";
 import { AntigravityAccount } from "./antigravity-account.js";
@@ -41,12 +41,15 @@ function workDirectory(projectPath: string, value?: string): string {
 
 interface ActiveRun {
   draft?: Message;
+  nativeTurnId?: string;
   timeline: Map<string, Message>;
   updateTimer?: ReturnType<typeof setTimeout>;
   cancelled?: boolean;
   permission?: {
     detail: PermissionRequest;
     resolve(option: string): void;
+    resolveAnswers?(answers: Record<string, string>): void;
+    legacyAnswers?: Record<string, string>;
     reject(error: Error): void;
   };
 }
@@ -57,6 +60,7 @@ export class Board {
   private readonly opening = new Map<string, Promise<AgentSession>>();
   private readonly terminalOpening = new Set<string>();
   private readonly adopting = new Set<string>();
+  private readonly queueSending = new Map<string, { taskId: string; result: Promise<Task> }>();
   private agyCredentialBusy = false;
   private readonly active = new Map<string, ActiveRun>();
   private readonly jobs = new Set<Promise<void>>();
@@ -100,12 +104,113 @@ export class Board {
   }
 
   conversation(taskId: string): Conversation {
-    const { task, messages } = this.entry(taskId);
+    const { task, messages, queued, queuePaused } = this.entry(taskId);
     const run = this.active.get(taskId);
     return {
-      task: this.visibleTask(task),
+      task: this.visibleTask(task), queued, queuePaused,
       messages: run ? [...messages, ...run.timeline.values(), ...(run.draft ? [run.draft] : [])] : messages,
     };
+  }
+
+  conversationPage({ taskId, before }: Params<"chat.page">): ConversationPage {
+    const entry = this.entry(taskId);
+    const run = this.active.get(taskId);
+    const end = Math.min(before ?? entry.messages.length, entry.messages.length);
+    let start = end;
+    let bytes = 0;
+    while (start > 0 && end - start < 40) {
+      const size = Buffer.byteLength(JSON.stringify(entry.messages[start - 1]));
+      if (start < end && bytes + size > 9_000_000) break;
+      bytes += size;
+      start--;
+    }
+    const page = entry.messages.slice(start, end);
+    if (before === undefined && run) {
+      page.push(...run.timeline.values());
+      if (run.draft) page.push(run.draft);
+    }
+    return {
+      task: this.visibleTask(entry.task), messages: page, queued: entry.queued, queuePaused: entry.queuePaused,
+      start, total: entry.messages.length, epoch: entry.epoch ?? 0,
+    };
+  }
+
+  findMessages({ taskId, query, before }: Params<"chat.find">) {
+    const { messages } = this.entry(taskId);
+    const matches: Array<{ id: string; index: number; excerpt: string }> = [];
+    const needle = query.toLowerCase();
+    let index = Math.min(before ?? messages.length, messages.length) - 1;
+    for (; index >= 0 && matches.length < 25; index--) {
+      const row = messages[index];
+      const text = row.timeline ? [row.timeline.title, row.timeline.text].filter(Boolean).join(" · ") : row.text;
+      const match = text.toLowerCase().indexOf(needle);
+      if (match >= 0) matches.push({ id: row.id, index, excerpt: text.slice(Math.max(0, match - 45), match + query.length + 90) });
+    }
+    return { matches, ...(index >= 0 && { next: index + 1 }) };
+  }
+
+  sessionInfo(taskId: string) {
+    const { task, sessionId } = this.entry(taskId);
+    return { id: sessionId, cwd: task.cwd, providerId: task.providerId };
+  }
+
+  previewFile({ taskId, path }: Params<"chat.file">): ChatAttachment {
+    const { task } = this.entry(taskId);
+    this.validateWorkspace(task);
+    const selected = this.workspaceFile(task, path.replace(/:\d+(?::\d+)?$/u, ""));
+    const imageTypes = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" } as const;
+    const mimeType = imageTypes[extname(selected).toLowerCase() as keyof typeof imageTypes];
+    const name = basename(selected).slice(0, 180);
+    const fd = openSync(selected, "r");
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile()) throw new Error("此路径不是普通文件");
+      const limit = mimeType ? 2_000_000 : 100_000;
+      if (info.size > limit) throw new Error("文件超过预览大小限制");
+      const buffer = Buffer.alloc(info.size + 1);
+      const bytes = readSync(fd, buffer, 0, buffer.length, 0);
+      if (bytes > limit || bytes > info.size) throw new Error("文件正在变化，请重新打开");
+      const data = buffer.subarray(0, bytes);
+      if (mimeType) return { kind: "image", name, mimeType, data: data.toString("base64") };
+      if (data.includes(0)) throw new Error("此文件无法按文本预览");
+      return { kind: "text", name, text: data.toString("utf8") };
+    } finally { closeSync(fd); }
+  }
+
+  async changeApproval({ taskId, approval }: Params<"chat.approval">) {
+    const { task } = this.entry(taskId);
+    const plugin = this.provider(this.replyProvider(task));
+    if (task.active || this.opening.has(taskId)) throw new Error("请在轮次结束后切换权限");
+    const supported = chatApprovalModes(plugin.id);
+    if (approval === "automatic" && !supported.automatic || approval === "accept-edits" && !supported.acceptEdits) {
+      throw new Error("该 Agent 不支持此权限选项");
+    }
+    this.adopting.add(taskId);
+    try {
+      await this.closeSession(taskId);
+      const updated = this.change(taskId, ({ task }) => { task.chatApproval = approval ?? undefined; });
+      this.publishTask(taskId);
+      return updated.task;
+    } finally { this.adopting.delete(taskId); }
+  }
+
+  async chatGoal({ taskId, action, objective }: Params<"chat.goal">) {
+    const task = this.entry(taskId).task;
+    const session = await this.ensureSession(taskId, this.provider(this.replyProvider(task)));
+    if (!session.goal || session.controls?.().goal === undefined) throw new Error("该 Agent 未提供目标管理");
+    if (action === "set" && !objective) throw new Error("请输入目标");
+    return this.updateControls(taskId, await session.goal(action, objective));
+  }
+
+  handoff({ taskId, providerId }: Params<"chat.handoff">) {
+    const { task, messages } = this.entry(taskId);
+    const provider = this.provider(providerId);
+    if (!this.providerInfo(provider).enabled) throw new Error("此 Provider 未启用");
+    const context = messages.filter((row) => row.role !== "system" && row.text).slice(-24).map((row) =>
+      `${row.role === "user" ? "用户" : "Agent"}：${row.text.slice(0, 2500)}`).join("\n\n");
+    if (!context.trim()) throw new Error("此会话还没有可交接的内容");
+    const target = this.createChat({ projectId: task.projectId, providerId, title: `${task.title.slice(0, 155)}（交接）`, cwd: task.cwd });
+    return this.queue(target.id, providerId, `请基于以下会话记录继续工作，先核对工作区当前状态。\n\n${context}`);
   }
 
   addProject({ name, path }: Params<"project.add">) {
@@ -289,7 +394,7 @@ export class Board {
       row.sessionAccountId === accountId &&
       (row.sessionAuthority ?? (provider.id === "antigravity" ? '{"method":"oauth-personal"}' : undefined)) === authority);
     const reused = existing();
-    if (reused) {
+    if (reused && !params.copy) {
       if (task) throw new Error("此 CLI 会话已打开，请从项目会话历史打开原页签");
       return reused.task;
     }
@@ -313,11 +418,16 @@ export class Board {
       if (session.id !== selected.id) throw new Error("Provider 返回了不同的会话标识");
       const controls = session.controls?.();
       const history = onDisk?.history ?? session.history ?? [];
+      if (params.surface === "terminal" && (!params.copy || !plugin.terminal?.resumeArgs)) {
+        throw new Error("此 Agent 无法在新终端复制会话");
+      }
+      if (params.copy && !session.fork) throw new Error("此 Agent 不支持将会话复制到新页签");
+      const nextSessionId = params.copy ? await session.fork!() : selected.id;
       await session.close();
       session = undefined;
       if (this.stopping) throw new Error("Daemon 已关闭");
       const saved = this.store.update((state) => {
-        const row = task ? state.tasks.find(({ task: candidate }) => candidate.id === task.id) : undefined;
+        const row = task && !params.copy ? state.tasks.find(({ task: candidate }) => candidate.id === task.id) : undefined;
         const next = row ?? { task: {
           id: randomUUID(), projectId: project.id, title: selected.title, description: "", kind: "chat" as const,
           cwd, stage: "running" as const, providerId: provider.id, active: false, createdAt: now(), updatedAt: now(),
@@ -326,13 +436,13 @@ export class Board {
         next.task.updatedAt = now();
         next.task.controls = controls;
         delete next.task.nativeConversationPending;
-        next.messages.push(...history.map(({ role, text }) => message(role, text)));
-        const entry = Object.assign(next, { sessionId: selected.id, sessionAccountId: accountId, sessionAuthority: authority });
+        next.messages.push(...history.map(({ role, text, nativeTurnId }) => ({ ...message(role, text), nativeTurnId })));
+        const entry = Object.assign(next, { sessionId: nextSessionId, sessionAccountId: accountId, sessionAuthority: authority });
         if (!row) state.tasks.push(entry);
         return entry.task;
       });
       this.publishTask(saved.id);
-      return saved;
+      return params.surface === "terminal" ? await this.terminalOpen(saved.id) : saved;
     } finally {
       try { await session?.close(); }
       finally {
@@ -340,6 +450,101 @@ export class Board {
         if (task) this.terminalOpening.delete(task.id);
       }
     }
+  }
+
+  async forkChat({ taskId, messageId }: Params<"chat.fork">) {
+    const source = this.entry(taskId);
+    this.assertCanCopy(source);
+    const target = messageId ? source.messages.find((row) => row.id === messageId) : undefined;
+    if (messageId && !target?.nativeTurnId) throw new Error("找不到这条消息对应的原生轮次");
+    const end = target ? source.messages.findLastIndex((row) => row.nativeTurnId === target.nativeTurnId) + 1
+      : source.messages.length;
+    const provider = this.provider(source.task.providerId!);
+    this.adopting.add(taskId);
+    try {
+      const session = await this.ensureSession(taskId, provider);
+      if (!session.fork) throw new Error("此 Agent 不支持分叉");
+      const id = await session.fork(target?.nativeTurnId);
+      const fresh = this.entry(taskId);
+      const task: Task = {
+        ...fresh.task, id: randomUUID(), kind: "chat", stage: "running", active: false,
+        title: `${fresh.task.title.slice(0, 155)}（分叉）`, createdAt: now(), updatedAt: now(),
+        error: undefined, archived: undefined,
+      };
+      this.store.update((state) => state.tasks.push({
+        task, sessionId: id, sessionAccountId: fresh.sessionAccountId, sessionAuthority: fresh.sessionAuthority,
+        messages: fresh.messages.slice(0, end),
+      }));
+      this.publishTask(task.id);
+      return task;
+    } finally { this.adopting.delete(taskId); }
+  }
+
+  async rewindChat({ taskId, messageId }: Params<"chat.rewind">) {
+    const entry = this.entry(taskId);
+    this.assertCanCopy(entry, true);
+    const selected = entry.messages.find((row) => row.id === messageId && row.role === "user");
+    const before = selected?.nativeTurnId;
+    if (!before) throw new Error("找不到可回退的原生轮次");
+    const cut = entry.messages.findIndex((row) => row.nativeTurnId === before);
+    if (entry.queued?.length) throw new Error("请先处理消息队列");
+    if (entry.pendingRewind && entry.pendingRewind.target !== before) throw new Error("请先确认上一次回退");
+    const plugin = this.provider(entry.task.providerId!);
+    if (entry.sessionAccountId !== this.accounts.status(plugin).selected || entry.sessionAuthority !== this.sessionAuthority(plugin)) {
+      throw new Error("请切回此会话原先使用的账号后再回退");
+    }
+    this.adopting.add(taskId);
+    try {
+      const session = await this.ensureSession(taskId, plugin);
+      if (!session.rewind || !session.nativeTail || !session.controls?.().rewind) throw new Error("此 Agent 不支持回退");
+      const retainedTail = entry.messages.slice(0, cut).findLast((row) => row.nativeTurnId)?.nativeTurnId ?? null;
+      const currentTail = await session.nativeTail();
+      const pending = entry.pendingRewind;
+      if (!pending) {
+        const originalTail = entry.messages.findLast((row) => row.nativeTurnId)?.nativeTurnId;
+        if (!originalTail || currentTail !== originalTail) throw new Error("Agent 的原生历史与面板记录不一致");
+        this.change(taskId, (row) => { row.pendingRewind = { target: before, originalTail, retainedTail }; });
+      } else if (pending.retainedTail !== retainedTail || (currentTail !== pending.originalTail && currentTail !== retainedTail)) {
+        throw new Error("上一次回退结果待确认，请保留当前记录");
+      }
+      if (!pending || currentTail !== retainedTail) {
+        try { await session.rewind(before); }
+        catch (error) {
+          const after = await session.nativeTail().catch(() => undefined);
+          if (after === currentTail) this.change(taskId, (row) => { delete row.pendingRewind; });
+          if (after !== retainedTail) throw error;
+        }
+        if (await session.nativeTail() !== retainedTail) throw new Error("Agent 未确认回退后的会话历史");
+      }
+      const changed = this.change(taskId, (row) => {
+        row.messages = row.messages.slice(0, cut);
+        row.epoch = (row.epoch ?? 0) + 1;
+        row.task.error = undefined;
+        delete row.pendingRewind;
+        if (row.task.stage === "review") row.task.stage = "running";
+      });
+      this.publishTask(taskId);
+      return changed.task;
+    } finally { this.adopting.delete(taskId); }
+  }
+
+  async continueChat({ taskId, surface }: Params<"chat.continue">) {
+    const entry = this.entry(taskId);
+    this.assertCanCopy(entry);
+    if (surface === "chat" && !this.terminals.state(taskId)) throw new Error("请选择一条 CLI 会话");
+    const target = await this.forkChat({ taskId });
+    if (surface === "terminal") await this.terminalOpen(target.id);
+    return target;
+  }
+
+  private assertCanCopy(entry: StoredTask, retryingRewind = false) {
+    const { task } = entry;
+    if (this.stopping || !entry.sessionId || !task.providerId || task.active || this.adopting.has(task.id) ||
+        this.opening.has(task.id) || this.terminalOpening.has(task.id) || this.terminals.state(task.id)?.active) {
+      throw new Error("请等待会话空闲后操作");
+    }
+    if (entry.pendingRewind && !retryingRewind) throw new Error("请先确认上一次回退");
+    this.validateWorkspace(task);
   }
 
   renameChat({ taskId, title }: Params<"chat.rename">): Task {
@@ -375,7 +580,7 @@ export class Board {
   async terminalOpen(taskId: string): Promise<Task> {
     const entry = this.entry(taskId);
     const { task } = entry;
-    if (this.stopping || task.active || this.opening.has(taskId) || this.terminalOpening.has(taskId) || !task.providerId) {
+    if (this.stopping || task.active || this.adopting.has(taskId) || this.opening.has(taskId) || this.terminalOpening.has(taskId) || !task.providerId) {
       throw new Error("请先停止当前轮次");
     }
     if (task.providerId === "blank-terminal") {
@@ -393,6 +598,7 @@ export class Board {
     if (!terminal) throw new Error("该 Agent 未提供 CLI 会话");
     if (!this.providerInfo(plugin).enabled) throw new Error("此 Provider 未启用");
     if (this.terminals.state(taskId)?.active) return this.visibleTask(task);
+    if (entry.pendingRewind) throw new Error("请先确认上一次回退");
     if (entry.sessionId && !terminal.resumeArgs) throw new Error("该 Agent 无法从已有聊天继续到终端");
     this.validateWorkspace(task);
     this.terminalOpening.add(taskId);
@@ -468,6 +674,115 @@ export class Board {
     return this.queue(taskId, task.providerId, text, attachments);
   }
 
+  async submitChat({ taskId, messageId, draft, intent }: Params<"chat.send">): Promise<Task> {
+    const entry = this.entry(taskId);
+    if (entry.accepted?.includes(messageId)) return this.visibleTask(entry.task);
+    const inFlight = this.queueSending.get(`${taskId}/${messageId}`);
+    if (inFlight) return inFlight.result;
+    const providerId = this.replyProvider(entry.task);
+    const queued = { id: messageId, ...draft, text: draft.text || "请查看附件" };
+    this.validateAttachments(entry.task, queued.attachments ?? []);
+    if (intent === "steer" && entry.task.active) return this.steerChat(taskId, queued, false);
+    if (entry.task.active || entry.queued?.length) {
+      const updated = this.change(taskId, (row) => {
+        const next = [...(row.queued ?? []), queued];
+        this.validateQueue(next);
+        row.queued = next;
+        this.acceptMessage(row, messageId);
+      });
+      this.publishTask(taskId);
+      return this.visibleTask(updated.task);
+    }
+    return this.queue(taskId, providerId, queued.text, queued.attachments, messageId);
+  }
+
+  editQueued({ taskId, messageId, draft }: Params<"chat.queue.edit">) {
+    const text = draft.text || "请查看附件";
+    this.validateAttachments(this.entry(taskId).task, draft.attachments ?? []);
+    return this.changeQueue(taskId, messageId, (rows, index) => {
+      rows[index] = { id: messageId, text, attachments: draft.attachments };
+    });
+  }
+
+  moveQueued({ taskId, messageId, direction }: Params<"chat.queue.move">) {
+    return this.changeQueue(taskId, messageId, (rows, index) => {
+      const next = index + (direction === "up" ? -1 : 1);
+      if (rows[next]) [rows[next], rows[index]] = [rows[index], rows[next]];
+    });
+  }
+
+  removeQueued({ taskId, messageId }: Params<"chat.queue.remove">) {
+    return this.changeQueue(taskId, messageId, (rows, index) => { rows.splice(index, 1); });
+  }
+
+  async sendQueued({ taskId, messageId }: Params<"chat.queue.send">) {
+    const entry = this.entry(taskId);
+    const queued = entry.queued?.find(({ id }) => id === messageId);
+    if (!queued) return this.visibleTask(entry.task);
+    if (entry.task.active) return this.steerChat(taskId, queued, true);
+    return this.queue(taskId, this.replyProvider(entry.task), queued.text, queued.attachments, queued.id, true);
+  }
+
+  resumeQueue(taskId: string) {
+    const entry = this.entry(taskId);
+    const first = entry.queued?.[0];
+    if (!first || entry.task.active) return this.visibleTask(entry.task);
+    return this.queue(taskId, this.replyProvider(entry.task), first.text, first.attachments, first.id, true);
+  }
+
+  private changeQueue(taskId: string, messageId: string, edit: (rows: QueuedMessage[], index: number) => void) {
+    if (this.queueSending.has(`${taskId}/${messageId}`)) throw new Error("消息正在发送");
+    const entry = this.change(taskId, (row) => {
+      const index = row.queued?.findIndex(({ id }) => id === messageId) ?? -1;
+      if (index < 0 || !row.queued) throw new Error("队列消息已发送或移除");
+      edit(row.queued, index);
+      this.validateQueue(row.queued);
+    });
+    this.publishTask(taskId);
+    return this.visibleTask(entry.task);
+  }
+
+  private validateQueue(rows: QueuedMessage[]) {
+    if (rows.length > 30 || Buffer.byteLength(JSON.stringify(rows)) > 9_000_000) throw new Error("消息队列已满");
+  }
+
+  private acceptMessage(entry: StoredTask, id: string) {
+    if (entry.accepted?.includes(id)) return;
+    entry.accepted = [...(entry.accepted ?? []), id].slice(-256);
+  }
+
+  private replyProvider(task: Task): string {
+    if (this.stopping || (task.stage !== "running" && task.stage !== "review") || !task.providerId) {
+      throw new Error("当前阶段无法继续对话");
+    }
+    if (this.adopting.has(task.id) || this.terminalOpening.has(task.id) || this.terminals.state(task.id)?.active || task.nativeConversationPending) {
+      throw new Error("请先接续为 Chat");
+    }
+    return task.providerId;
+  }
+
+  private async steerChat(taskId: string, draft: QueuedMessage, queued: boolean): Promise<Task> {
+    const run = this.active.get(taskId);
+    const session = this.sessions.get(taskId);
+    const key = `${taskId}/${draft.id}`;
+    const inFlight = this.queueSending.get(key);
+    if (inFlight) return inFlight.result;
+    if (!run || run.cancelled || run.permission || !session?.steer) throw new Error("当前轮次无法接收插话");
+    const result = (async () => {
+      const nativeTurnId = await session.steer!(draft.text, draft.attachments ?? [], draft.id);
+      this.change(taskId, (row) => {
+        this.acceptMessage(row, draft.id);
+        if (queued) row.queued = row.queued?.filter(({ id }) => id !== draft.id);
+        row.messages.push({ ...message("user", draft.text), id: draft.id, nativeTurnId, attachments: draft.attachments });
+      });
+      this.publishTask(taskId);
+      return this.visibleTask(this.entry(taskId).task);
+    })();
+    this.queueSending.set(key, { taskId, result });
+    try { return await result; }
+    finally { this.queueSending.delete(key); }
+  }
+
   async cancel(taskId: string): Promise<Task> {
     const task = this.entry(taskId).task;
     const run = this.active.get(taskId);
@@ -485,6 +800,7 @@ export class Board {
   finish(taskId: string): Task {
     const { task } = this.entry(taskId);
     if (task.kind === "chat" || task.stage !== "review" || task.active) throw new Error("只能验收待审核的任务");
+    if (this.entry(taskId).queued?.length) throw new Error("请先处理队列中的审核反馈");
     const entry = this.change(taskId, ({ task }) => { task.stage = "done"; });
     this.track(this.closeSession(taskId));
     this.publishTask(taskId);
@@ -499,8 +815,37 @@ export class Board {
         (!typedAnswer && !permission.detail.options.some((option) => option.id === optionId))) {
       throw new Error("权限请求已失效或选项无效");
     }
+    if (permission.detail.questions?.length && permission.resolveAnswers) {
+      const answers = permission.legacyAnswers ??= {};
+      const questions = permission.detail.questions;
+      const current = questions.find(({ id }) => !Object.hasOwn(answers, id));
+      if (!current) throw new Error("问题已完成");
+      answers[current.id] = typedAnswer || optionId;
+      const next = questions.find(({ id }) => !Object.hasOwn(answers, id));
+      if (!next) return this.answerQuestions({ taskId, permissionId, answers });
+      permission.detail = { ...permission.detail, ...next, id: randomUUID() };
+      this.publishTask(taskId);
+      return this.visibleTask(this.entry(taskId).task);
+    }
     delete run.permission;
     permission.resolve(typedAnswer || optionId);
+    this.publishTask(taskId);
+    return this.visibleTask(this.entry(taskId).task);
+  }
+
+  answerQuestions({ taskId, permissionId, answers }: Params<"chat.question">) {
+    const run = this.active.get(taskId);
+    const request = run?.permission;
+    if (!run || !request?.resolveAnswers || request.detail.id !== permissionId || !request.detail.questions) {
+      throw new Error("问题已失效");
+    }
+    const valid = request.detail.questions.every((question) => {
+      const answer = answers[question.id];
+      return Boolean(answer?.trim() && (question.allowText || question.options.some(({ id }) => id === answer)));
+    });
+    if (!valid) throw new Error("请完成所有问题");
+    delete run.permission;
+    request.resolveAnswers(answers);
     this.publishTask(taskId);
     return this.visibleTask(this.entry(taskId).task);
   }
@@ -518,38 +863,56 @@ export class Board {
     await Promise.allSettled([...this.opening.values(), ...Array.from(this.sessions.keys(), (id) => this.closeSession(id)), ...this.jobs]);
   }
 
-  private queue(taskId: string, providerId: string, text: string, attachments: ChatAttachment[] = []): Task {
+  private queue(taskId: string, providerId: string, text: string, attachments: ChatAttachment[] = [],
+    messageId?: string, dequeue = false): Task {
     const { task } = this.entry(taskId);
-    if (this.stopping || task.active) throw new Error("任务正在执行");
+    if (this.stopping || task.active || this.adopting.has(taskId)) throw new Error("任务正在执行");
+    if (this.entry(taskId).pendingRewind) throw new Error("请先确认上一次回退");
     if (this.terminalOpening.has(taskId) || this.terminals.state(taskId)?.active) throw new Error("请先关闭此会话的终端");
     if (task.nativeConversationPending) throw new Error("请先选择接续的 CLI 会话，或明确开始新的 Chat");
     this.validateWorkspace(task);
     const plugin = this.provider(providerId);
     if (!this.providerInfo(plugin).enabled) throw new Error("此 Provider 未启用");
-    for (const attachment of attachments) {
-      if (attachment.kind !== "reference") continue;
-      const path = realpathSync(resolve(task.cwd, attachment.path));
-      const inner = relative(task.cwd, path);
-      if (!inner || isAbsolute(inner) || inner === ".." || /^\.\.[/\\]/u.test(inner) || !statSync(path).isFile()) {
-        throw new Error("附件引用必须指向项目中的文件");
+    this.validateAttachments(task, attachments);
+    const entry = this.change(taskId, (row) => {
+      const { task, messages } = row;
+      if (messageId) this.acceptMessage(row, messageId);
+      if (dequeue) {
+        row.queued = row.queued?.filter(({ id }) => id !== messageId);
+        row.queuePaused = false;
       }
-    }
-    const entry = this.change(taskId, ({ task, messages }) => {
       task.providerId = providerId;
       task.stage = "running";
       task.active = true;
       delete task.error;
       if (task.kind === "chat" && task.title === "新对话" && messages.length === 0) task.title = text.split("\n")[0].slice(0, 70);
-      messages.push({ ...message("user", text), ...(attachments.length && { attachments }) });
+      messages.push({ ...message("user", text), ...(messageId && { id: messageId }), ...(attachments.length && { attachments }) });
     });
-    this.publishTask(taskId);
     this.track(this.run(entry, plugin, text, attachments));
+    this.publishTask(taskId);
     return entry.task;
+  }
+
+  private validateAttachments(task: Task, attachments: ChatAttachment[]) {
+    for (const attachment of attachments) {
+      if (attachment.kind === "reference") this.workspaceFile(task, attachment.path);
+    }
+  }
+
+  private workspaceFile(task: Task, value: string) {
+    const path = realpathSync(resolve(task.cwd, value));
+    const inner = relative(task.cwd, path);
+    if (!inner || isAbsolute(inner) || inner === ".." || /^\.\.[/\\]/u.test(inner) || !statSync(path).isFile()) {
+      throw new Error("文件必须位于当前项目工作区内");
+    }
+    return path;
   }
 
   private async run(entry: StoredTask, plugin: ProviderPlugin, input: string, attachments: ChatAttachment[]): Promise<void> {
     const taskId = entry.task.id;
     const run: ActiveRun = { timeline: new Map() };
+    const promptIndex = entry.messages.length - 1;
+    const promptId = entry.messages[promptIndex]?.id;
     this.active.set(taskId, run);
     const marker = `[[AGENTBOARD2_SUBMIT:${randomBytes(16).toString("hex")}]]`;
     const prompt = entry.task.kind === "chat" ? input : `${input}\n\nAgentBoard2 workflow: If you are explicitly submitting completed work for the human to review, give your summary followed by this exact standalone line as the last line of your reply: ${marker}\nOmit that line when giving an interim update, asking a question, or waiting for input.`;
@@ -570,6 +933,14 @@ export class Board {
       const session = await this.ensureSession(taskId, plugin);
       if (run.cancelled) throw new Error("本轮已停止");
       const text = await session.run(prompt, {
+        started: (nativeTurnId) => {
+          run.nativeTurnId = nativeTurnId;
+          this.change(taskId, ({ messages }) => {
+            const prompt = messages[promptIndex];
+            if (prompt?.id === promptId) prompt.nativeTurnId = nativeTurnId;
+          });
+          this.publishTask(taskId, promptIndex);
+        },
         text: (partial) => {
           const cleaned = partial.replace(/(?:^|\r?\n)\[\[AGENTBOARD2_SUBMIT[^\r\n]*$/u, "").trim();
           run.draft = { ...message("assistant", cleaned), id: run.draft?.id ?? randomUUID(), pending: true };
@@ -577,6 +948,19 @@ export class Board {
         },
         permission: (title, options) => ask(title, options, "permission"),
         question: (title, options, allowText) => ask(title, options, "question", allowText),
+        questions: (questions: AgentQuestion[]) => {
+          if (run.permission || run.cancelled || !questions.length) throw new Error("已有等待处理的请求");
+          const decision = Promise.withResolvers<Record<string, string>>();
+          const { title, options, allowText } = questions[0];
+          run.permission = {
+            detail: { id: randomUUID(), title, options, allowText, kind: "question", questions },
+            resolve: () => {},
+            resolveAnswers: decision.resolve,
+            reject: decision.reject,
+          };
+          this.publishTask(taskId);
+          return decision.promise;
+        },
         controls: (controls) => { this.updateControls(taskId, controls); },
         timeline: (item) => {
           const previous = run.timeline.get(item.id);
@@ -589,34 +973,57 @@ export class Board {
           publishDraft();
         },
       }, attachments);
+      await this.settleSteering(taskId);
       if (this.stopping) return;
       const lines = text.trimEnd().split(/\r?\n/u);
       const submitted = !run.cancelled && entry.task.kind !== "chat" && lines.at(-1)?.trim() === marker;
       const summary = (submitted ? lines.slice(0, -1).join("\n") : text).trim();
       this.change(taskId, ({ task, messages }) => {
-        messages.push(...run.timeline.values());
-        if (summary) messages.push({ ...message("assistant", summary), id: run.draft?.id ?? randomUUID() });
+        messages.push(...Array.from(run.timeline.values(), (row) => ({ ...row, nativeTurnId: run.nativeTurnId })));
+        if (summary) messages.push({ ...message("assistant", summary), id: run.draft?.id ?? randomUUID(), nativeTurnId: run.nativeTurnId });
         if (run.cancelled) messages.push(message("system", "本轮已停止"));
         task.active = false;
         if (submitted && summary) task.stage = "review";
       });
     } catch (error) {
+      await this.settleSteering(taskId);
       if (!run.cancelled) await this.closeSession(taskId);
       if (!this.stopping) {
         this.change(taskId, ({ task, messages }) => {
           task.active = false;
           if (run.cancelled) messages.push(message("system", "本轮已停止"));
           else task.error = error instanceof Error ? error.message : String(error);
-          messages.push(...run.timeline.values());
-          if (run.draft?.text) messages.push({ ...run.draft, pending: undefined });
+          messages.push(...Array.from(run.timeline.values(), (row) => ({ ...row, nativeTurnId: run.nativeTurnId })));
+          if (run.draft?.text) messages.push({ ...run.draft, pending: undefined, nativeTurnId: run.nativeTurnId });
         });
       }
     } finally {
       clearTimeout(run.updateTimer);
       run.permission?.reject(new Error("Agent turn ended"));
       this.active.delete(taskId);
-      if (!this.stopping) this.publishTask(taskId);
+      if (!this.stopping) {
+        const updated = this.entry(taskId);
+        if (updated.queued?.length && (run.cancelled || updated.task.error || updated.task.stage !== "running")) {
+          this.change(taskId, (row) => { row.queuePaused = true; });
+        }
+        this.publishTask(taskId);
+        if (!this.entry(taskId).queuePaused && updated.queued?.length) {
+          try { this.resumeQueue(taskId); }
+          catch (error) {
+            this.change(taskId, (row) => {
+              row.queuePaused = true;
+              row.task.error = error instanceof Error ? error.message : String(error);
+            });
+            this.publishTask(taskId);
+          }
+        }
+      }
     }
+  }
+
+  private async settleSteering(taskId: string) {
+    await Promise.allSettled([...this.queueSending.values()]
+      .filter((entry) => entry.taskId === taskId).map((entry) => entry.result));
   }
 
   private async closeSession(taskId: string): Promise<void> {
@@ -648,6 +1055,7 @@ export class Board {
         this.copyCodexThread(entry.sessionId, this.accounts.profile(plugin, entry.sessionAccountId), this.accounts.profile(plugin, accountId));
       }
       const launch = await this.prepareLaunch(plugin, provider, entry.task.cwd, accountId);
+      if (entry.task.chatApproval) launch.approval = entry.task.chatApproval;
       const session = await plugin.open(launch, entry.sessionId, this.lifetime.signal);
       if (this.stopping) { await session.close(); throw new Error("Daemon 已关闭"); }
       this.sessions.set(taskId, session);
@@ -810,9 +1218,9 @@ export class Board {
     return permission || terminal ? { ...task, permission, terminal } : task;
   }
 
-  private publishTask(taskId: string): void {
+  private publishTask(taskId: string, dirtyIndex?: number): void {
     this.publishBoard();
-    this.publish({ event: "conversation", data: this.conversation(taskId) });
+    this.publish({ event: "conversation", data: this.conversation(taskId), dirtyIndex });
   }
 
   private publishBoard(): void {

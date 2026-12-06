@@ -65,11 +65,8 @@ try {
   app = await launch();
   const page = await app.firstWindow();
   page.on("pageerror", (error) => console.error("Renderer:", error));
-  await wait(page.getByText("1 台在线"));
+  await wait(page.getByText(/正在使用旧版 daemon/u));
   assert.equal(readConnection(localHome).pid, legacy.pid);
-  await page.getByRole("button", { name: "设置", exact: true }).click();
-  await wait(page.getByText(/daemon 版本过旧/u));
-  await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
   const shutdown = once(legacy, "exit", { signal: AbortSignal.timeout(15_000) });
   legacy.send("idle");
   await shutdown;
@@ -121,6 +118,15 @@ try {
   await page.getByLabel("继续对话", { exact: true }).fill("Standalone conversation");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   await wait(page.getByText(/fixture session.*Standalone conversation/u));
+  await page.getByLabel("继续对话", { exact: true }).fill("Wait forever");
+  await page.getByLabel("继续对话", { exact: true }).press("Enter");
+  await wait(page.getByRole("button", { name: "停止", exact: true }));
+  await page.getByLabel("继续对话", { exact: true }).fill("Queued from the composer");
+  await page.getByRole("button", { name: "加入队列", exact: true }).click();
+  await wait(page.getByText("Queued from the composer", { exact: true }));
+  await page.getByRole("button", { name: "停止", exact: true }).click();
+  await page.getByRole("button", { name: "继续发送", exact: true }).click();
+  await wait(page.getByText(/fixture session.*Queued from the composer/u));
   await page.getByRole("button", { name: "Desktop workflow", exact: true }).click();
   await wait(page.getByText(/fixture session.*Submit the revised result/u));
   if (process.env.AGENTBOARD2_TEST_SCREENSHOT) await page.screenshot({ path: process.env.AGENTBOARD2_TEST_SCREENSHOT });

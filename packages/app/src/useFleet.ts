@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { BoardClient } from "@agentboard2/client";
+import { BoardClient, ProtocolUpgradeError } from "@agentboard2/client";
 import {
-  relayPairingSchema, type Connection, type Conversation, type RelayPairing, type Snapshot,
+  relayPairingSchema, type Connection, type Conversation, type ConversationPage, type RelayPairing, type Snapshot, type UpgradeSide,
 } from "@agentboard2/protocol";
 import { desktopBridge, readStoredPairs, writeStoredPairs } from "./connectionStorage";
 
@@ -11,6 +11,8 @@ export interface Machine {
   status: "connecting" | "online" | "offline";
   snapshot?: Snapshot;
   error?: string;
+  protocolVersion?: number;
+  updateRequired?: UpgradeSide;
 }
 
 function decodePairs(saved: string | null): RelayPairing[] {
@@ -22,12 +24,28 @@ function decodePairs(saved: string | null): RelayPairing[] {
   });
 }
 
+type LoadedConversation = Conversation & { start?: number; total?: number; epoch?: number };
+
+export function mergeConversationPage(existing: LoadedConversation | undefined, page: ConversationPage, older = false): LoadedConversation {
+  if (!existing || existing.epoch !== page.epoch || existing.start === undefined || existing.total === undefined) {
+    return older ? existing ?? page : page;
+  }
+  const settled = existing.messages.slice(0, existing.total - existing.start);
+  if (older) {
+    const end = page.start + page.messages.length;
+    if (page.start >= existing.start || end < existing.start) return existing;
+    return { ...existing, start: page.start, messages: [...page.messages.slice(0, existing.start - page.start), ...existing.messages] };
+  }
+  if (page.start < existing.start || page.start > existing.total) return page;
+  return { ...page, start: existing.start, messages: [...settled.slice(0, page.start - existing.start), ...page.messages] };
+}
+
 export function useFleet() {
   const [pairs, setPairs] = useState<RelayPairing[]>([]);
   const [storageReady, setStorageReady] = useState(false);
   const [storageError, setStorageError] = useState<string>();
   const [machines, setMachines] = useState<Machine[]>([]);
-  const [conversations, setConversations] = useState<Record<string, Conversation>>({});
+  const [conversations, setConversations] = useState<Record<string, LoadedConversation>>({});
   const clients = useRef(new Map<string, BoardClient>());
   const agents = useRef(new Map<string, { signature: string; stop(): void }>());
 
@@ -88,24 +106,32 @@ export function useFleet() {
                 ...previous, [`${source.key}/${conversation.task.id}`]: conversation,
               }));
             },
-            disconnected: () => retry("连接已断开"),
+            chatPage: (page) => {
+              if (stopped || client !== next) return;
+              setConversations((previous) => {
+                const key = `${source.key}/${page.task.id}`;
+                return { ...previous, [key]: mergeConversationPage(previous[key], page) };
+              });
+            },
+            disconnected: () => { if (client === next) retry("连接已断开"); },
           });
           client = next;
           const snapshot = await client.connect();
           if (stopped || client !== next) return;
           attempt = 0;
           clients.current.set(source.key, next);
-          update({ status: "online", snapshot, name: snapshot.host.name, error: undefined });
+          update({ status: "online", snapshot, name: snapshot.host.name, error: undefined, protocolVersion: snapshot.rpc?.version ?? 1, updateRequired: undefined });
         } catch (error) {
-          retry(error instanceof Error ? error.message : String(error));
+          retry(error instanceof Error ? error.message : String(error), error instanceof ProtocolUpgradeError ? error.side : undefined);
         }
       };
-      const retry = (error: string) => {
+      const retry = (error: string, updateRequired?: UpgradeSide) => {
         if (stopped) return;
         clients.current.delete(source.key);
-        client?.close();
+        const disconnected = client;
         client = undefined;
-        update({ status: "offline", error });
+        disconnected?.close();
+        update({ status: "offline", error, ...(updateRequired && { updateRequired }) });
         clearTimeout(timer);
         timer = setTimeout(() => void connect(), Math.min(15_000, 1000 * 2 ** attempt++));
       };
@@ -151,8 +177,27 @@ export function useFleet() {
   }
 
   async function openTask(key: string, taskId: string): Promise<void> {
-    const conversation = await clientFor(key).call("task.get", { taskId });
-    setConversations((previous) => ({ ...previous, [`${key}/${taskId}`]: conversation }));
+    const client = clientFor(key);
+    const conversationKey = `${key}/${taskId}`;
+    if ((visible.find((machine) => machine.key === key)?.protocolVersion ?? 1) >= 2) {
+      const page = await client.call("chat.page", { taskId });
+      setConversations((previous) => clients.current.get(key) === client
+        ? { ...previous, [conversationKey]: mergeConversationPage(previous[conversationKey], page) } : previous);
+    } else {
+      const conversation = await client.call("task.get", { taskId });
+      setConversations((previous) => clients.current.get(key) === client ? { ...previous, [conversationKey]: conversation } : previous);
+    }
+  }
+
+  async function loadHistory(key: string, taskId: string, before: number): Promise<ConversationPage> {
+    const client = clientFor(key);
+    const page = await client.call("chat.page", { taskId, before });
+    setConversations((previous) => {
+      const conversationKey = `${key}/${taskId}`;
+      return clients.current.get(key) === client
+        ? { ...previous, [conversationKey]: mergeConversationPage(previous[conversationKey], page, true) } : previous;
+    });
+    return page;
   }
 
   const seen = new Set<string>();
@@ -162,5 +207,5 @@ export function useFleet() {
     seen.add(id);
     return true;
   });
-  return { machines: visible, conversations, addPair, removePair, storageReady, storageError, clientFor, openTask };
+  return { machines: visible, conversations, addPair, removePair, storageReady, storageError, clientFor, openTask, loadHistory };
 }

@@ -1,11 +1,11 @@
 import { realpathSync } from "node:fs";
 import { record, JsonRpcProcess, type Launch } from "./rpc.js";
 
-export type NativeMessage = { role: "user" | "assistant"; text: string };
+export type NativeMessage = { role: "user" | "assistant"; text: string; nativeTurnId?: string };
 
 export function compactHistory(messages: NativeMessage[]): NativeMessage[] {
   return messages.filter(({ text }) => text.trim()).slice(-100)
-    .map(({ role, text }) => ({ role, text: text.slice(0, 16_000) }));
+    .map(({ role, text, nativeTurnId }) => ({ role, text: text.slice(0, 16_000), ...(nativeTurnId && { nativeTurnId }) }));
 }
 import type { NativeConversation } from "@agentboard2/protocol";
 
@@ -26,7 +26,7 @@ export async function initializeAcp(rpc: JsonRpcProcess, authMethod?: string): P
 }
 
 export async function initializeCodex(rpc: JsonRpcProcess): Promise<void> {
-  await rpc.request("initialize", { clientInfo: agentClientInfo() });
+  await rpc.request("initialize", { clientInfo: agentClientInfo(), capabilities: { experimentalApi: true } });
   rpc.notify("initialized");
 }
 
