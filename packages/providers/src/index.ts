@@ -1,11 +1,16 @@
 import { acpSession } from "./acp.js";
 import { codexSession } from "./codex.js";
+export { listCodexModels, readCodexHistory } from "./codex.js";
+export { listAcpModels } from "./acp.js";
+export { listAgyModels } from "./agy-models.js";
 import type { Launch } from "./rpc.js";
 import type { NativeMessage } from "./history.js";
-import type { AgentControls, ChatAttachment, ProviderApproval, ProviderInfo, TimelineItem } from "@agentboard2/protocol";
+import type { AgentControls, AgentQuestion, ChatAttachment, ProviderApproval, ProviderInfo, TimelineItem } from "@agentboard2/protocol";
 
 export interface RunHooks {
   text(text: string): void;
+  started?(nativeTurnId: string): void;
+  questions?(questions: AgentQuestion[]): Promise<Record<string, string>>;
   permission(title: string, options: Array<{ id: string; label: string }>): Promise<string>;
   question?(title: string, options: Array<{ id: string; label: string }>, allowText: boolean): Promise<string>;
   timeline?(item: TimelineItem): void;
@@ -19,6 +24,11 @@ export interface AgentSession {
   run(prompt: string, hooks: RunHooks, attachments?: ChatAttachment[]): Promise<string>;
   close(): void | Promise<void>;
   cancel?(): void | Promise<void>;
+  steer?(text: string, attachments: ChatAttachment[], messageId: string): Promise<string>;
+  fork?(lastTurnId?: string): Promise<string>;
+  rewind?(beforeTurnId: string): Promise<void>;
+  nativeTail?(): Promise<string | null>;
+  goal?(action: "set" | "pause" | "resume" | "clear", objective?: string): Promise<AgentControls>;
   controls?(): AgentControls;
   refreshControls?(): Promise<AgentControls>;
   setOption?(id: string, value: string): Promise<AgentControls>;
@@ -113,9 +123,6 @@ export function chatApprovalModes(providerId: string): { automatic: boolean; acc
   };
 }
 
-export { listAcpModels } from "./acp.js";
-export { listAgyModels } from "./agy-models.js";
-export { listCodexModels } from "./codex.js";
 export { probeProvider, resolveExecutable } from "./probe.js";
 export { listNativeConversations } from "./history.js";
 export { fileConversations } from "./file-history.js";

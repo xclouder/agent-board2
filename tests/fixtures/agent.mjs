@@ -10,6 +10,14 @@ let sessionId;
 let turnId;
 let turn;
 let permission;
+let goal = null;
+let cursorModel = "cursor-default";
+const cursorModels = [{ value: "cursor-default", name: "Cursor Default" }, { value: "cursor-fast", name: "Cursor Fast" }];
+function cursorOptions() {
+  return provider === "cursor" ? { configOptions: [{
+    id: "cursor-model", category: "model", name: "Model", type: "select", currentValue: cursorModel, options: cursorModels,
+  }] } : {};
+}
 
 if (process.argv.includes("--login")) {
   console.log("https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=fixture");
@@ -21,6 +29,13 @@ function send(payload) { console.log(JSON.stringify({ ...wire, ...payload })); }
 function respond(id, result) { send({ id, result }); }
 function notify(method, params) { send({ method, params }); }
 function sessionPath(id) { return join(process.cwd(), `.agentboard-fixture-${id}`); }
+function readTurns(id) {
+  try { return JSON.parse(readFileSync(sessionPath(id) + ".turns", "utf8")); }
+  catch { return []; }
+}
+function saveTurns(id, state) {
+  writeFileSync(sessionPath(id) + ".turns", JSON.stringify(state));
+}
 
 function reply(prompt) {
   if (provider === "codebuddy" && prompt.startsWith("Refusal fixture")) {
@@ -96,13 +111,54 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         sessionId: row.id, title: row.name, cwd: row.cwd, updatedAt: new Date(row.updatedAt * 1000).toISOString(),
       })) });
       break;
-    case "cursor/list_available_models":
-      respond(id, { models: [{ value: "fixture-model", name: "Fixture Cursor model" }] });
+    case "thread/goal/get":
+      respond(id, { goal });
       break;
-    case "model/list":
-      respond(id, { data: [{ model: "fixture-model", displayName: "Fixture model",
-        supportedReasoningEfforts: [{ reasoningEffort: "high" }] }] });
+    case "thread/goal/set":
+      goal = { objective: params.objective ?? goal?.objective, status: params.status };
+      respond(id, { goal });
       break;
+    case "thread/goal/clear":
+      goal = null;
+      respond(id, {});
+      break;
+    case "thread/read":
+      respond(id, { thread: { id: params.threadId, turns: nativeTurns(params.threadId) } });
+      break;
+    case "thread/fork": {
+      const idForFork = randomUUID();
+      writeFileSync(sessionPath(idForFork), "created");
+      const source = readTurns(params.threadId);
+      const cut = params.lastTurnId ? source.indexOf(params.lastTurnId) + 1 : source.length;
+      saveTurns(idForFork, source.slice(0, cut));
+      respond(id, { thread: { id: idForFork, historyMode: "paginated" } });
+      break;
+    }
+    case "thread/turns/list":
+      respond(id, { data: (readTurns(params.threadId)).slice().reverse().slice(0, params.limit).map((id) => ({ id })) });
+      break;
+    case "thread/revert": {
+      const source = readTurns(params.threadId);
+      saveTurns(params.threadId, source.slice(0, source.indexOf(params.beforeTurnId)));
+      respond(id, { thread: { id: params.threadId } });
+      break;
+    }
+    case "turn/steer":
+      respond(id, { turnId: params.expectedTurnId });
+      break;
+    case "account/rateLimits/read":
+      respond(id, { rateLimits: { primary: { usedPercent: 17 } } });
+      break;
+    case "model/list": {
+      const catalog = { data: [{ model: "fixture-model", displayName: "Fixture model", isDefault: true,
+        supportedReasoningEfforts: [{ reasoningEffort: "high" }] },
+      { model: "fixture-alternate", displayName: "Fixture alternate", supportedReasoningEfforts: [{ reasoningEffort: "low" }] }] };
+      if (process.env.FIXTURE_LAZY_CODEX_ROLLOUT === "1") {
+        writeFileSync(join(process.cwd(), ".agentboard-fixture-model-query"), sessionId ?? "");
+        setTimeout(() => respond(id, catalog), 750);
+      } else respond(id, catalog);
+      break;
+    }
     case "skills/list":
       respond(id, { data: [{ cwd: process.cwd(), skills: [{ name: "fixture-skill", path: join(process.cwd(), "SKILL.md") }] }] });
       break;
@@ -116,13 +172,28 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           policy: params.approvalPolicy, sandbox: params.sandbox, reviewer: params.approvalsReviewer,
         }));
       }
-      create(); respond(id, { thread: { id: sessionId } });
+      create(); respond(id, { thread: { id: sessionId, historyMode: "paginated" } });
       break;
-    case "thread/resume": resume(params.threadId); respond(id, { thread: { id: sessionId, turns: nativeTurns(sessionId) } }); break;
+    case "thread/resume":
+      if (process.env.FIXTURE_LAZY_CODEX_ROLLOUT === "1" && !readTurns(params.threadId).length) {
+        send({ id, error: { code: -32600, message: `no rollout found for thread id ${params.threadId}` } });
+        break;
+      }
+      resume(params.threadId);
+      respond(id, { thread: { id: sessionId, turns: nativeTurns(sessionId), historyMode: "paginated" } });
+      break;
+    case "session/set_config_option":
+      cursorModel = params.value;
+      respond(id, cursorOptions());
+      break;
+    case "cursor/list_available_models":
+      respond(id, { models: process.env.FIXTURE_MODEL_CATALOG === "1"
+        ? [{ value: "fixture-model", name: "Fixture Cursor model" }] : cursorModels });
+      break;
     case "session/new":
       create();
       respond(id, {
-        sessionId,
+        sessionId, ...cursorOptions(),
         ...(process.env.FIXTURE_MODEL_CATALOG === "1" && { configOptions: [
           { id: "engine", name: "Engine", category: "model", type: "select", currentValue: "fixture-model",
             options: [{ value: "fixture-model", name: "Fixture ACP model" }] },
@@ -149,9 +220,23 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (codex && params.threadId !== sessionId || !codex && params.sessionId !== sessionId) process.exit(2);
       turn = id;
       turnId = randomUUID();
+      if (codex) {
+        saveTurns(sessionId, [...readTurns(sessionId), turnId]);
+        if (process.env.FIXTURE_LAZY_CODEX_ROLLOUT === "1") {
+          writeFileSync(join(process.cwd(), ".agentboard-fixture-turn-model"), params.model ?? "");
+        }
+      }
       const prompt = (params.input ?? params.prompt)[0].text;
+      if (provider === "cursor") writeFileSync(join(process.cwd(), ".agentboard-cursor-prompt"), JSON.stringify({ prompt, model: cursorModel }));
       if (codex) respond(id, { turn: { id: turnId } });
       if (prompt.startsWith("Wait forever")) break;
+      if (codex && prompt.startsWith("Ask several questions")) {
+        send({ id: "questions", method: "item/tool/requestUserInput", params: { questions: [
+          { id: "choice", question: "Choose one", options: [{ label: "One", description: "First option" }, { label: "Two" }] },
+          { id: "text", question: "Explain the choice", options: [] },
+        ] } });
+        break;
+      }
       if (prompt.startsWith("Permission")) {
         permission = prompt;
         if (codex) send({ id: "permission", method: "item/commandExecution/requestApproval", params: { command: "fixture command" } });
@@ -164,6 +249,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       break;
     }
     default:
+      if (id === "questions" && result?.answers) {
+        reply(`${result.answers.choice.answers[0]} / ${result.answers.text.answers[0]}`);
+      }
       if (id === "permission" && (result?.decision === "accept" || result?.outcome?.optionId === "accept")) reply(permission);
   }
 });

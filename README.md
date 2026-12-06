@@ -53,6 +53,12 @@ npm run cli -- provider detect
 
 自定义 Provider 模块通过 `settings.json` 的 `plugins` 数组加载。路径可相对于 daemon 数据目录。模块默认导出 `ProviderPlugin`，接口定义见 [Provider SDK](packages/providers/src/index.ts)。任务通过每轮独立的显式提交信号进入待审核，Provider 需要返回最终助手文本才能识别该信号。
 
+## 客户端与 daemon 版本
+
+Windows 安装器包含本机 daemon。应用按内置 daemon 的构建校验连接并在旧 daemon 空闲后替换。Android APK 可独立发布。连接远程主机时，Relay 的路由与加密传输继续使用现有 v2；认证完成前，客户端与 daemon 协商各自支持的业务协议范围，并选用最高共同版本。
+
+当前业务协议支持 1–2。协议 1 提供基础对话，协议 2 增加消息队列、增量分页、结构化提问和会话操作。没有共同版本时，客户端提示需要更新的端。应用更新检查单独显示 GitHub 发布版本。新增可选字段或方法放进对应的协议版本，变更最低兼容版本时应同步验证新旧客户端组合。
+
 ## 应用更新
 
 「设置 → 应用更新」可手动检查。Windows 读取 GitHub 上 `v<版本>` 的正式发行记录，下载并验证安装包后重启安装。将安装器、同名 `.blockmap` 和 `latest.yml` 放在同一发行记录。Android 检查 `android-v<版本>` 下含 APK 的发行记录，发现新版本时打开下载页。将 Android 发行记录标记为预发行可以让仓库首页继续显示常规桌面版本。

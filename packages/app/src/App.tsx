@@ -6,6 +6,7 @@ import { canChat, ChatWorkspace, preferredProvider } from "./ChatWorkspace";
 import { desktopBridge } from "./connectionStorage";
 import { BoardForm, ChoiceList, type FormName } from "./forms";
 import { SettingsPanel, useReleaseUpdates } from "./SettingsPanel";
+import { SidebarAction } from "./SidebarAction";
 import { Button, Dialog, ErrorText, Field, palette, stageStyle } from "./ui";
 import { useFleet, type Machine } from "./useFleet";
 
@@ -107,9 +108,12 @@ function Workspace() {
       </Pressable>
       <View style={styles.railHeader}>
         <Text style={styles.railLabel}>机器与项目</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="连接远程机器" onPress={() => openForm("relay")}>
-          <Text style={styles.railAdd}>＋</Text>
-        </Pressable>
+        <View style={styles.railActions}>
+          <SidebarAction icon="addProject" label="添加项目" onPress={() => openForm("project")} />
+          <Pressable accessibilityRole="button" accessibilityLabel="连接远程机器" onPress={() => openForm("relay")}>
+            <Text style={styles.railAdd}>＋</Text>
+          </Pressable>
+        </View>
       </View>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 6, paddingBottom: 12 }}>
         {fleet.machines.map((machine) => <View key={machine.key}>
@@ -121,6 +125,7 @@ function Workspace() {
             {machine.status !== "online" && <Text style={styles.offline}>{machine.status === "connecting" ? "连接中" : "离线"}</Text>}
           </Pressable>
           {machine.error && <Text numberOfLines={2} style={styles.machineError}>{machine.error}</Text>}
+          {machine.updateRequired === "client" && <Button onPress={() => setSettings("updates")}>检查客户端更新</Button>}
           {machine.snapshot?.projects.map((project) => <Pressable key={project.id} accessibilityRole="button" accessibilityLabel={project.name}
             onPress={() => changeScope({ machine: machine.key, project: project.id })}
             style={[styles.navProject, scope?.machine === machine.key && scope.project === project.id && styles.navCurrent]}>
@@ -130,8 +135,7 @@ function Workspace() {
         </View>)}
       </ScrollView>
       <View style={styles.railFooter}>
-        <Button kind="dark" onPress={() => openForm("project")}>＋ 添加项目</Button>
-        <Button kind="dark" onPress={() => { setShowProjects(false); setSettings("providers"); }}>设置</Button>
+        <SidebarAction icon="settings" label="设置" onPress={() => { setShowProjects(false); setSettings("providers"); }} />
       </View>
     </View>;
 
@@ -285,6 +289,7 @@ const styles = StyleSheet.create({
   navIcon: { color: "#b7b2ff", fontSize: 17 },
   navText: { color: palette.onDark, fontSize: 14, fontWeight: "600" },
   railHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 10, marginTop: 26, marginBottom: 6 },
+  railActions: { flexDirection: "row", alignItems: "center", gap: 4 },
   railLabel: { color: palette.darkMuted, fontWeight: "600", fontSize: 12 },
   railAdd: { color: "#c5c0ff", fontWeight: "700", fontSize: 22 },
   dot: { width: 8, height: 8, borderRadius: 4, flexShrink: 0 },
@@ -293,7 +298,7 @@ const styles = StyleSheet.create({
   navProject: { flexDirection: "row", paddingHorizontal: 10, alignItems: "center", marginLeft: 9, borderRadius: 8, minHeight: 34, gap: 8 },
   projectIcon: { color: "#aea8fb", fontSize: 16 },
   projectText: { color: "#d6daf0", fontSize: 13, flex: 1 },
-  railFooter: { gap: 8, paddingTop: 13, borderTopWidth: 1, borderTopColor: "#333a58" },
+  railFooter: { flexDirection: "row", alignItems: "center", paddingTop: 6, borderTopWidth: 1, borderTopColor: "#333a58" },
   main: { flex: 1, minWidth: 0 },
   topbar: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 25, height: 59, borderBottomWidth: 1, borderBottomColor: palette.edge, backgroundColor: palette.paper },
   compactTopbar: { paddingHorizontal: 13, height: 54, gap: 10 },

@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, test } from "vitest";
-import { BoardClient } from "@agentboard2/client";
+import { BoardClient, ProtocolUpgradeError } from "@agentboard2/client";
 import { startDaemon } from "@agentboard2/daemon";
-import type { Connection, Conversation, Stage } from "@agentboard2/protocol";
+import { negotiateRpc, type Connection, type Conversation, type ConversationPage, type Stage } from "@agentboard2/protocol";
 import { WebSocket } from "ws";
 
 const fixture = resolve("tests/fixtures/agent.mjs");
@@ -49,6 +49,118 @@ afterEach(async () => {
   clients.splice(0).forEach((client) => client.close());
   for (const daemon of daemons.splice(0)) await daemon.close();
   for (const path of temp.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
+});
+
+test("chooses the highest shared RPC version and identifies the endpoint that must update", async () => {
+  const daemon = await start();
+  const old = new BoardClient(daemon.connection.direct, {}, socket, { min: 1, max: 1 });
+  const latest = new BoardClient(daemon.connection.direct, {}, socket, { min: 1, max: 4 });
+  const future = new BoardClient(daemon.connection.direct, {}, socket, { min: 3, max: 4 });
+  clients.push(old, latest, future);
+  expect((await old.connect()).rpc?.version).toBe(1);
+  expect((await latest.connect()).rpc?.version).toBe(2);
+  expect((await old.call("board.get", {})).projects).toEqual([]);
+  await expect(old.call("chat.page", { taskId: "missing" })).rejects.toMatchObject({ side: "daemon" });
+  await expect(future.connect()).rejects.toBeInstanceOf(ProtocolUpgradeError);
+  expect(negotiateRpc({ min: 1, max: 2 }, { min: 3, max: 4 })).toBe("client");
+  expect(negotiateRpc({ min: 3, max: 4 }, { min: 1, max: 2 })).toBe("daemon");
+});
+
+test("persists a paused queue, de-duplicates retries, and sends edited messages in queue order", async () => {
+  const home = scratch();
+  const daemon = await start({ home });
+  const events: ConversationPage[] = [];
+  const client = new BoardClient(daemon.connection.direct, { chatPage: (page) => events.push(page) }, socket);
+  clients.push(client);
+  await client.connect();
+  const other = await connect(daemon.connection.direct);
+  await client.call("provider.set", { providerId: "codex", config: {
+    command: process.execPath, args: [fixture, "codex"],
+  } });
+  const project = await client.call("project.add", { path: scratch() });
+  const task = await client.call("chat.create", { projectId: project.id, providerId: "codex" });
+  await client.call("chat.page", { taskId: task.id });
+  const submit = (messageId: string, text: string) => ({ taskId: task.id, messageId, draft: { text } });
+  await client.call("chat.send", submit("initial", "Wait forever"));
+  const second = submit("second", "queued second");
+  await Promise.all([client.call("chat.send", second), other.call("chat.send", second)]);
+  await client.call("chat.send", submit("third", "queued third"));
+  await other.call("chat.queue.move", { taskId: task.id, messageId: "third", direction: "up" });
+  await other.call("chat.queue.edit", submit("third", "edited and sent first"));
+  await expect.poll(() => events.at(-1)?.queued?.map(({ id }) => id)).toEqual(["third", "second"]);
+  await client.call("task.cancel", { taskId: task.id });
+  await waitTask(client, task.id, "running");
+  expect((await other.call("chat.page", { taskId: task.id })).queuePaused).toBe(true);
+  client.close();
+  other.close();
+  await daemon.close();
+  const restart = await start({ home });
+  const reconnected = await connect(restart.connection.direct);
+  await reconnected.call("chat.send", second);
+  expect((await reconnected.call("chat.page", { taskId: task.id })).queued?.map(({ id }) => id)).toEqual(["third", "second"]);
+  await reconnected.call("chat.queue.resume", { taskId: task.id });
+  await expect.poll(async () => {
+    const page = await reconnected.call("chat.page", { taskId: task.id });
+    return [page.task.active, page.queued?.length, page.messages.filter(({ role }) => role === "user").map(({ id }) => id)];
+  }, { timeout: 12_000 }).toEqual([false, 0, ["initial", "third", "second"]]);
+  const found = await reconnected.call("chat.find", { taskId: task.id, query: "edited and sent first" });
+  expect(found.matches.some(({ id }) => id === "third")).toBe(true);
+});
+
+test("answers multiple Codex questions atomically and rejects stale decisions", async () => {
+  const daemon = await start();
+  const client = await connect(daemon.connection.direct);
+  await client.call("provider.set", { providerId: "codex", config: {
+    command: process.execPath, args: [fixture, "codex"],
+  } });
+  const project = await client.call("project.add", { path: scratch() });
+  const task = await client.call("chat.create", { projectId: project.id, providerId: "codex" });
+  await client.call("chat.send", { taskId: task.id, messageId: "question-message", draft: { text: "Ask several questions" } });
+  const page = () => client.call("chat.page", { taskId: task.id });
+  await expect.poll(async () => (await page()).task.permission?.questions?.length, { timeout: 15_000 }).toBe(2);
+  const permissionId = (await page()).task.permission!.id;
+  await expect(client.call("chat.question", { taskId: task.id, permissionId, answers: { choice: "One" } })).rejects.toThrow();
+  const decision = { taskId: task.id, permissionId, answers: { choice: "One", text: "typed answer" } };
+  await client.call("chat.question", decision);
+  await expect(client.call("chat.question", decision)).rejects.toThrow();
+  expect((await waitTask(client, task.id, "running")).messages.at(-1)?.text).toContain("One / typed answer");
+});
+
+test("preserves the source on fork and persists a provider-confirmed rewind", async () => {
+  const home = scratch();
+  const daemon = await start({ home });
+  const seen: ConversationPage[] = [];
+  const client = new BoardClient(daemon.connection.direct, { chatPage: (page) => seen.push(page) }, socket);
+  clients.push(client);
+  await client.connect();
+  await client.call("provider.set", { providerId: "codex", config: { command: process.execPath, args: [fixture, "codex"] } });
+  const project = await client.call("project.add", { path: scratch() });
+  const task = await client.call("chat.create", { projectId: project.id, providerId: "codex" });
+  await client.call("chat.page", { taskId: task.id });
+  const controls = await client.call("chat.controls", { taskId: task.id });
+  expect(controls.goal).toBeNull();
+  expect(controls.usage?.at(0)?.usedPercent).toBe(17);
+  expect((await client.call("chat.goal", { taskId: task.id, action: "set", objective: "Test goal" })).goal?.objective).toBe("Test goal");
+  await client.call("chat.goal", { taskId: task.id, action: "clear" });
+  for (const text of ["Keep this prompt", "Discard this prompt"]) {
+    await client.call("chat.send", { taskId: task.id, messageId: text, draft: { text } });
+    await waitTask(client, task.id, "running");
+  }
+  await expect.poll(() => seen.some((page) => page.messages.some((row) => row.id === "Discard this prompt" && row.nativeTurnId))).toBe(true);
+  const source = await client.call("chat.session.info", { taskId: task.id });
+  const fork = await client.call("chat.fork", { taskId: task.id, messageId: "Keep this prompt" });
+  expect((await client.call("chat.session.info", { taskId: fork.id })).id).not.toBe(source.id);
+  expect((await client.call("chat.page", { taskId: fork.id })).messages.filter(({ role }) => role === "user").map(({ id }) => id))
+    .toEqual(["Keep this prompt"]);
+  expect((await client.call("chat.page", { taskId: task.id })).messages.filter(({ role }) => role === "user")).toHaveLength(2);
+  await client.call("chat.rewind", { taskId: task.id, messageId: "Discard this prompt" });
+  client.close();
+  await daemon.close();
+  const restarted = await start({ home });
+  const reopened = await connect(restarted.connection.direct);
+  const page = await reopened.call("chat.page", { taskId: task.id });
+  expect(page.epoch).toBe(1);
+  expect(page.messages.filter(({ role }) => role === "user").map(({ id }) => id)).toEqual(["Keep this prompt"]);
 });
 
 test("Antigravity separates Chat credentials from host CLI settings and shares the OAuth URL only with the starter", async () => {
@@ -197,6 +309,76 @@ test.each(["codex", "antigravity"])("%s imports project CLI history and continue
   await client.call("task.message", { taskId: chat.id, text: "Continue imported CLI" });
   const continued = await waitTask(client, chat.id, "running");
   expect(continued.messages.at(-1)?.text).toContain(`fixture session ${sessionId}: Continue imported CLI [restored]`);
+});
+
+test("changes the provider in place and forwards prior context on the next send", async () => {
+  const daemon = await start();
+  const client = await connect(daemon.connection.direct);
+  const cwd = scratch();
+  const project = await client.call("project.add", { path: cwd });
+  for (const providerId of ["codex", "cursor"]) {
+    await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  }
+  const catalog = await client.call("provider.models", { providerId: "cursor" });
+  expect(catalog.choices.map(({ id }) => id)).toContain("cursor-fast");
+  const chat = await client.call("chat.create", { projectId: project.id, providerId: "codex" });
+  await client.call("task.message", { taskId: chat.id, text: "Prior conversation" });
+  const prior = await waitTask(client, chat.id, "running");
+  await client.call("chat.approval", { taskId: chat.id, approval: "manual" });
+  await expect(client.call("chat.switchProvider", { taskId: chat.id, providerId: "cursor", model: "missing-model" }))
+    .rejects.toThrow("所选模型在此会话中不可用");
+  expect((await client.call("task.get", { taskId: chat.id })).task.providerId).toBe("codex");
+  const switched = await client.call("chat.switchProvider", { taskId: chat.id, providerId: "cursor", model: "cursor-fast" });
+  expect(switched).toMatchObject({ id: chat.id, providerId: "cursor", active: false, chatApproval: "manual", selectedOptions: { model: "cursor-fast" } });
+  expect(switched.controls?.options[0]).toMatchObject({ id: "cursor-model", current: "cursor-fast" });
+  const idle = await client.call("task.get", { taskId: chat.id });
+  expect(idle.messages.map(({ text }) => text)).toEqual(prior.messages.map(({ text }) => text));
+  await client.call("task.message", { taskId: chat.id, text: "Continue on Cursor" });
+  await waitTask(client, chat.id, "running");
+  const { prompt, model } = JSON.parse(readFileSync(join(cwd, ".agentboard-cursor-prompt"), "utf8"));
+  expect(prompt).toContain("Prior conversation");
+  expect(prompt).toContain("Continue on Cursor");
+  expect(model).toBe("cursor-fast");
+  await client.call("task.message", { taskId: chat.id, text: "Second Cursor prompt" });
+  await waitTask(client, chat.id, "running");
+  expect(JSON.parse(readFileSync(join(cwd, ".agentboard-cursor-prompt"), "utf8")).prompt).toBe("Second Cursor prompt");
+});
+
+test("switches the model after a Codex draft loses its unmaterialized rollout", async () => {
+  const home = scratch();
+  const cwd = scratch();
+  const daemon = await start({ home });
+  const client = await connect(daemon.connection.direct);
+  await client.call("provider.set", { providerId: "codex", config: {
+    command: process.execPath, args: [fixture, "codex"], env: { FIXTURE_LAZY_CODEX_ROLLOUT: "1" },
+  } });
+  const project = await client.call("project.add", { path: cwd });
+  const chat = await client.call("chat.create", { projectId: project.id, providerId: "codex" });
+  await client.call("chat.controls", { taskId: chat.id });
+  await client.call("provider.set", { providerId: "codex", config: { enabled: true } });
+  const queryMarker = join(cwd, ".agentboard-fixture-model-query");
+  const originalThread = readFileSync(queryMarker, "utf8");
+  const other = await connect(daemon.connection.direct);
+  const switching = client.call("chat.option", { taskId: chat.id, option: "model", value: "fixture-alternate" });
+  void switching.catch(() => undefined);
+  await expect.poll(() => readFileSync(queryMarker, "utf8"), { timeout: 10_000 }).not.toBe(originalThread);
+  await expect(other.call("task.message", { taskId: chat.id, text: "Must wait for selection" })).rejects.toThrow();
+  const changed = await switching;
+  expect(changed.options).toContainEqual(expect.objectContaining({ id: "model", current: "fixture-alternate" }));
+  client.close();
+  await daemon.close();
+
+  const reopened = await connect((await start({ home })).connection.direct);
+  await reopened.call("task.message", { taskId: chat.id, text: "First message after changing models" });
+  const finished = await waitTask(reopened, chat.id, "running");
+  expect(finished.task.error).toBeUndefined();
+  expect(readFileSync(join(cwd, ".agentboard-fixture-turn-model"), "utf8")).toBe("fixture-alternate");
+  expect(finished.messages.at(-1)?.text).toContain("First message after changing models");
+  const first = finished.messages.find(({ role }) => role === "user")!;
+  await reopened.call("chat.rewind", { taskId: chat.id, messageId: first.id });
+  await reopened.call("provider.set", { providerId: "codex", config: { enabled: true } });
+  await expect(reopened.call("chat.option", { taskId: chat.id, option: "model", value: "fixture-model" }))
+    .rejects.toThrow("no rollout found");
 });
 
 test("keeps standalone tabs outside the board and preserves a conversation across cancellation and restart", async () => {

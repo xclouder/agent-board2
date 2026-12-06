@@ -5,12 +5,21 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import lockfile from "proper-lockfile";
 import { exportPublicKey, exportSecretKey, generateKeyPair } from "@agentboard2/relay-wire/e2ee";
-import type { AntigravityChatAuth, Message, Project, ProviderAccount, ProviderConfig, ProviderDefaults, Task } from "@agentboard2/protocol";
+import type { AntigravityChatAuth, Message, Project, ProviderAccount, ProviderConfig, ProviderDefaults, QueuedMessage, Task } from "@agentboard2/protocol";
 
 export interface StoredTask {
   task: Task;
   messages: Message[];
+  queued?: QueuedMessage[];
+  accepted?: string[];
+  queuePaused?: boolean;
+  epoch?: number;
+  pendingRewind?: { target: string; originalTail: string; retainedTail: string | null };
   sessionId?: string;
+  sessionFromHistory?: true;
+  sessionOpenedEpoch?: number;
+  sessionContextUntil?: number;
+  sessionContextPending?: true;
   sessionAccountId?: string;
   sessionAuthority?: string;
 }
@@ -128,9 +137,11 @@ export class Store {
         this.save(this.state, []);
       }
       if (this.state.version !== 1) throw new Error("Unsupported board storage version");
-      if (this.state.tasks.some(({ task }) => task.active)) {
+      if (this.state.tasks.some(({ task, queued }) => task.active || queued?.length)) {
         this.update((state) => {
-          for (const { task } of state.tasks) {
+          for (const entry of state.tasks) {
+            const { task } = entry;
+            if (entry.queued?.length) entry.queuePaused = true;
             if (!task.active) continue;
             task.active = false;
             delete task.permission;
@@ -157,8 +168,9 @@ export class Store {
   }
 
   private save(state: State, previous: StoredTask[]): void {
-    const oldLengths = new Map(previous.map(({ task, messages }) => [task.id, messages.length]));
-    const insertMessage = this.db.prepare("INSERT INTO messages (task_id, sequence, data) VALUES (?, ?, ?)");
+    const oldTasks = new Map(previous.map((entry) => [entry.task.id, entry]));
+    const removeMessages = this.db.prepare("DELETE FROM messages WHERE task_id = ?");
+    const insertMessage = this.db.prepare("INSERT OR REPLACE INTO messages (task_id, sequence, data) VALUES (?, ?, ?)");
     const saveBoard = this.db.prepare("INSERT OR REPLACE INTO board (id, data) VALUES (1, ?)");
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -167,9 +179,17 @@ export class Store {
         tasks: state.tasks.map(({ messages: _messages, ...entry }) => entry),
       }));
       // Conversation messages are appended in the same transaction as stage and session changes.
-      for (const { task, messages } of state.tasks) {
-        for (let index = oldLengths.get(task.id) ?? 0; index < messages.length; index++) {
+      for (const { task, messages, epoch } of state.tasks) {
+        const prior = oldTasks.get(task.id);
+        const changedHistory = prior && (epoch !== prior.epoch || messages.length < prior.messages.length);
+        if (changedHistory) removeMessages.run(task.id);
+        for (let index = changedHistory ? 0 : prior?.messages.length ?? 0; index < messages.length; index++) {
           insertMessage.run(task.id, index, JSON.stringify(messages[index]));
+        }
+        if (!changedHistory && prior) {
+          const index = messages.findLastIndex((row, position) => position < prior.messages.length &&
+            row.nativeTurnId !== prior.messages[position].nativeTurnId);
+          if (index >= 0) insertMessage.run(task.id, index, JSON.stringify(messages[index]));
         }
       }
       this.db.exec("COMMIT");

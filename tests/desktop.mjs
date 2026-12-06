@@ -66,11 +66,8 @@ try {
   app = await launch();
   const page = await app.firstWindow();
   page.on("pageerror", (error) => console.error("Renderer:", error));
-  await wait(page.getByText("1 台在线"));
+  await wait(page.getByText(/正在使用旧版 daemon/u));
   assert.equal(readConnection(localHome).pid, legacy.pid);
-  await page.getByRole("button", { name: "设置", exact: true }).click();
-  await wait(page.getByText(/daemon 版本过旧/u));
-  await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
   const shutdown = once(legacy, "exit", { signal: AbortSignal.timeout(15_000) });
   legacy.send("idle");
   await shutdown;
@@ -114,10 +111,16 @@ try {
   });
   // Relay reconfiguration can finish before the board reconnects to the new daemon.
   await wait(page.getByText("1 台在线", { exact: true }));
-  await page.getByRole("button", { name: "＋ 添加项目", exact: true }).click();
+  const addProject = page.getByRole("button", { name: "添加项目", exact: true });
+  const settings = page.getByRole("button", { name: "设置", exact: true });
+  for (const control of [addProject, settings]) {
+    assert.equal((await control.textContent()).trim(), "");
+    assert.equal(await control.locator("svg").count(), 1);
+  }
+  await addProject.click();
   await page.getByLabel("项目目录", { exact: true }).fill(projectPath);
   await page.getByLabel("显示名称（可选）", { exact: true }).fill("UI Checkout");
-  await page.getByRole("button", { name: "添加项目", exact: true }).click();
+  await page.getByRole("button", { name: "添加项目", exact: true }).filter({ hasText: "添加项目" }).click();
   await wait(page.getByRole("button", { name: "UI Checkout", exact: true }));
 
   await page.getByRole("button", { name: "UI Checkout", exact: true }).click();
@@ -155,9 +158,19 @@ try {
   await page.getByLabel("继续对话", { exact: true }).fill("Standalone conversation");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   await wait(page.getByText(/fixture session.*Standalone conversation/u));
+  await page.getByLabel("继续对话", { exact: true }).fill("Wait forever");
+  await page.getByLabel("继续对话", { exact: true }).press("Enter");
+  await wait(page.getByRole("button", { name: "停止", exact: true }));
+  await page.getByLabel("继续对话", { exact: true }).fill("Queued from the composer");
+  await page.getByRole("button", { name: "加入队列", exact: true }).click();
+  await wait(page.getByText("Queued from the composer", { exact: true }));
+  await page.getByRole("button", { name: "停止", exact: true }).click();
+  await page.getByRole("button", { name: "继续发送", exact: true }).click();
+  await wait(page.getByText(/fixture session.*Queued from the composer/u));
+  await wait(page.getByLabel("继续对话", { exact: true }));
+  if (process.env.AGENTBOARD2_TEST_SCREENSHOT) await page.screenshot({ path: process.env.AGENTBOARD2_TEST_SCREENSHOT });
   await page.getByRole("button", { name: "Desktop workflow", exact: true }).click();
   await wait(page.getByText(/fixture session.*Submit the revised result/u));
-  if (process.env.AGENTBOARD2_TEST_SCREENSHOT) await page.screenshot({ path: process.env.AGENTBOARD2_TEST_SCREENSHOT });
   const nativeId = "a6d68b50-5564-43e5-ace6-c96b7cfaf3e9";
   writeFileSync(join(projectPath, `.agentboard-fixture-${nativeId}`), "created");
   writeFileSync(join(projectPath, ".agentboard-native-history.json"), JSON.stringify([
@@ -180,6 +193,10 @@ try {
   await wait(page.getByRole("menuitem", { name: "自动", exact: true }));
   assert.equal(await page.getByRole("menuitem", { name: "空白终端", exact: true }).count(), 0);
   await page.getByRole("menuitem", { name: "自动", exact: true }).click();
+  if (process.env.AGENTBOARD2_TEST_PROVIDER_SCREENSHOT) {
+    await page.getByRole("button", { name: "刷新已安装 Agent", disabled: false }).waitFor({ timeout: 45_000 });
+    await page.screenshot({ path: process.env.AGENTBOARD2_TEST_PROVIDER_SCREENSHOT });
+  }
   await page.getByRole("button", { name: "显示 Codex 详情", exact: true }).click();
   await wait(page.getByLabel("命令", { exact: true }));
   await page.getByRole("button", { name: "检测 Codex 的可用模型", exact: true }).click();
@@ -241,7 +258,30 @@ try {
   await closeApp(app);
   app = undefined;
   assert.equal(readConnection(localHome).managedByDesktop, true);
-  assert.equal(await client.call("daemon.shutdown", {}), true);
+  const localProject = snapshot.projects.find(({ name }) => name === "UI Checkout");
+  const blankTerminal = await client.call("chat.create", { projectId: localProject.id, providerId: "blank-terminal" });
+  await client.call("chat.terminal.open", { taskId: blankTerminal.id });
+  await client.call("chat.terminal.close", { taskId: blankTerminal.id });
+  const deadline = Date.now() + 15_000;
+  let stopped = false;
+  while (!stopped) {
+    try { stopped = await client.call("daemon.shutdown", {}); }
+    catch (error) {
+      if (Date.now() >= deadline || !/正在运行的 Agent/u.test(error.message)) throw error;
+      await new Promise((done) => setTimeout(done, 300));
+    }
+  }
+  assert.equal(stopped, true);
+  let alive = true;
+  while (alive && Date.now() < deadline) {
+    try { process.kill(pid, 0); }
+    catch (error) {
+      if (error.code !== "ESRCH") throw error;
+      alive = false;
+    }
+    if (alive) await new Promise((done) => setTimeout(done, 150));
+  }
+  assert.equal(alive, false, "The managed daemon must exit after closing its Windows terminal");
   console.log("Desktop workflow passed");
 } catch (error) {
   console.error(error);

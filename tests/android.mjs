@@ -202,7 +202,8 @@ try {
     }
     if (process.env.AGENTBOARD2_TEST_APPROVE_ANDROID === "1" && task.permission && !existsSync(proof)) {
       const [executable, command] = task.permission.title.split(" -Command ");
-      if (/^"?[a-z]:[\\/]+windows[\\/]+system32[\\/]+windowspowershell[\\/]+v1\.0[\\/]+powershell\.exe"?$/iu.test(executable) &&
+      const binary = executable.replace(/ -NoProfile$/iu, "");
+      if (/^"?[a-z]:[\\/]+windows[\\/]+system32[\\/]+windowspowershell[\\/]+v1\.0[\\/]+powershell\.exe"?$/iu.test(binary) &&
           [
             `'Set-Content android-relay-check.txt ${marker}'`,
             `'Set-Content android-relay-check.txt ${marker}\nGet-Content -LiteralPath android-relay-check.txt -ErrorAction Stop'`,

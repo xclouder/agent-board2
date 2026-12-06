@@ -1,7 +1,8 @@
 import {
-  relayUrl,
+  legacyRpcVersions, negotiateRpc, protocolUpgradeMessage, relayUrl, rpcV2Methods, rpcVersionRange, rpcVersions,
+  type RpcVersionRange, type UpgradeSide,
   type Connection,
-  type Conversation,
+  type Conversation, type ConversationPage,
   type Method,
   type Params,
   type Results,
@@ -18,6 +19,7 @@ export type { Connection, Conversation, Snapshot } from "@agentboard2/protocol";
 export interface ClientEvents {
   board?(snapshot: Snapshot): void;
   conversation?(conversation: Conversation): void;
+  chatPage?(page: ConversationPage): void;
   disconnected?(): void;
 }
 
@@ -37,9 +39,17 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+export class ProtocolUpgradeError extends Error {
+  constructor(readonly side: UpgradeSide) {
+    super(protocolUpgradeMessage(side));
+    this.name = "ProtocolUpgradeError";
+  }
+}
+
 export class BoardClient {
   private socket?: WebSocket;
   private sequence = 0;
+  private protocol?: number;
   private pending = new Map<number, PendingRequest>();
   private send?: (data: string) => void | Promise<void>;
 
@@ -47,6 +57,7 @@ export class BoardClient {
     private readonly connection: Connection,
     private readonly events: ClientEvents = {},
     private readonly createSocket: (url: string) => WebSocket = (url) => new WebSocket(url),
+    private readonly versions: RpcVersionRange = rpcVersions,
   ) {}
 
   async connect(): Promise<Snapshot> {
@@ -73,6 +84,7 @@ export class BoardClient {
       transport.onclose?.(event.code, event.reason);
       opening.reject(error);
       this.send = undefined;
+      this.protocol = undefined;
       for (const request of this.pending.values()) {
         clearTimeout(request.timer);
         request.reject(error);
@@ -105,8 +117,13 @@ export class BoardClient {
         } else {
           this.send = transport.send;
         }
-        const snapshot = await this.request("auth", { token: config.token });
-        opening.resolve(snapshot as Snapshot);
+        const snapshot = await this.request("auth", { token: config.token, rpc: this.versions }) as Snapshot;
+        const supported = snapshot.rpc ? rpcVersionRange.parse(snapshot.rpc.supported) : legacyRpcVersions;
+        const version = negotiateRpc(this.versions, supported);
+        if (typeof version !== "number") throw new ProtocolUpgradeError(version);
+        if (snapshot.rpc && snapshot.rpc.version !== version) throw new Error("业务协议协商失败");
+        this.protocol = version;
+        opening.resolve(snapshot);
       } catch (error) {
         opening.reject(error);
         this.close();
@@ -116,6 +133,8 @@ export class BoardClient {
   }
 
   call<M extends Method>(method: M, params: Params<M>): Promise<Results[M]> {
+    if (this.protocol === undefined) return Promise.reject(new Error("Daemon is disconnected"));
+    if (this.protocol < 2 && rpcV2Methods.has(method)) return Promise.reject(new ProtocolUpgradeError("daemon"));
     return this.request(method, params) as Promise<Results[M]>;
   }
 
@@ -131,7 +150,7 @@ export class BoardClient {
     const timer = setTimeout(() => {
       this.pending.delete(id);
       promise.reject(new Error("Daemon request timed out"));
-    }, method === "chat.adopt" ? 90_000 : method === "provider.detect" || method === "provider.models" || method === "chat.history" ? 60_000 : 20_000);
+    }, method === "chat.adopt" ? 90_000 : method === "provider.detect" || method === "provider.models" || method === "chat.switchProvider" || method === "chat.history" ? 60_000 : 20_000);
     this.pending.set(id, { resolve: promise.resolve, reject: promise.reject, timer });
     try {
       void Promise.resolve(send(JSON.stringify({ id, method, params }))).catch((error: Error) => {
@@ -154,13 +173,14 @@ export class BoardClient {
     if ("event" in frame) {
       if (frame.event === "board") this.events.board?.(frame.data);
       if (frame.event === "conversation") this.events.conversation?.(frame.data);
+      if (frame.event === "chat.page") this.events.chatPage?.(frame.data);
       return;
     }
     const request = this.pending.get(frame.id);
     if (!request) return;
     this.pending.delete(frame.id);
     clearTimeout(request.timer);
-    if ("error" in frame) request.reject(new Error(frame.error));
+    if ("error" in frame) request.reject(frame.upgrade ? new ProtocolUpgradeError(frame.upgrade) : new Error(frame.error));
     else request.resolve(frame.result);
   }
 }

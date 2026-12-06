@@ -171,6 +171,7 @@ export async function acpSession(
     const capabilities = record(init.agentCapabilities);
     controls.image = record(capabilities.promptCapabilities).image === true;
     controls.resume = capabilities.loadSession === true || Boolean(record(capabilities.sessionCapabilities).resume);
+    controls.fork = Boolean(record(capabilities.sessionCapabilities).fork);
     if (previousId) {
       const resume = record(capabilities.sessionCapabilities).resume;
       if (capabilities.loadSession && (replaying || !resume)) {
@@ -205,6 +206,14 @@ export async function acpSession(
       get closed() { return rpc.closed; },
       controls: () => structuredClone(controls),
       cancel: () => rpc.notify("session/cancel", { sessionId: currentSession }),
+      ...(controls.fork && { async fork(lastTurnId?: string) {
+        if (lastTurnId) throw new Error("此 Agent 只支持复制完整会话");
+        const result = record(await rpc.request("session/fork", { sessionId: currentSession, ...params }));
+        if (typeof result.sessionId !== "string" || !result.sessionId || result.sessionId === currentSession) {
+          throw new Error("Provider 未创建新会话");
+        }
+        return result.sessionId;
+      } }),
       async setOption(id, value) {
         const method = optionMethods.get(id);
         const entry = controls.options.find((option) => option.id === id);
