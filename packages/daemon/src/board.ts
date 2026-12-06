@@ -6,7 +6,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import type {
   AgentControls, AgentQuestion, ChatAttachment, Conversation, ConversationPage, Message, Params, PermissionRequest, ProviderInfo, QueuedMessage, ServerFrame, Snapshot, Task,
 } from "@agentboard2/protocol";
-import { chatApprovalModes, fileConversations, listNativeConversations, probeProvider, terminalApprovalArgs, type AgentSession, type Launch, type ProviderPlugin } from "@agentboard2/providers";
+import { chatApprovalModes, fileConversations, listNativeConversations, probeProvider, readCodexHistory, terminalApprovalArgs, type AgentSession, type Launch, type ProviderPlugin } from "@agentboard2/providers";
 import { AntigravityAccount } from "./antigravity-account.js";
 import { Store, type StoredTask } from "./store.js";
 import { Accounts } from "./accounts.js";
@@ -532,8 +532,17 @@ export class Board {
     const entry = this.entry(taskId);
     this.assertCanCopy(entry);
     if (surface === "chat" && !this.terminals.state(taskId)) throw new Error("请选择一条 CLI 会话");
+    const fromTerminal = surface === "chat" && entry.task.providerId === "codex"
+      ? await this.readTerminalHistory({ taskId }) : undefined;
     const target = await this.forkChat({ taskId });
-    if (surface === "terminal") await this.terminalOpen(target.id);
+    if (surface === "terminal") return this.terminalOpen(target.id);
+    if (fromTerminal?.messages.length) {
+      this.change(target.id, (row) => {
+        row.messages = fromTerminal.messages;
+        row.epoch = 1;
+      });
+      this.publishTask(target.id);
+    }
     return target;
   }
 
@@ -614,8 +623,11 @@ export class Board {
         ...this.store.state.providers[plugin.id]?.env, ...this.accounts.environment(plugin, terminalAccount),
         ...(plugin.id === "goose" && mode === "full-access" && { GOOSE_MODE: "auto" }),
       });
-      if (!entry.sessionId && plugin.native) {
-        this.change(taskId, (row) => { row.task.nativeConversationPending = true; row.sessionAccountId = terminalAccount; });
+      if (plugin.native) {
+        this.change(taskId, (row) => {
+          if (!entry.sessionId) row.task.nativeConversationPending = true;
+          row.sessionAccountId = terminalAccount;
+        });
         this.publishTask(taskId);
       }
       if (this.stopping) await this.terminals.close(taskId);
@@ -623,6 +635,34 @@ export class Board {
       this.terminalOpening.delete(taskId);
     }
     return this.visibleTask(this.entry(taskId).task);
+  }
+
+  async readTerminalHistory({ taskId, sessionId }: Params<"chat.terminal.history">) {
+    const entry = this.entry(taskId);
+    const { task } = entry;
+    const started = this.terminals.startedAt(taskId);
+    if (started === undefined || !task.providerId) throw new Error("此页签没有终端记录");
+    this.validateWorkspace(task);
+    const plugin = this.provider(task.providerId);
+    const supported = ["codex", "claude", "codebuddy"].includes(plugin.id);
+    if (!supported) throw new Error("此 Agent 暂未提供可实时读取的终端记录");
+    const launch = await this.prepareLaunch(plugin, this.providerInfo(plugin), task.cwd, entry.sessionAccountId);
+    const candidates = entry.sessionId ? [] : (plugin.id === "codex"
+      ? await listNativeConversations(launch, "codex", this.lifetime.signal)
+      : (await fileConversations(launch, plugin.id)).conversations)
+      .filter(({ updatedAt }) => updatedAt && Date.parse(updatedAt) >= started - 1000);
+    const selected = entry.sessionId ?? candidates.find(({ id }) => id === sessionId)?.id ??
+      (candidates.length === 1 && !sessionId ? candidates[0].id : undefined);
+    if (!selected) return { messages: [], candidates };
+    const history = plugin.id === "codex" ? await readCodexHistory(launch, selected, this.lifetime.signal)
+      : (await fileConversations(launch, plugin.id, selected)).history ?? [];
+    return {
+      messages: history.map(({ role, text, nativeTurnId }, index) => ({
+        ...message(role, text), id: `${selected}:${index}`, nativeTurnId, at: new Date(started).toISOString(),
+      })),
+      candidates,
+      sessionId: selected,
+    };
   }
 
   terminalInput({ taskId, text }: Params<"chat.terminal.input">): Task {

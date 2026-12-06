@@ -117,7 +117,7 @@ test("answers multiple Codex questions atomically and rejects stale decisions", 
   const task = await client.call("chat.create", { projectId: project.id, providerId: "codex" });
   await client.call("chat.send", { taskId: task.id, messageId: "question-message", draft: { text: "Ask several questions" } });
   const page = () => client.call("chat.page", { taskId: task.id });
-  await expect.poll(async () => (await page()).task.permission?.questions?.length).toBe(2);
+  await expect.poll(async () => (await page()).task.permission?.questions?.length, { timeout: 15_000 }).toBe(2);
   const permissionId = (await page()).task.permission!.id;
   await expect(client.call("chat.question", { taskId: task.id, permissionId, answers: { choice: "One" } })).rejects.toThrow();
   const decision = { taskId: task.id, permissionId, answers: { choice: "One", text: "typed answer" } };

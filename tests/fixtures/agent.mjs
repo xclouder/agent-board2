@@ -115,6 +115,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       goal = null;
       respond(id, {});
       break;
+    case "thread/read":
+      respond(id, { thread: { id: params.threadId, turns: nativeTurns(params.threadId) } });
+      break;
     case "thread/fork": {
       const idForFork = randomUUID();
       writeFileSync(sessionPath(idForFork), "created");

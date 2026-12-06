@@ -16,6 +16,7 @@ interface TerminalSession {
   transcript: string;
   process?: IPty;
   exited: Promise<void>;
+  startedAt: number;
   update?: ReturnType<typeof setTimeout>;
 }
 
@@ -34,6 +35,8 @@ export class TerminalSessions {
     return undefined;
   }
 
+  startedAt(id: string) { return this.sessions.get(id)?.startedAt; }
+
   async open(id: string, command: string, args: string[], cwd: string, env: Record<string, string>): Promise<void> {
     if (this.sessions.get(id)?.active) return;
     const library = await import("node-pty");
@@ -51,7 +54,7 @@ export class TerminalSessions {
       ...(process.platform === "win32" && { useConpty: true, useConptyDll: true }),
     });
     const exit = Promise.withResolvers<void>();
-    const terminal: TerminalSession = { active: true, transcript: "", process: pty, exited: exit.promise };
+    const terminal: TerminalSession = { active: true, transcript: "", process: pty, exited: exit.promise, startedAt: Date.now() };
     this.sessions.set(id, terminal);
     pty.onData((data) => {
       if (this.sessions.get(id) !== terminal) return;

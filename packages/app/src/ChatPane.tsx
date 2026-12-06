@@ -45,6 +45,7 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
   const modern = (machine.protocolVersion ?? 1) >= 2;
   const terminal = task.terminal?.active;
   const blank = task.providerId === "blank-terminal";
+  const terminalChat = modern && ["codex", "claude", "codebuddy"].includes(task.providerId ?? "");
   const canReply = !blank && !task.nativeConversationPending && (task.stage === "running" || task.stage === "review");
   const controls = task.controls;
   const provider = machine.snapshot?.providers.find(({ id }) => id === task.providerId);
@@ -54,6 +55,8 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
   const [preview, setPreview] = useState<ChatAttachment>();
   const [terminalInput, setTerminalInput] = useState("");
   const [terminalShown, setTerminalShown] = useState(true);
+  const [terminalHistory, setTerminalHistory] = useState<Results["chat.terminal.history"]>();
+  const [terminalSession, setTerminalSession] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [caret, setCaret] = useState(0);
@@ -90,7 +93,8 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
   const client = () => calls.current.clientFor(machine.key);
   const historyWindow = anchor?.epoch === conversation?.epoch ? anchor : undefined;
   const windowData = historyWindow ?? conversation;
-  const messages = windowData?.messages ?? [];
+  const terminalChatShown = Boolean(terminal && terminalChat && !terminalShown);
+  const messages = terminalChatShown ? terminalHistory?.messages ?? [] : windowData?.messages ?? [];
   const queued = conversation?.queued ?? [];
   const workItems = messages.filter((row) => row.timeline?.kind === "worker" || row.timeline?.kind === "plan").slice(-12);
   const approvalModes: Array<{ id: ProviderApproval; label: string }> = [
@@ -180,14 +184,32 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
         setFind(true);
       }
       if (event.key === "Escape" && find && !event.defaultPrevented) setFind(false);
-      if (event.ctrlKey && event.shiftKey && event.key === "F11" && terminal) {
+      if (event.ctrlKey && event.shiftKey && event.key === "F11" && terminal && terminalChat) {
         event.preventDefault();
         setTerminalShown((shown) => !shown);
       }
     };
     window.addEventListener("keydown", handle);
     return () => window.removeEventListener("keydown", handle);
-  }, [find, terminal, compact, otherChats.length]);
+  }, [find, terminal, terminalChat, compact, otherChats.length]);
+
+  useEffect(() => {
+    if (!terminalChatShown || !online) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const history = await calls.current.clientFor(machine.key).call("chat.terminal.history", {
+          taskId: task.id, sessionId: terminalSession,
+        });
+        if (live) setTerminalHistory(history);
+      } catch (err) {
+        if (live) setError(err instanceof Error ? err.message : String(err));
+      } finally { if (live) timer = setTimeout(refresh, 4500); }
+    };
+    void refresh();
+    return () => { live = false; clearTimeout(timer); };
+  }, [machine.key, task.id, terminalChatShown, terminalSession, online]);
 
   async function act(work: () => Promise<unknown>) {
     setBusy(true);
@@ -341,7 +363,7 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
       {messages.filter((row) => row.role === "user").map((row) => <Pressable key={row.id} style={styles.row}
         onPress={() => { jump(row.id); setOutline(false); }}><Text numberOfLines={1} style={styles.label}>{row.text}</Text></Pressable>)}
     </ScrollView></View>}
-    {(terminal && terminalShown) || blank || task.nativeConversationPending
+    {(terminal && !terminalChatShown) || blank || (task.nativeConversationPending && !terminalChatShown)
       ? <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.transcript}>
         <Text selectable style={styles.code}>{task.terminal?.transcript}</Text>
       </ScrollView>
@@ -358,9 +380,16 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
         }} scrollEventThrottle={32}
         onContentSizeChange={() => { if (follow.current) transcript.current?.scrollToEnd({ animated: false }); }}
         maintainVisibleContentPosition={Platform.OS === "web" ? undefined : { minIndexForVisible: 1 }}
-        ListHeaderComponent={windowData?.start ? <Button kind="ghost" disabled={loadingHistory || !online} onPress={loadOlder}>
-          {loadingHistory ? "正在读取…" : "加载更早的消息"}
-        </Button> : null}
+        ListHeaderComponent={terminalChatShown && !messages.length
+          ? <View style={styles.dock}><Text style={styles.hint}>{terminalHistory?.candidates.length
+            ? "选择当前终端的对话" : "等待 Agent 保存终端会话"}</Text>
+            {terminalHistory?.candidates.map((candidate) => <Button key={candidate.id}
+              onPress={() => setTerminalSession(candidate.id)}>{candidate.title}</Button>)}
+            <Button kind="ghost" onPress={() => setTerminalShown(true)}>显示终端</Button>
+          </View>
+          : !terminalChatShown && windowData?.start ? <Button kind="ghost" disabled={loadingHistory || !online} onPress={loadOlder}>
+            {loadingHistory ? "正在读取…" : "加载更早的消息"}
+          </Button> : null}
         ListFooterComponent={task.active && !task.permission ? <Pending /> : null}
         renderItem={({ item }) => <ChatMessage entry={item} highlighted={highlight === item.id} quote={quote} openFile={openFile}
           fontSize={textSize} fork={modern && !task.active && controls?.fork && item.nativeTurnId ? () => fork(item.id) : undefined}
@@ -544,7 +573,7 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
           await Clipboard.setStringAsync(messages.filter((row) => row.text).map((row) => row.text).join("\n\n"));
           setMenu(false);
         })}>复制可见的对话内容</Button>
-        <Button disabled={!online || busy || task.active} onPress={() => {
+        {(!terminal || terminalChat) && <Button disabled={!online || busy || task.active} onPress={() => {
           setMenu(false);
           void act(async () => {
             if (terminal) setTerminalShown(!terminalShown);
@@ -554,7 +583,13 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
               open(target.id);
             } else await client().call("chat.terminal.open", { taskId: task.id });
           });
-        }}>{terminal ? terminalShown ? "显示会话记录" : "显示终端" : task.nativeConversationPending ? "继续聊天" : "在终端中继续"}</Button>
+        }}>{terminal ? terminalShown ? "显示会话记录" : "显示终端" : task.nativeConversationPending ? "继续聊天" : "在终端中继续"}</Button>}
+        {terminalChat && !terminal && !task.nativeConversationPending && task.terminal && controls?.fork &&
+          <Button disabled={!online || busy || task.active} onPress={() => void act(async () => {
+            const next = await client().call("chat.continue", { taskId: task.id, surface: "chat" });
+            setMenu(false);
+            open(next.id);
+          })}>在新 Chat 中继续</Button>}
         {terminal && <Button disabled={!online || busy} onPress={() => void act(async () => {
           await client().call("chat.terminal.close", { taskId: task.id });
           setMenu(false);

@@ -1,5 +1,6 @@
 import { acpSession } from "./acp.js";
 import { codexSession } from "./codex.js";
+export { readCodexHistory } from "./codex.js";
 import type { Launch } from "./rpc.js";
 import type { NativeMessage } from "./history.js";
 import type { AgentControls, AgentQuestion, ChatAttachment, ProviderApproval, ProviderInfo, TimelineItem } from "@agentboard2/protocol";

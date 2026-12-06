@@ -25,6 +25,16 @@ function threadHistory(thread: Record<string, unknown>): NativeMessage[] {
   return compactHistory(transcript);
 }
 
+export async function readCodexHistory(launch: Launch, threadId: string, signal?: AbortSignal): Promise<NativeMessage[]> {
+  const rpc = new JsonRpcProcess(launch, false, signal);
+  try {
+    await initializeCodex(rpc);
+    const thread = record(record(await rpc.request("thread/read", { threadId, includeTurns: true })).thread);
+    if (thread.id !== threadId) throw new Error("Provider 未返回所选会话");
+    return threadHistory(thread);
+  } finally { await rpc.close(); }
+}
+
 export async function codexSession(launch: Launch, previousId?: string, signal?: AbortSignal): Promise<AgentSession> {
   const rpc = new JsonRpcProcess(launch, false, signal);
   try {

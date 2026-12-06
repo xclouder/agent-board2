@@ -136,6 +136,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         return board.antigravity.cancel(owner, flowId);
       },
       "project.files": (input: unknown) => board.files(requests["project.files"].parse(input)),
+      "chat.terminal.history": (input: unknown) => board.readTerminalHistory(requests["chat.terminal.history"].parse(input)),
       "chat.file": (input: unknown) => board.previewFile(requests["chat.file"].parse(input)),
       "chat.approval": (input: unknown) => board.changeApproval(requests["chat.approval"].parse(input)),
       "chat.goal": (input: unknown) => board.chatGoal(requests["chat.goal"].parse(input)),

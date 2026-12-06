@@ -228,7 +228,7 @@ export function protocolUpgradeMessage(side: UpgradeSide) {
 export const rpcV2Methods: ReadonlySet<string> = new Set([
   "chat.page", "chat.send", "chat.queue.edit", "chat.queue.move", "chat.queue.remove",
   "chat.queue.send", "chat.queue.resume", "chat.question", "chat.find",
-  "chat.fork", "chat.rewind", "chat.continue", "chat.session.info", "chat.file", "chat.approval", "chat.goal", "chat.handoff",
+  "chat.fork", "chat.rewind", "chat.continue", "chat.session.info", "chat.file", "chat.approval", "chat.goal", "chat.handoff", "chat.terminal.history",
 ]);
 
 export interface Snapshot {
@@ -289,6 +289,7 @@ export const requests = {
   "provider.antigravity.answer": z.object({ flowId: id, answer: z.string().trim().min(1).max(16_384) }),
   "provider.antigravity.cancel": z.object({ flowId: id }),
   "project.files": z.object({ projectId: id, taskId: id.optional(), query: z.string().max(180) }),
+  "chat.terminal.history": z.object({ taskId: id, sessionId: id.optional() }),
   "chat.file": z.object({ taskId: id, path: text }),
   "chat.approval": z.object({ taskId: id, approval: providerApproval.nullable() }),
   "chat.goal": z.object({ taskId: id, action: z.enum(["set", "pause", "resume", "clear"]), objective: z.string().trim().min(1).max(8000).optional() }),
@@ -347,6 +348,7 @@ export interface Results {
   "provider.antigravity.answer": AntigravityChatAccount;
   "provider.antigravity.cancel": AntigravityChatAccount;
   "project.files": string[];
+  "chat.terminal.history": { messages: Message[]; candidates: NativeConversation[]; sessionId?: string };
   "chat.file": ChatAttachment;
   "chat.approval": Task;
   "chat.goal": AgentControls;
