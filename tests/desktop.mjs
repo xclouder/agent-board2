@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,6 +12,7 @@ import { readConnection, startDaemon } from "@agentboard2/daemon";
 import { WebSocket } from "ws";
 
 const require = createRequire(import.meta.url);
+const appVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const desktop = resolve("packages/desktop");
 const executablePath = process.env.AGENTBOARD2_TEST_DESKTOP || require("electron");
 const home = mkdtempSync(join(tmpdir(), "agentboard2-desktop-"));
@@ -280,7 +281,7 @@ try {
   await wait(page.getByRole("button", { name: "移除已保存的 Key", exact: true }));
   assert.equal((await client.call("provider.antigravity.auth", {})).auth.method, "gemini-api-key");
   await page.getByRole("button", { name: "应用更新", exact: true }).click();
-  await wait(page.getByText(/0\.0\.1/u).last());
+  await wait(page.getByText(`AgentBoard2 ${appVersion}`, { exact: true }));
   if (process.env.AGENTBOARD2_TEST_LIVE_UPDATES === "1") {
     await page.getByRole("button", { name: "检查更新", exact: true }).click();
     await wait(page.getByText("当前已是最新版本", { exact: true }));

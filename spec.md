@@ -47,4 +47,4 @@ AgentBoard2 在一处管理多台机器上的编码 Agent。用户可以按机�
 - 选中项目后打开其聊天工作区。会话可以独立于任务创建，已执行的任务仍能从全局看板定位到关联会话。多页签、历史恢复、输入和协议事件将按 AgentBoard 的对应行为验证。
 - Windows 桌面进程注册 `Ctrl+Shift+I`，收到快捷键时恢复窗口并打开新建任务，优先保留当前项目。
 - Settings 包含机器范围内的 Provider 检测、开关、启动配置和账号操作。daemon 在执行主机探测 Provider 并保存账号。Android 使用相同的项目会话和 Provider 服务。
-- Windows 和 Android 发布版本为 `0.0.1`。Windows 使用 GitHub Release 的安装器、更新清单和 blockmap，Android 检查 `android-v` 标签的 APK Release，发现新版时打开下载页。
+- Windows 使用 GitHub Release 的安装器、更新清单和 blockmap，Android 检查 `android-v` 标签的 APK Release，发现新版时打开下载页。

@@ -10,7 +10,7 @@ export function compactHistory(messages: NativeMessage[]): NativeMessage[] {
 import type { NativeConversation } from "@agentboard2/protocol";
 
 export function agentClientInfo() {
-  return { name: "agentboard2", title: "AgentBoard2", version: "0.0.1" };
+  return { name: "agentboard2", title: "AgentBoard2", version: "0.0.2" };
 }
 
 export async function initializeAcp(rpc: JsonRpcProcess, authMethod?: string): Promise<Record<string, unknown>> {

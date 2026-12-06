@@ -1,6 +1,6 @@
 {
   "name": "@agentboard2/daemon",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "type": "module",
   "exports": {
@@ -10,9 +10,9 @@
     }
   },
   "dependencies": {
-    "@agentboard2/protocol": "0.0.1",
-    "@agentboard2/relay-wire": "0.0.1",
-    "@agentboard2/providers": "0.0.1",
+    "@agentboard2/protocol": "0.0.2",
+    "@agentboard2/relay-wire": "0.0.2",
+    "@agentboard2/providers": "0.0.2",
     "ws": "^8.18.3",
     "cross-spawn": "^7.0.6",
     "node-pty": "^1.1.0",

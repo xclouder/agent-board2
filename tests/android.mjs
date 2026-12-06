@@ -9,6 +9,7 @@ import { BoardClient } from "@agentboard2/client";
 import { createPairingLink } from "@agentboard2/protocol";
 import { startDaemon } from "@agentboard2/daemon";
 
+const appVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const apk = resolve(process.env.AGENTBOARD2_TEST_APK ?? "artifacts/AgentBoard2-android.apk");
 const relay = process.env.AGENTBOARD2_TEST_RELAY;
 const androidRelay = process.env.AGENTBOARD2_TEST_ANDROID_RELAY;
@@ -173,7 +174,7 @@ try {
   console.log("Android opened the PC's Provider settings and changed its default Agent through the relay");
   if (process.env.AGENTBOARD2_TEST_LIVE_UPDATES === "1") {
     await tap("应用更新");
-    await find("AgentBoard2 0.0.1");
+    await find(`AgentBoard2 ${appVersion}`);
     await tap("检查更新");
     await find("当前已是最新版本", 35_000);
   }
