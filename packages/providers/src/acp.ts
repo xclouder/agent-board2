@@ -1,0 +1,195 @@
+import { JsonRpcProcess, record, type Launch } from "./rpc.js";
+import type { AgentSession, RunHooks } from "./index.js";
+import type { AgentControls, AgentOption, ChatAttachment } from "@agentboard2/protocol";
+
+function controlsFromOptions(data: unknown): AgentOption[] {
+  return (Array.isArray(data) ? data : []).map(record).flatMap((option) => {
+    if (typeof option.id !== "string" || option.type !== "select") return [];
+    const choices = (Array.isArray(option.options) ? option.options : []).map(record)
+      .flatMap((row) => Array.isArray(row.options) ? row.options.map(record) : [row])
+      .flatMap((row) => typeof row.value === "string"
+        ? [{ id: row.value, label: String(row.name ?? row.value) }] : []);
+    return choices.length ? [{
+      id: option.id, label: String(option.name ?? option.id),
+      current: typeof option.currentValue === "string" ? option.currentValue : undefined, choices,
+    }] : [];
+  });
+}
+
+function attachmentContent(attachment: ChatAttachment) {
+  if (attachment.kind === "image") return { type: "image", data: attachment.data, mimeType: attachment.mimeType };
+  if (attachment.kind === "reference") return { type: "text", text: `@${attachment.path}` };
+  return { type: "text", text: `Attachment: ${attachment.name}\n${attachment.text}` };
+}
+
+export async function acpSession(
+  launch: Launch, previousId?: string, signal?: AbortSignal, antigravity = false,
+): Promise<AgentSession> {
+  const rpc = new JsonRpcProcess(launch, true, signal);
+  let hooks: RunHooks | undefined;
+  let text = "";
+  let currentSession: string | undefined;
+  const controls: AgentControls = { options: [], commands: [] };
+  const thought = new Map<string, string>();
+  const optionMethods = new Map<string, string>();
+  function optionsFrom(result: Record<string, unknown>) {
+    if (Array.isArray(result.configOptions)) {
+      controls.options = controlsFromOptions(result.configOptions);
+      for (const option of controls.options) optionMethods.set(option.id, "session/set_config_option");
+    }
+    const modes = record(result.modes);
+    const models = record(result.models);
+    const nativeOptions = [
+      { id: "mode", label: "模式", current: modes.currentModeId, data: modes.availableModes, key: "id", method: "session/set_mode" },
+      { id: "model", label: "模型", current: models.currentModelId, data: models.availableModels, key: "modelId", method: "session/set_model" },
+    ];
+    for (const option of nativeOptions) {
+      if (!Array.isArray(option.data)) continue;
+      const choices = option.data.map(record).flatMap((row) => typeof row[option.key] === "string"
+        ? [{ id: String(row[option.key]), label: String(row.name ?? row[option.key]) }] : []);
+      if (!choices.length || controls.options.some((current) => current.id === option.id)) continue;
+      controls.options.push({ id: option.id, label: option.label, choices,
+        current: typeof option.current === "string" ? option.current : undefined });
+      optionMethods.set(option.id, option.method);
+    }
+  }
+  rpc.onNotify = (method, params) => {
+    if (method !== "session/update" || (currentSession && params.sessionId !== currentSession)) return;
+    const update = record(params.update);
+    const content = record(update.content);
+    if (update.sessionUpdate === "agent_message_chunk" && content.type === "text" && typeof content.text === "string") {
+      if (!hooks) return;
+      text += content.text;
+      hooks.text(text);
+    }
+    if (update.sessionUpdate === "agent_thought_chunk" && typeof content.text === "string") {
+      const key = String(update.messageId ?? "thought");
+      const next = (thought.get(key) ?? "") + content.text;
+      thought.set(key, next);
+      hooks?.timeline?.({ id: key, kind: "thought", title: "思考", text: next });
+    }
+    if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+      const details = Array.isArray(update.content) ? update.content.flatMap((item) => {
+        const block = record(item);
+        const value = record(block.content).text;
+        return typeof value === "string" ? [value] : [];
+      }).join("\n") : undefined;
+      hooks?.timeline?.({
+        id: String(update.toolCallId), kind: "tool", title: String(update.title ?? update.kind ?? "工具调用"),
+        status: typeof update.status === "string" ? update.status : undefined,
+        text: details,
+      });
+    }
+    if (update.sessionUpdate === "plan" && Array.isArray(update.entries)) {
+      hooks?.timeline?.({ id: "plan", kind: "plan", title: "计划", text: update.entries.map(record)
+        .map((entry) => `${entry.status === "completed" ? "✓" : "○"} ${String(entry.content ?? "")}`).join("\n") });
+    }
+    if (update.sessionUpdate === "available_commands_update" && Array.isArray(update.availableCommands)) {
+      controls.commands = update.availableCommands.map(record).flatMap((option) => typeof option.name === "string"
+        ? [{ name: option.name, description: typeof option.description === "string" ? option.description : undefined }] : []);
+      hooks?.controls?.(controls);
+    }
+    if (update.sessionUpdate === "config_option_update") {
+      optionsFrom(update);
+      hooks?.controls?.(controls);
+    }
+    if (update.sessionUpdate === "current_mode_update" && typeof update.currentModeId === "string") {
+      const mode = controls.options.find((option) => option.id === "mode");
+      if (mode) mode.current = update.currentModeId;
+      hooks?.controls?.(controls);
+    }
+    if (update.sessionUpdate === "usage_update" && typeof update.used === "number" && typeof update.size === "number") {
+      controls.context = { used: update.used, total: update.size };
+      hooks?.controls?.(controls);
+    }
+  };
+  rpc.onRequest = async (method, params) => {
+    if (method === "session/request_input" || method === "session/elicitation") {
+      const answer = await hooks?.question?.(String(params.message ?? params.prompt ?? "Agent 提问"), [], true);
+      return answer ? { action: "accept", content: { answer } } : { action: "cancel" };
+    }
+    if (method !== "session/request_permission") throw new Error(`Unsupported ACP request: ${method}`);
+    const options = Array.isArray(params.options) ? params.options.map(record).flatMap((option) =>
+      typeof option.optionId === "string" && typeof option.name === "string"
+        ? [{ id: option.optionId, label: option.name }] : []) : [];
+    if (!hooks || params.sessionId !== currentSession || !options.length) {
+      return { outcome: { outcome: "cancelled" } };
+    }
+    const tool = record(params.toolCall);
+    const allowed = launch.approval === "automatic" && Array.isArray(params.options)
+      ? params.options.map(record).find((option) => option.kind === "allow_once")?.optionId : undefined;
+    const optionId = typeof allowed === "string" ? allowed : await hooks.permission(String(tool.title ?? "Agent permission"), options);
+    return { outcome: { outcome: "selected", optionId } };
+  };
+  try {
+    const init = record(await rpc.request("initialize", {
+      protocolVersion: 1,
+      clientCapabilities: {},
+      clientInfo: { name: "agentboard2", title: "AgentBoard2", version: "0.0.1" },
+    }));
+    if (init.protocolVersion !== 1) throw new Error("Unsupported ACP protocol version");
+    const params = { cwd: launch.cwd, mcpServers: [] };
+    const capabilities = record(init.agentCapabilities);
+    controls.image = record(capabilities.promptCapabilities).image === true;
+    controls.resume = capabilities.loadSession === true || Boolean(record(capabilities.sessionCapabilities).resume);
+    if (previousId) {
+      const resume = record(capabilities.sessionCapabilities).resume;
+      if (capabilities.loadSession) optionsFrom(record(await rpc.request("session/load", { sessionId: previousId, ...params })));
+      else if (resume) optionsFrom(record(await rpc.request("session/resume", { sessionId: previousId, ...params })));
+      else throw new Error("This CLI version cannot restore the prior ACP session");
+      currentSession = previousId;
+    } else {
+      const result = record(await rpc.request("session/new", params));
+      if (typeof result.sessionId !== "string" || !result.sessionId) throw new Error("ACP session ID was missing");
+      currentSession = result.sessionId;
+      optionsFrom(result);
+    }
+    return {
+      id: currentSession,
+      get closed() { return rpc.closed; },
+      controls: () => structuredClone(controls),
+      cancel: () => rpc.notify("session/cancel", { sessionId: currentSession }),
+      async setOption(id, value) {
+        const method = optionMethods.get(id);
+        const entry = controls.options.find((option) => option.id === id);
+        if (!method || !entry?.choices.some((choice) => choice.id === value)) throw new Error("Agent 不支持该选项");
+        const valueParam = method === "session/set_config_option" ? { configId: id, value }
+          : method === "session/set_mode" ? { modeId: value } : { modelId: value };
+        optionsFrom(record(await rpc.request(method, { sessionId: currentSession, ...valueParam })));
+        const current = controls.options.find((option) => option.id === id);
+        if (current) current.current = value;
+        return structuredClone(controls);
+      },
+      async run(prompt, runHooks, attachments = []) {
+        hooks = runHooks;
+        text = "";
+        thought.clear();
+        try {
+          if (!controls.image && attachments.some((item) => item.kind === "image")) throw new Error("该 Provider 不支持图片附件");
+          const result = record(await rpc.request("session/prompt", {
+            sessionId: currentSession,
+            prompt: [{ type: "text", text: prompt }, ...attachments.map(attachmentContent)],
+          }, 60 * 60_000));
+          if (result.stopReason === "cancelled") return text;
+          if (result.stopReason !== "end_turn") {
+            const detail = record(result._meta)["codebuddy.ai/errorMessage"];
+            if (typeof detail === "string" && detail.trim()) throw new Error(detail.trim());
+            throw new Error(`Agent stopped: ${String(result.stopReason ?? "unknown")}`);
+          }
+          if (antigravity) {
+            const failure = /(?:^|\n⚠\uFE0F?\s*)((?:agent executor error|failed to construct executor): [^\r\n]+)\n?$/u.exec(text);
+            if (failure) throw new Error(failure[1]);
+            if (/^⚠\uFE0F?\s*Verification Required$/iu.test(text.trim())) {
+              throw new Error("Antigravity 账号需要验证，请在对应机器的官方 CLI 完成验证后继续。");
+            }
+          }
+          return text;
+        } finally { hooks = undefined; }
+      },
+      close: () => rpc.close(),
+    };
+  } catch (error) {
+    await rpc.close();
+    throw error;
+  }
+}

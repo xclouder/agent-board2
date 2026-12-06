@@ -1,0 +1,69 @@
+# AgentBoard2
+
+AgentBoard2 在一个桌面看板里管理多台机器上的 Agent 任务。每台机器安装自己的 Provider CLI，daemon 在机器上运行 Agent 并保存任务和会话。
+
+## 本地运行
+
+使用 Node.js 22.13+ LTS 或 24.3+。在仓库根目录运行以下命令。
+
+```sh
+npm ci
+npm run build
+npm run desktop
+```
+
+桌面端首次连接时启动本机 daemon。也可以在独立终端启动。
+
+```sh
+npm run cli -- daemon start --name "My workstation"
+npm run cli -- board
+npm run cli -- project add /path/to/repo --name "My project"
+```
+
+CLI 输出 JSON。用 `npm run cli -- --help` 查看任务、对话和 Provider 命令。运行 `npm run package:desktop` 构建 Windows x64 安装器，产物放在 `packages/desktop/release/<版本>/`。
+
+从左侧选择项目进入会话页签。独立对话保存在项目的会话历史中。全局看板跟踪四个任务阶段，启动任务后可以从卡片回到该任务的会话。在 Windows 按 `Ctrl+Shift+I` 唤回应用并快速创建待办，当前项目会自动选中。
+
+## Android
+
+在配置好 Android SDK 和 JDK 的机器上运行 `npm run build:android`，得到 `artifacts/AgentBoard2-android.apk`。默认同时包含 arm64-v8a 和 x86_64，支持主流 Android 真机和 x86_64 模拟器。开发构建使用调试证书。发布构建通过 `AGENTBOARD2_ANDROID_KEYSTORE`、`AGENTBOARD2_ANDROID_STORE_PASSWORD` 和 `AGENTBOARD2_ANDROID_KEY_ALIAS` 指定签名凭据。后续发布使用同一签名，并递增 `packages/app/app.json` 的 Android `versionCode`。
+
+安装后在 Android 点「连接远程机器」，粘贴 daemon 输出的配对 JSON。手机需要能访问配对信息中的 Relay URL。Android 将连接凭据存入系统安全存储。公网上部署时使用 `wss://` 地址。
+
+## 连接远程机器
+
+1. 从 [relay](relay/README.md) 构建并部署独立服务，对外提供 WSS。
+2. 在远程机器启动 `npm run cli -- daemon start --relay wss://relay.example.com`。
+3. 在远程机器执行 `npm run --silent cli -- daemon pair`，把结果粘贴进桌面端「连接远程机器」。配对 JSON 包含连接凭据，请仅提供给需要访问该机器的客户端。CLI 可以通过 `--pair <file>` 使用同一份 JSON。
+
+默认数据目录为用户目录下的 `.agentboard2`，可用环境变量 `AGENTBOARD2_HOME` 修改。常用的本机启动选项可以写入数据目录的 `settings.json`，包括 `name`、`port`、`relay`、`publicRelay`。项目、任务和对话保存在同目录的 SQLite 文件 `board.db`。daemon 默认监听本机回环地址 127.0.0.1:8765。
+
+## 配置 Provider
+
+先在 daemon 主机安装相应 CLI。客户端的「设置 → Provider」按机器检测 CLI 和聊天协议，支持启停、默认 Provider、启动参数、环境变量与登录管理。默认启用 Codex、Antigravity、Cursor 和 CodeBuddy。目录也包含 Claude Code、OpenCode、Copilot CLI、Gemini CLI 等，可以按需启用。Codex 和 Claude Code 支持独立登录目录，Cursor 使用主机登录，Windows 可保存和切换 `agy` 的共享登录。每个 Provider 的功能取决于其 CLI 版本及协议支持。
+
+```sh
+npm run cli -- provider set codex /path/to/provider.json
+npm run cli -- provider detect
+```
+
+自定义 Provider 模块通过 `settings.json` 的 `plugins` 数组加载。路径可相对于 daemon 数据目录。模块默认导出 `ProviderPlugin`，接口定义见 [Provider SDK](packages/providers/src/index.ts)。任务通过每轮独立的显式提交信号进入待审核，Provider 需要返回最终助手文本才能识别该信号。
+
+## 应用更新
+
+「设置 → 应用更新」可手动检查。Windows 读取 GitHub 上 `v<版本>` 的正式发行记录，下载并验证安装包后重启安装。将安装器、同名 `.blockmap` 和 `latest.yml` 放在同一发行记录。Android 检查 `android-v<版本>` 下含 APK 的发行记录，发现新版本时打开下载页。将 Android 发行记录标记为预发行可以让仓库首页继续显示常规桌面版本。
+
+## 验证
+
+```sh
+npm run typecheck
+npm test
+npm run build
+npm run test:desktop
+```
+
+部署 relay 后，将 `AGENTBOARD2_TEST_RELAY` 设为测试服务的 WebSocket 地址再运行 `npm test` 和 `npm run test:desktop`。这会验证真实 relay 上的加密配对和跨机器看板。桌面端用实际 Electron 窗口验证交互。可将 `AGENTBOARD2_TEST_DESKTOP` 指向已打包的可执行文件。Provider 的自动化测试使用讲对应协议的 CLI 测试进程。
+
+用 `npm run test:android` 验证 APK。设置 `AGENTBOARD2_TEST_RELAY` 为测试 PC 能访问的 Relay 地址，设置 `AGENTBOARD2_TEST_ANDROID_RELAY` 为 Android 能访问的同一 Relay 地址。测试需要已连接的 ADB 设备以及能处理请求的 Codex CLI，任务在临时 Git 目录中运行。如果 Codex 发出权限请求，可以在 Android 会话里审阅和处理。连接了多个 ADB 设备时，通过 `AGENTBOARD2_TEST_ANDROID_SERIAL` 指定设备。专用模拟器可设置 `AGENTBOARD2_TEST_RESET_ANDROID=1` 清空测试应用的存储后重跑。
+
+[一期规格](spec.md) · [第三方代码归属](THIRD_PARTY.md)

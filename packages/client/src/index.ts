@@ -1,0 +1,166 @@
+import {
+  relayUrl,
+  type Connection,
+  type Conversation,
+  type Method,
+  type Params,
+  type Results,
+  type ServerFrame,
+  type Snapshot,
+} from "@agentboard2/protocol";
+import {
+  openClientSecureChannel,
+  type Transport,
+} from "@agentboard2/relay-wire/e2ee";
+
+export type { Connection, Conversation, Snapshot } from "@agentboard2/protocol";
+
+export interface ClientEvents {
+  board?(snapshot: Snapshot): void;
+  conversation?(conversation: Conversation): void;
+  disconnected?(): void;
+}
+
+interface PendingRequest {
+  resolve(value: unknown): void;
+  reject(error: Error): void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((accept, fail) => {
+    resolve = accept;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+export class BoardClient {
+  private socket?: WebSocket;
+  private sequence = 0;
+  private pending = new Map<number, PendingRequest>();
+  private send?: (data: string) => void | Promise<void>;
+
+  constructor(
+    private readonly connection: Connection,
+    private readonly events: ClientEvents = {},
+    private readonly createSocket: (url: string) => WebSocket = (url) => new WebSocket(url),
+  ) {}
+
+  async connect(): Promise<Snapshot> {
+    if (this.socket) throw new Error("Client already connected");
+    const config = this.connection;
+    const url = config.kind === "direct" ? config.url : relayUrl(config.url, config.serverId, "client");
+    const socket = this.createSocket(url);
+    this.socket = socket;
+    socket.binaryType = "arraybuffer";
+    const opening = deferred<Snapshot>();
+    const timer = setTimeout(() => {
+      opening.reject(new Error("Daemon connection timed out"));
+      this.close();
+    }, 15_000);
+    const transport: Transport = {
+      send: (data) => socket.send(data),
+      close: (code, reason) => socket.close(code, reason),
+      onmessage: null,
+      onclose: null,
+      onerror: null,
+    };
+    socket.onclose = (event) => {
+      const error = new Error(event.reason || "Daemon connection closed");
+      transport.onclose?.(event.code, event.reason);
+      opening.reject(error);
+      this.send = undefined;
+      for (const request of this.pending.values()) {
+        clearTimeout(request.timer);
+        request.reject(error);
+      }
+      this.pending.clear();
+      this.events.disconnected?.();
+    };
+    socket.onerror = () => {
+      const error = new Error("Cannot connect to daemon");
+      transport.onerror?.(error);
+      opening.reject(error);
+      this.close();
+    };
+    socket.onmessage = (event: MessageEvent<unknown>) => {
+      if (config.kind === "direct" && typeof event.data === "string") {
+        this.handle(event.data);
+      } else if (typeof event.data === "string" || event.data instanceof ArrayBuffer) {
+        transport.onmessage?.({ data: event.data, isBinary: typeof event.data !== "string" });
+      }
+    };
+    socket.onopen = () => void (async () => {
+      try {
+        if (config.kind === "relay") {
+          const channel = await openClientSecureChannel(transport, {
+            daemonPublicKeyB64: config.publicKey,
+            minimumMode: "protected",
+            events: { onmessage: (data) => { if (typeof data === "string") this.handle(data); } },
+          });
+          this.send = (data) => channel.send(data);
+        } else {
+          this.send = transport.send;
+        }
+        const snapshot = await this.request("auth", { token: config.token });
+        opening.resolve(snapshot as Snapshot);
+      } catch (error) {
+        opening.reject(error);
+        this.close();
+      }
+    })();
+    return opening.promise.finally(() => clearTimeout(timer));
+  }
+
+  call<M extends Method>(method: M, params: Params<M>): Promise<Results[M]> {
+    return this.request(method, params) as Promise<Results[M]>;
+  }
+
+  close(): void {
+    if (this.socket && this.socket.readyState < 2) this.socket.close();
+  }
+
+  private async request(method: string, params: unknown): Promise<unknown> {
+    const send = this.send;
+    if (!send) throw new Error("Daemon is disconnected");
+    const id = this.sequence++;
+    const promise = deferred<unknown>();
+    const timer = setTimeout(() => {
+      this.pending.delete(id);
+      promise.reject(new Error("Daemon request timed out"));
+    }, 20_000);
+    this.pending.set(id, { resolve: promise.resolve, reject: promise.reject, timer });
+    try {
+      void Promise.resolve(send(JSON.stringify({ id, method, params }))).catch((error: Error) => {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        promise.reject(error);
+      });
+    } catch (error) {
+      clearTimeout(timer);
+      this.pending.delete(id);
+      promise.reject(error);
+    }
+    return promise.promise;
+  }
+
+  private handle(text: string): void {
+    let frame: ServerFrame;
+    try { frame = JSON.parse(text) as ServerFrame; } catch { return; }
+    if (!frame || typeof frame !== "object") return;
+    if ("event" in frame) {
+      if (frame.event === "board") this.events.board?.(frame.data);
+      if (frame.event === "conversation") this.events.conversation?.(frame.data);
+      return;
+    }
+    const request = this.pending.get(frame.id);
+    if (!request) return;
+    this.pending.delete(frame.id);
+    clearTimeout(request.timer);
+    if ("error" in frame) request.reject(new Error(frame.error));
+    else request.resolve(frame.result);
+  }
+}

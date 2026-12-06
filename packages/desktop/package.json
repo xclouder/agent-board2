@@ -1,0 +1,38 @@
+{
+  "name": "@agentboard2/desktop",
+  "productName": "AgentBoard2",
+  "description": "Manage agent conversations and tasks across machines",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "main": "src/main.mjs",
+  "scripts": {
+    "bundle": "node scripts/bundle.mjs",
+    "start": "electron .",
+    "package": "electron-builder --win nsis --publish never",
+    "package:dir": "electron-builder --dir"
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2"
+  },
+  "devDependencies": {
+    "electron": "44.2.0",
+    "electron-builder": "^26.8.1"
+  },
+  "build": {
+    "appId": "app.agentboard2.desktop",
+    "electronVersion": "44.2.0",
+    "directories": { "output": "release/${version}" },
+    "files": ["src/**/*", "package.json"],
+    "extraResources": [
+      { "from": "../app/dist", "to": "app" },
+      { "from": "dist", "to": ".", "filter": ["daemon.cjs", "daemon.cjs.LEGAL.txt"] },
+      { "from": "../../node_modules/node-pty", "to": "node_modules/node-pty", "filter": ["package.json", "lib/**", "prebuilds/win32-*/**", "build/Release/**"] },
+      { "from": "../relay-wire/LICENSE", "to": "licenses/relay-wire-LICENSE" },
+      { "from": "../../THIRD_PARTY.md", "to": "licenses/THIRD_PARTY.md" }
+    ],
+    "publish": [{ "provider": "github", "owner": "xclouder", "repo": "agent-board2" }],
+    "win": { "target": ["nsis"], "artifactName": "AgentBoard2-${version}-x64-setup.${ext}" },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }
+  }
+}

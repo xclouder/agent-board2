@@ -1,0 +1,578 @@
+import { execFileSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import type {
+  AgentControls, ChatAttachment, Conversation, Message, Params, PermissionRequest, ProviderInfo, ServerFrame, Snapshot, Task,
+} from "@agentboard2/protocol";
+import { probeProvider, type AgentSession, type ProviderPlugin } from "@agentboard2/providers";
+import { Store, type StoredTask } from "./store.js";
+import { Accounts } from "./accounts.js";
+import { TerminalSessions } from "./terminal.js";
+
+const now = () => new Date().toISOString();
+const message = (role: Message["role"], text: string): Message => ({ id: randomUUID(), role, text, at: now() });
+
+function directory(path: string): string {
+  const realPath = realpathSync(resolve(path));
+  if (!statSync(realPath).isDirectory()) throw new Error("请选择目录");
+  return realPath;
+}
+
+function gitPath(cwd: string, flag: string): string {
+  return realpathSync(execFileSync("git", ["rev-parse", "--path-format=absolute", flag], {
+    cwd, encoding: "utf8", windowsHide: true, timeout: 5_000,
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim());
+}
+
+function workDirectory(projectPath: string, value?: string): string {
+  if (!value) return directory(projectPath);
+  const cwd = directory(resolve(projectPath, value));
+  if (cwd === projectPath) return cwd;
+  try {
+    if (cwd === gitPath(cwd, "--show-toplevel") &&
+        gitPath(cwd, "--git-common-dir") === gitPath(projectPath, "--git-common-dir")) return cwd;
+  } catch { /* Expose a path validation error shared by Git and plain-folder projects. */ }
+  throw new Error("请指定此项目的目录或属于同一仓库的已有 worktree");
+}
+
+interface ActiveRun {
+  draft?: Message;
+  timeline: Map<string, Message>;
+  updateTimer?: ReturnType<typeof setTimeout>;
+  cancelled?: boolean;
+  permission?: {
+    detail: PermissionRequest;
+    resolve(option: string): void;
+    reject(error: Error): void;
+  };
+}
+
+export class Board {
+  private readonly sessions = new Map<string, AgentSession>();
+  private readonly sessionAccounts = new Map<string, string | undefined>();
+  private readonly opening = new Map<string, Promise<AgentSession>>();
+  private readonly terminalOpening = new Set<string>();
+  private readonly active = new Map<string, ActiveRun>();
+  private readonly jobs = new Set<Promise<void>>();
+  private readonly lifetime = new AbortController();
+  private stopping = false;
+  private readonly detection = new Map<string, NonNullable<ProviderInfo["detection"]>>();
+  private readonly accounts: Accounts;
+  private readonly terminals: TerminalSessions;
+
+  constructor(
+    private readonly store: Store,
+    private readonly host: Snapshot["host"],
+    private readonly providers: ReadonlyMap<string, ProviderPlugin>,
+    private readonly publish: (frame: ServerFrame) => void,
+    private readonly home: string,
+  ) {
+    this.accounts = new Accounts(home, store);
+    this.terminals = new TerminalSessions((id) => this.publishTask(id));
+  }
+
+  snapshot(): Snapshot {
+    return {
+      host: this.host,
+      projects: this.store.state.projects,
+      tasks: this.store.state.tasks.filter(({ task }) => task.kind !== "chat").map(({ task }) => this.visibleTask(task)),
+      chats: this.store.state.tasks.filter(({ task }) => task.kind === "chat" || task.stage !== "todo")
+        .map(({ task }) => this.visibleTask(task)),
+      providers: [...this.providers.values()].map((provider) => this.providerInfo(provider)),
+    };
+  }
+
+  get busy(): boolean {
+    return this.active.size > 0 || this.opening.size > 0 || this.terminalOpening.size > 0 || this.terminals.active;
+  }
+
+  conversation(taskId: string): Conversation {
+    const { task, messages } = this.entry(taskId);
+    const run = this.active.get(taskId);
+    return {
+      task: this.visibleTask(task),
+      messages: run ? [...messages, ...run.timeline.values(), ...(run.draft ? [run.draft] : [])] : messages,
+    };
+  }
+
+  addProject({ name, path }: Params<"project.add">) {
+    const root = directory(path);
+    const saved = this.store.state.projects.find((project) => project.path === root);
+    if (saved) return saved;
+    const project = { id: randomUUID(), name: name ?? (basename(root) || root), path: root };
+    this.store.update((state) => state.projects.push(project));
+    this.publishBoard();
+    return project;
+  }
+
+  setProvider({ providerId, config }: Params<"provider.set">): ProviderInfo {
+    const provider = this.provider(providerId);
+    this.store.update((state) => {
+      state.providers[providerId] = { ...state.providers[providerId], ...config };
+    });
+    for (const { task } of this.store.state.tasks) {
+      if (task.providerId === providerId && !task.active) this.track(this.closeSession(task.id));
+    }
+    if (config.command || config.args || config.env) this.detection.delete(providerId);
+    this.publishBoard();
+    return this.providerInfo(provider);
+  }
+
+  async detect(providerId?: string): Promise<ProviderInfo[]> {
+    const selected = providerId ? [this.provider(providerId)] : [...this.providers.values()];
+    await Promise.all(selected.map(async (plugin) => {
+      const info = this.providerInfo(plugin);
+      this.detection.set(plugin.id, await probeProvider({
+        cwd: this.home, command: info.command, args: info.args, env: this.store.state.providers[plugin.id]?.env ?? {},
+      }, plugin.native, plugin.terminal?.command));
+    }));
+    this.publishBoard();
+    return [...this.providers.values()].map((plugin) => this.providerInfo(plugin));
+  }
+
+  setDefault(providerId?: string): ProviderInfo[] {
+    if (providerId && !this.providerInfo(this.provider(providerId)).enabled) throw new Error("默认 Provider 必须已启用");
+    this.store.update((state) => { state.defaultProvider = providerId; });
+    this.publishBoard();
+    return this.snapshot().providers;
+  }
+
+  accountStatus({ providerId }: Params<"provider.accounts">) { return this.accounts.status(this.provider(providerId)); }
+  accountAdd({ providerId, label }: Params<"provider.account.add">) {
+    return this.accounts.add(this.provider(providerId), label, this.store.state.providers[providerId]?.env);
+  }
+  accountSelect({ providerId, accountId }: Params<"provider.account.select">) { return this.accounts.select(this.provider(providerId), accountId); }
+  accountRemove({ providerId, accountId }: Params<"provider.account.remove">) { return this.accounts.remove(this.provider(providerId), accountId); }
+
+  files({ projectId, taskId, query }: Params<"project.files">): string[] {
+    const project = this.project(projectId);
+    const task = taskId ? this.entry(taskId).task : undefined;
+    if (task && task.projectId !== projectId) throw new Error("任务不属于此项目");
+    if (task) this.validateWorkspace(task);
+    const cwd = task?.cwd ?? project.path;
+    const filter = query.trim().toLowerCase();
+    let paths: string[];
+    try {
+      paths = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "-z"], {
+        cwd, encoding: "utf8", windowsHide: true, maxBuffer: 4 * 1024 * 1024,
+        timeout: 3500, stdio: ["ignore", "pipe", "pipe"],
+      }).split("\0");
+    } catch {
+      paths = readdirSync(cwd, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name);
+    }
+    return [...new Set(paths)].filter((path) => path && path.toLowerCase().includes(filter)).slice(0, 40);
+  }
+
+  createChat({ projectId, providerId, title, cwd }: Params<"chat.create">): Task {
+    const project = this.project(projectId);
+    if (!this.providerInfo(this.provider(providerId)).enabled) throw new Error("此 Provider 未启用");
+    const task: Task = {
+      id: randomUUID(), projectId, title: title ?? "新对话", description: "",
+      kind: "chat", cwd: workDirectory(project.path, cwd), stage: "running", providerId,
+      active: false, createdAt: now(), updatedAt: now(),
+    };
+    this.store.update((state) => state.tasks.push({ task, messages: [] }));
+    this.publishTask(task.id);
+    return task;
+  }
+
+  renameChat({ taskId, title }: Params<"chat.rename">): Task {
+    const changed = this.change(taskId, ({ task }) => { task.title = title; });
+    this.publishTask(taskId);
+    return changed.task;
+  }
+
+  archiveChat({ taskId, archived }: Params<"chat.archive">): Task {
+    const changed = this.change(taskId, ({ task }) => { task.archived = archived; });
+    this.publishTask(taskId);
+    return changed.task;
+  }
+
+  async chatControls(taskId: string): Promise<AgentControls> {
+    const entry = this.entry(taskId);
+    if (!entry.task.providerId) return entry.task.controls ?? { commands: [], options: [] };
+    const session = await this.ensureSession(taskId, this.provider(entry.task.providerId));
+    const controls = await session.refreshControls?.() ?? session.controls?.() ?? { commands: [], options: [] };
+    return this.updateControls(taskId, controls);
+  }
+
+  async chatOption({ taskId, option, value }: Params<"chat.option">): Promise<AgentControls> {
+    const { task } = this.entry(taskId);
+    if (task.active || !task.providerId) throw new Error("请在当前轮次结束后更新设置");
+    const session = await this.ensureSession(taskId, this.provider(task.providerId));
+    if (!session.setOption) throw new Error("该 Provider 不支持在线调整");
+    const controls = await session.setOption(option, value);
+    this.change(taskId, ({ task }) => { (task.selectedOptions ??= {})[option] = value; });
+    return this.updateControls(taskId, controls);
+  }
+
+  async terminalOpen(taskId: string): Promise<Task> {
+    const entry = this.entry(taskId);
+    const { task } = entry;
+    if (this.stopping || task.active || this.opening.has(taskId) || this.terminalOpening.has(taskId) || !task.providerId) {
+      throw new Error("请先停止当前轮次");
+    }
+    const plugin = this.provider(task.providerId);
+    const terminal = plugin.terminal;
+    if (!terminal) throw new Error("该 Agent 未提供 CLI 会话");
+    if (!this.providerInfo(plugin).enabled) throw new Error("此 Provider 未启用");
+    if (this.terminals.state(taskId)?.active) return this.visibleTask(task);
+    if (entry.sessionId && !terminal.resumeArgs) throw new Error("该 Agent 无法从已有聊天继续到终端");
+    this.validateWorkspace(task);
+    this.terminalOpening.add(taskId);
+    try {
+      await this.closeSession(taskId);
+      if (this.stopping) throw new Error("Daemon 已关闭");
+      await this.terminals.open(taskId, terminal.command, entry.sessionId ? terminal.resumeArgs?.(entry.sessionId) ?? [] : [], task.cwd, {
+        ...this.store.state.providers[plugin.id]?.env, ...this.accounts.environment(plugin, entry.sessionAccountId),
+      });
+      if (this.stopping) this.terminals.close(taskId);
+    } finally {
+      this.terminalOpening.delete(taskId);
+    }
+    return this.visibleTask(this.entry(taskId).task);
+  }
+
+  terminalInput({ taskId, text }: Params<"chat.terminal.input">): Task {
+    this.terminals.write(taskId, text);
+    return this.visibleTask(this.entry(taskId).task);
+  }
+
+  terminalClose(taskId: string): Task {
+    this.terminals.close(taskId);
+    return this.visibleTask(this.entry(taskId).task);
+  }
+
+  create({ projectId, title, description, cwd }: Params<"task.create">): Task {
+    const project = this.store.state.projects.find((item) => item.id === projectId);
+    if (!project) throw new Error("项目不存在");
+    const task: Task = {
+      id: randomUUID(), projectId, title, description, cwd: workDirectory(project.path, cwd),
+      stage: "todo", active: false, createdAt: now(), updatedAt: now(),
+    };
+    this.store.update((state) => state.tasks.push({ task, messages: [] }));
+    this.publishBoard();
+    return task;
+  }
+
+  start({ taskId, providerId }: Params<"task.start">): Task {
+    const { task } = this.entry(taskId);
+    if (task.stage !== "todo") throw new Error("只能启动待办任务");
+    return this.queue(taskId, providerId, task.description);
+  }
+
+  send({ taskId, text, attachments }: Params<"task.message">): Task {
+    const { task } = this.entry(taskId);
+    if ((task.stage !== "running" && task.stage !== "review") || !task.providerId) {
+      throw new Error("当前阶段无法继续对话");
+    }
+    return this.queue(taskId, task.providerId, text, attachments);
+  }
+
+  async cancel(taskId: string): Promise<Task> {
+    const task = this.entry(taskId).task;
+    const run = this.active.get(taskId);
+    if (!run) return this.visibleTask(task);
+    run.cancelled = true;
+    run.permission?.reject(new Error("本轮已停止"));
+    delete run.permission;
+    const session = this.sessions.get(taskId);
+    if (session?.cancel) await session.cancel();
+    else if (session) await this.closeSession(taskId);
+    this.publishTask(taskId);
+    return this.visibleTask(this.entry(taskId).task);
+  }
+
+  finish(taskId: string): Task {
+    const { task } = this.entry(taskId);
+    if (task.kind === "chat" || task.stage !== "review" || task.active) throw new Error("只能验收待审核的任务");
+    const entry = this.change(taskId, ({ task }) => { task.stage = "done"; });
+    this.track(this.closeSession(taskId));
+    this.publishTask(taskId);
+    return entry.task;
+  }
+
+  decide({ taskId, permissionId, optionId, answer }: Params<"task.permission">): Task {
+    const run = this.active.get(taskId);
+    const permission = run?.permission;
+    const typedAnswer = permission?.detail.allowText && optionId === "answer" && answer;
+    if (!run || !permission || permission.detail.id !== permissionId ||
+        (!typedAnswer && !permission.detail.options.some((option) => option.id === optionId))) {
+      throw new Error("权限请求已失效或选项无效");
+    }
+    delete run.permission;
+    permission.resolve(typedAnswer || optionId);
+    this.publishTask(taskId);
+    return this.visibleTask(this.entry(taskId).task);
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true;
+    this.lifetime.abort();
+    this.accounts.close();
+    this.terminals.closeAll();
+    for (const run of this.active.values()) {
+      clearTimeout(run.updateTimer);
+      run.permission?.reject(new Error("Daemon stopped"));
+    }
+    await Promise.allSettled([...this.opening.values(), ...Array.from(this.sessions.keys(), (id) => this.closeSession(id)), ...this.jobs]);
+  }
+
+  private queue(taskId: string, providerId: string, text: string, attachments: ChatAttachment[] = []): Task {
+    const { task } = this.entry(taskId);
+    if (this.stopping || task.active) throw new Error("任务正在执行");
+    if (this.terminalOpening.has(taskId) || this.terminals.state(taskId)?.active) throw new Error("请先关闭此会话的终端");
+    this.validateWorkspace(task);
+    const plugin = this.provider(providerId);
+    if (!this.providerInfo(plugin).enabled) throw new Error("此 Provider 未启用");
+    for (const attachment of attachments) {
+      if (attachment.kind !== "reference") continue;
+      const path = realpathSync(resolve(task.cwd, attachment.path));
+      const inner = relative(task.cwd, path);
+      if (!inner || isAbsolute(inner) || inner === ".." || /^\.\.[/\\]/u.test(inner) || !statSync(path).isFile()) {
+        throw new Error("附件引用必须指向项目中的文件");
+      }
+    }
+    const entry = this.change(taskId, ({ task, messages }) => {
+      task.providerId = providerId;
+      task.stage = "running";
+      task.active = true;
+      delete task.error;
+      if (task.kind === "chat" && task.title === "新对话" && messages.length === 0) task.title = text.split("\n")[0].slice(0, 70);
+      messages.push({ ...message("user", text), ...(attachments.length && { attachments }) });
+    });
+    this.publishTask(taskId);
+    this.track(this.run(entry, plugin, text, attachments));
+    return entry.task;
+  }
+
+  private async run(entry: StoredTask, plugin: ProviderPlugin, input: string, attachments: ChatAttachment[]): Promise<void> {
+    const taskId = entry.task.id;
+    const run: ActiveRun = { timeline: new Map() };
+    this.active.set(taskId, run);
+    const marker = `[[AGENTBOARD2_SUBMIT:${randomBytes(16).toString("hex")}]]`;
+    const prompt = entry.task.kind === "chat" ? input : `${input}\n\nAgentBoard2 workflow: If you are explicitly submitting completed work for the human to review, give your summary followed by this exact standalone line as the last line of your reply: ${marker}\nOmit that line when giving an interim update, asking a question, or waiting for input.`;
+    const publishDraft = () => {
+      run.updateTimer ??= setTimeout(() => {
+        run.updateTimer = undefined;
+        this.publish({ event: "conversation", data: this.conversation(taskId) });
+      }, 80);
+    };
+    const ask = (title: string, options: PermissionRequest["options"], kind: PermissionRequest["kind"], allowText = false) => {
+      if (run.permission || run.cancelled) return Promise.reject(new Error("已有等待处理的请求"));
+      const decision = Promise.withResolvers<string>();
+      run.permission = { detail: { id: randomUUID(), title, options, kind, allowText }, ...decision };
+      this.publishTask(taskId);
+      return decision.promise;
+    };
+    try {
+      const session = await this.ensureSession(taskId, plugin);
+      if (run.cancelled) throw new Error("本轮已停止");
+      const text = await session.run(prompt, {
+        text: (partial) => {
+          const cleaned = partial.replace(/(?:^|\r?\n)\[\[AGENTBOARD2_SUBMIT[^\r\n]*$/u, "").trim();
+          run.draft = { ...message("assistant", cleaned), id: run.draft?.id ?? randomUUID(), pending: true };
+          publishDraft();
+        },
+        permission: (title, options) => ask(title, options, "permission"),
+        question: (title, options, allowText) => ask(title, options, "question", allowText),
+        controls: (controls) => { this.updateControls(taskId, controls); },
+        timeline: (item) => {
+          const previous = run.timeline.get(item.id);
+          const previousItem = previous?.timeline;
+          run.timeline.set(item.id, {
+            ...(previous ?? message("system", "")),
+            timeline: { ...item, text: item.text ?? previousItem?.text, status: item.status ?? previousItem?.status,
+              title: previousItem && item.title === "工具调用" ? previousItem.title : item.title },
+          });
+          publishDraft();
+        },
+      }, attachments);
+      if (this.stopping) return;
+      const lines = text.trimEnd().split(/\r?\n/u);
+      const submitted = !run.cancelled && entry.task.kind !== "chat" && lines.at(-1)?.trim() === marker;
+      const summary = (submitted ? lines.slice(0, -1).join("\n") : text).trim();
+      this.change(taskId, ({ task, messages }) => {
+        messages.push(...run.timeline.values());
+        if (summary) messages.push({ ...message("assistant", summary), id: run.draft?.id ?? randomUUID() });
+        if (run.cancelled) messages.push(message("system", "本轮已停止"));
+        task.active = false;
+        if (submitted && summary) task.stage = "review";
+      });
+    } catch (error) {
+      if (!run.cancelled) await this.closeSession(taskId);
+      if (!this.stopping) {
+        this.change(taskId, ({ task, messages }) => {
+          task.active = false;
+          if (run.cancelled) messages.push(message("system", "本轮已停止"));
+          else task.error = error instanceof Error ? error.message : String(error);
+          messages.push(...run.timeline.values());
+          if (run.draft?.text) messages.push({ ...run.draft, pending: undefined });
+        });
+      }
+    } finally {
+      clearTimeout(run.updateTimer);
+      run.permission?.reject(new Error("Agent turn ended"));
+      this.active.delete(taskId);
+      if (!this.stopping) this.publishTask(taskId);
+    }
+  }
+
+  private async closeSession(taskId: string): Promise<void> {
+    const session = this.sessions.get(taskId);
+    this.sessions.delete(taskId);
+    this.sessionAccounts.delete(taskId);
+    try { await session?.close(); } catch (error) {
+      console.error("AgentBoard2 provider cleanup error:", error);
+    }
+  }
+
+  private async ensureSession(taskId: string, plugin: ProviderPlugin): Promise<AgentSession> {
+    this.validateWorkspace(this.entry(taskId).task);
+    const opened = this.opening.get(taskId);
+    if (opened) return opened;
+    const current = this.sessions.get(taskId);
+    const accountId = this.accounts.status(plugin).selected;
+    if (current && !current.closed && (this.sessionAccounts.get(taskId) === accountId ||
+        this.active.has(taskId) && this.entry(taskId).task.active && plugin.id !== "codex")) return current;
+    const open = (async () => {
+      if (this.stopping || this.terminalOpening.has(taskId) || this.terminals.state(taskId)?.active) throw new Error("会话无法启动");
+      await this.closeSession(taskId);
+      const entry = this.entry(taskId);
+      const provider = this.providerInfo(plugin);
+      if (!provider.enabled) throw new Error("此 Provider 未启用");
+      if (accountId !== entry.sessionAccountId && entry.sessionId && plugin.id === "codex") {
+        this.copyCodexThread(entry.sessionId, this.accounts.profile(plugin, entry.sessionAccountId), this.accounts.profile(plugin, accountId));
+      }
+      const session = await plugin.open({
+        cwd: entry.task.cwd, command: provider.command, args: provider.args,
+        env: { ...this.store.state.providers[plugin.id]?.env, ...this.accounts.environment(plugin, accountId) },
+        approval: provider.approval,
+      }, entry.sessionId, this.lifetime.signal);
+      if (this.stopping) { await session.close(); throw new Error("Daemon 已关闭"); }
+      this.sessions.set(taskId, session);
+      this.sessionAccounts.set(taskId, accountId);
+      this.change(taskId, (updated) => { updated.sessionId = session.id; updated.sessionAccountId = accountId; });
+      const options = Object.entries(entry.task.selectedOptions ?? {}).sort(([a], [b]) => Number(b === "model") - Number(a === "model"));
+      if (options.length) await session.refreshControls?.();
+      for (const [key, value] of options) {
+        const option = session.controls?.().options.find(({ id }) => id === key);
+        if (option?.current !== value && option?.choices.some(({ id }) => id === value)) {
+          try { await session.setOption?.(key, value); }
+          catch { /* The provider can change the available choices between sessions. */ }
+        }
+      }
+      if (session.controls) this.updateControls(taskId, session.controls());
+      return session;
+    })();
+    this.opening.set(taskId, open);
+    try { return await open; } finally { this.opening.delete(taskId); }
+  }
+
+  private copyCodexThread(id: string, source?: string, target?: string) {
+    if (!/^[0-9a-f-]{36}$/iu.test(id)) return;
+    const system = process.env.CODEX_HOME ?? join(homedir(), ".codex");
+    const from = source ?? system;
+    const to = target ?? system;
+    if (from === to) return;
+    function locate(root: string, depth: number): string | undefined {
+      if (!existsSync(root)) return;
+      for (const entry of readdirSync(root, { withFileTypes: true })) {
+        const path = join(root, entry.name);
+        if (entry.isFile() && entry.name.endsWith(`${id}.jsonl`)) return path;
+        if (entry.isDirectory() && depth > 0) {
+          const result = locate(path, depth - 1);
+          if (result) return result;
+        }
+      }
+    }
+    const file = locate(join(from, "sessions"), 3) ?? locate(join(from, "archived_sessions"), 0);
+    if (!file) return;
+    const output = join(to, relative(from, file));
+    mkdirSync(dirname(output), { recursive: true, mode: 0o700 });
+    copyFileSync(file, output);
+  }
+
+  private updateControls(taskId: string, controls: AgentControls): AgentControls {
+    const copy = structuredClone(controls);
+    this.change(taskId, ({ task }) => { task.controls = copy; });
+    this.publishTask(taskId);
+    return copy;
+  }
+
+  private project(id: string) {
+    const project = this.store.state.projects.find((item) => item.id === id);
+    if (!project) throw new Error("项目不存在");
+    return project;
+  }
+
+  private validateWorkspace(task: Task) {
+    const project = this.project(task.projectId);
+    if (directory(project.path) !== project.path || workDirectory(project.path, task.cwd) !== task.cwd) {
+      throw new Error("项目目录或工作区已经移动");
+    }
+    return project;
+  }
+
+  private track(job: Promise<void>): void {
+    this.jobs.add(job);
+    void job.catch((error) => {
+      console.error("AgentBoard2 task error:", error);
+    }).finally(() => this.jobs.delete(job));
+  }
+
+  private change(taskId: string, change: (entry: StoredTask) => void): StoredTask {
+    return this.store.update((state) => {
+      const entry = state.tasks.find(({ task }) => task.id === taskId);
+      if (!entry) throw new Error("任务不存在");
+      change(entry);
+      entry.task.updatedAt = now();
+      return entry;
+    });
+  }
+
+  private entry(taskId: string): StoredTask {
+    const entry = this.store.state.tasks.find(({ task }) => task.id === taskId);
+    if (!entry) throw new Error("任务不存在");
+    return entry;
+  }
+
+  private provider(id: string): ProviderPlugin {
+    const plugin = this.providers.get(id);
+    if (!plugin) throw new Error("Provider 不存在");
+    return plugin;
+  }
+
+  private providerInfo(plugin: ProviderPlugin): ProviderInfo {
+    const config = this.store.state.providers[plugin.id] ?? {};
+    return {
+      id: plugin.id, name: plugin.name, enabled: config.enabled ?? plugin.defaultEnabled ?? true,
+      command: config.command ?? plugin.command, args: config.args ?? plugin.args,
+      envKeys: Object.keys(config.env ?? {}),
+      surface: config.surface ?? "chat",
+      approval: config.approval ?? "manual",
+      default: this.store.state.defaultProvider === plugin.id,
+      detection: this.detection.get(plugin.id),
+      installUrl: plugin.installUrl,
+      accountSupport: plugin.accountSupport,
+    };
+  }
+
+  private visibleTask(task: Task): Task {
+    const permission = this.active.get(task.id)?.permission?.detail;
+    const terminal = this.terminals.state(task.id);
+    return permission || terminal ? { ...task, permission, terminal } : task;
+  }
+
+  private publishTask(taskId: string): void {
+    this.publishBoard();
+    this.publish({ event: "conversation", data: this.conversation(taskId) });
+  }
+
+  private publishBoard(): void {
+    this.publish({ event: "board", data: this.snapshot() });
+  }
+}

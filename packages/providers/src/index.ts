@@ -1,0 +1,83 @@
+import { acpSession } from "./acp.js";
+import { codexSession } from "./codex.js";
+import type { Launch } from "./rpc.js";
+import type { AgentControls, ChatAttachment, ProviderInfo, TimelineItem } from "@agentboard2/protocol";
+
+export interface RunHooks {
+  text(text: string): void;
+  permission(title: string, options: Array<{ id: string; label: string }>): Promise<string>;
+  question?(title: string, options: Array<{ id: string; label: string }>, allowText: boolean): Promise<string>;
+  timeline?(item: TimelineItem): void;
+  controls?(controls: AgentControls): void;
+}
+
+export interface AgentSession {
+  readonly id: string;
+  readonly closed: boolean;
+  run(prompt: string, hooks: RunHooks, attachments?: ChatAttachment[]): Promise<string>;
+  close(): void | Promise<void>;
+  cancel?(): void | Promise<void>;
+  controls?(): AgentControls;
+  refreshControls?(): Promise<AgentControls>;
+  setOption?(id: string, value: string): Promise<AgentControls>;
+}
+
+export interface ProviderPlugin {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  native?: "codex" | "acp";
+  terminal?: { command: string; resumeArgs?: (id: string) => string[] };
+  login?: { command: string; args: string[]; profileEnv?: string };
+  accountSupport?: ProviderInfo["accountSupport"];
+  installUrl?: string;
+  defaultEnabled?: boolean;
+  open(launch: Launch, sessionId?: string, signal?: AbortSignal): Promise<AgentSession>;
+}
+
+const acp = (id: string, name: string, command: string, args: string[], installUrl: string,
+  options: Partial<ProviderPlugin> = {}): ProviderPlugin => ({
+  id, name, command, args, installUrl, native: "acp", defaultEnabled: false,
+  terminal: { command }, open: acpSession, ...options,
+});
+
+export const builtInProviders: readonly ProviderPlugin[] = [
+  {
+    id: "codex", name: "Codex", command: "codex", args: ["app-server"], native: "codex",
+    terminal: { command: "codex", resumeArgs: (id) => ["resume", id] },
+    login: { command: "codex", args: ["login", "--device-auth"], profileEnv: "CODEX_HOME" },
+    accountSupport: "isolated", installUrl: "https://github.com/openai/codex", open: codexSession,
+  },
+  {
+    id: "antigravity", name: "Antigravity", command: "agy", args: ["acp"], native: "acp",
+    terminal: { command: "agy" }, accountSupport: "antigravity", installUrl: "https://antigravity.google/",
+    open: (launch, sessionId, signal) => acpSession(launch, sessionId, signal, true),
+  },
+  acp("cursor", "Cursor", "cursor-agent", ["acp"], "https://cursor.com/docs/cli/overview", {
+    defaultEnabled: true, login: { command: "cursor-agent", args: ["login"] }, accountSupport: "provider",
+    terminal: { command: "cursor-agent", resumeArgs: (id) => ["--resume", id] },
+  }),
+  acp("codebuddy", "CodeBuddy", "codebuddy", ["--acp"], "https://www.codebuddy.cn/cli/", { defaultEnabled: true }),
+  acp("claude", "Claude Code", "claude-agent-acp", [], "https://github.com/agentclientprotocol/claude-agent-acp", {
+    terminal: { command: "claude", resumeArgs: (id) => ["--resume", id] },
+    login: { command: "claude", args: ["auth", "login"], profileEnv: "CLAUDE_CONFIG_DIR" }, accountSupport: "isolated",
+  }),
+  acp("opencode", "OpenCode", "opencode", ["acp"], "https://opencode.ai/", {
+    terminal: { command: "opencode", resumeArgs: (id) => ["--session", id] },
+  }),
+  acp("copilot", "GitHub Copilot CLI", "copilot", ["--acp"], "https://github.com/github/copilot-cli"),
+  acp("gemini", "Gemini CLI", "gemini", ["--acp"], "https://github.com/google-gemini/gemini-cli"),
+  acp("grok", "Grok", "grok", ["agent", "stdio"], "https://x.ai/cli"),
+  acp("goose", "Goose", "goose", ["acp"], "https://github.com/block/goose"),
+  acp("kilo", "Kilo", "kilo", ["acp"], "https://kilocode.ai/"),
+  acp("hermes", "Hermes Agent", "hermes", ["acp"], "https://github.com/NousResearch/hermes-agent"),
+  acp("qwen", "Qwen Code", "qwen", ["--acp"], "https://github.com/QwenLM/qwen-code"),
+  acp("omp", "Oh My Pi", "omp", ["acp"], "https://github.com/can1357/oh-my-pi"),
+  acp("cline", "Cline", "cline", ["--acp"], "https://cline.bot/"),
+  acp("auggie", "Auggie", "auggie", ["--acp"], "https://www.augmentcode.com/"),
+  acp("kiro", "Kiro CLI", "kiro-cli", ["acp"], "https://kiro.dev/"),
+];
+
+export { probeProvider, resolveExecutable } from "./probe.js";
+export type { Launch };

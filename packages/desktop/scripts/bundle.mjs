@@ -1,0 +1,14 @@
+import { build } from "esbuild";
+import { fileURLToPath } from "node:url";
+
+const file = (relative) => fileURLToPath(new URL(relative, import.meta.url));
+await build({
+  entryPoints: [file("../../daemon/dist/main.js")],
+  outfile: file("../dist/daemon.cjs"),
+  bundle: true,
+  platform: "node",
+  format: "cjs",
+  target: "node22",
+  external: ["bufferutil", "utf-8-validate", "node-pty"],
+  legalComments: "linked",
+});

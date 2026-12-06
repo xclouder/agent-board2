@@ -1,0 +1,240 @@
+import { z } from "zod";
+
+const id = z.string().min(1).max(256);
+const text = z.string().trim().min(1).max(100_000);
+const label = z.string().trim().min(1).max(180);
+
+export const stages = ["todo", "running", "review", "done"] as const;
+export type Stage = typeof stages[number];
+
+export interface Project {
+  id: string;
+  name: string;
+  path: string;
+}
+
+export interface PermissionRequest {
+  id: string;
+  title: string;
+  options: Array<{ id: string; label: string }>;
+  kind?: "permission" | "question";
+  allowText?: boolean;
+}
+
+export interface Task {
+  id: string;
+  projectId: string;
+  title: string;
+  description: string;
+  cwd: string;
+  stage: Stage;
+  providerId?: string;
+  active: boolean;
+  error?: string;
+  permission?: PermissionRequest;
+  createdAt: string;
+  updatedAt: string;
+  kind?: "chat";
+  archived?: boolean;
+  controls?: AgentControls;
+  selectedOptions?: Record<string, string>;
+  terminal?: { active: boolean; transcript: string };
+}
+
+export const chatAttachment = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("image"), name: label, mimeType: z.enum(["image/png", "image/jpeg", "image/webp", "image/gif"]), data: z.string().min(1).max(2_800_000).regex(/^[A-Za-z0-9+/]+={0,2}$/u) }),
+  z.object({ kind: z.literal("text"), name: label, text: z.string().max(100_000) }),
+  z.object({ kind: z.literal("reference"), name: label, path: text }),
+]);
+export type ChatAttachment = z.infer<typeof chatAttachment>;
+
+export interface AgentOption {
+  id: string;
+  label: string;
+  current?: string;
+  choices: Array<{ id: string; label: string }>;
+}
+
+export interface AgentControls {
+  options: AgentOption[];
+  commands: Array<{ name: string; description?: string; kind?: "skill" }>;
+  image?: boolean;
+  resume?: boolean;
+  context?: { used: number; total: number };
+}
+
+export interface TimelineItem {
+  id: string;
+  kind: "tool" | "thought" | "plan";
+  title: string;
+  text?: string;
+  status?: string;
+}
+
+export interface Message {
+  id: string;
+  role: "user" | "assistant" | "system";
+  text: string;
+  at: string;
+  pending?: boolean;
+  attachments?: ChatAttachment[];
+  timeline?: TimelineItem;
+}
+
+export interface Conversation {
+  task: Task;
+  messages: Message[];
+}
+
+export const providerConfig = z.object({
+  enabled: z.boolean().optional(),
+  command: z.string().min(1).optional(),
+  args: z.array(z.string()).max(128).optional(),
+  env: z.record(z.string().regex(/^[^=\u0000]+$/), z.string()).optional(),
+  surface: z.enum(["chat", "cli"]).optional(),
+  approval: z.enum(["manual", "automatic"]).optional(),
+});
+export type ProviderConfig = z.infer<typeof providerConfig>;
+
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  enabled: boolean;
+  command: string;
+  args: string[];
+  envKeys: string[];
+  default?: boolean;
+  surface?: "chat" | "cli";
+  approval?: "manual" | "automatic";
+  installUrl?: string;
+  detection?: { installed: boolean; path?: string; version?: string; chat: boolean; detail?: string };
+  accountSupport?: "isolated" | "provider" | "antigravity";
+}
+
+export interface ProviderAccount {
+  id: string;
+  label: string;
+  status: "ready" | "pending" | "error";
+}
+
+export interface ProviderAccounts {
+  providerId: string;
+  selected?: string;
+  accounts: ProviderAccount[];
+  signIn?: { accountId: string; url?: string; code?: string; message?: string };
+}
+
+export interface Snapshot {
+  host: { id: string; name: string };
+  projects: Project[];
+  tasks: Task[];
+  providers: ProviderInfo[];
+  chats?: Task[];
+}
+
+const relayConnection = z.object({
+  kind: z.literal("relay"),
+  url: z.url({ protocol: /^wss?$/ }),
+  serverId: id,
+  publicKey: id,
+  token: id,
+});
+export const connectionSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("direct"), url: z.url({ protocol: /^wss?$/ }), token: id }),
+  relayConnection,
+]);
+export type Connection = z.infer<typeof connectionSchema>;
+
+export interface RelayPairing {
+  name: string;
+  connection: Extract<Connection, { kind: "relay" }>;
+}
+
+export const relayPairingSchema = z.object({
+  name: label,
+  connection: relayConnection,
+});
+
+export const requests = {
+  "board.get": z.object({}),
+  "project.add": z.object({ name: label.optional(), path: text }),
+  "provider.set": z.object({ providerId: id, config: providerConfig }),
+  "provider.detect": z.object({ providerId: id.optional() }),
+  "provider.default": z.object({ providerId: id.optional() }),
+  "provider.accounts": z.object({ providerId: id }),
+  "provider.account.add": z.object({ providerId: id, label }),
+  "provider.account.select": z.object({ providerId: id, accountId: id.optional() }),
+  "provider.account.remove": z.object({ providerId: id, accountId: id }),
+  "project.files": z.object({ projectId: id, taskId: id.optional(), query: z.string().max(180) }),
+  "chat.create": z.object({ projectId: id, providerId: id, title: label.optional(), cwd: text.optional() }),
+  "chat.rename": z.object({ taskId: id, title: label }),
+  "chat.archive": z.object({ taskId: id, archived: z.boolean() }),
+  "chat.controls": z.object({ taskId: id }),
+  "chat.option": z.object({ taskId: id, option: id, value: id }),
+  "chat.terminal.open": z.object({ taskId: id }),
+  "chat.terminal.input": z.object({ taskId: id, text: z.string().min(1).max(4096) }),
+  "chat.terminal.close": z.object({ taskId: id }),
+  "task.create": z.object({ projectId: id, title: label, description: text, cwd: text.optional() }),
+  "task.get": z.object({ taskId: id }),
+  "task.start": z.object({ taskId: id, providerId: id }),
+  "task.message": z.object({ taskId: id, text, attachments: z.array(chatAttachment).max(3).optional() }),
+  "task.cancel": z.object({ taskId: id }),
+  "task.finish": z.object({ taskId: id }),
+  "task.permission": z.object({ taskId: id, permissionId: id, optionId: id, answer: text.optional() }),
+} as const;
+
+export type Method = keyof typeof requests;
+export type Params<M extends Method> = z.input<(typeof requests)[M]>;
+export interface Results {
+  "board.get": Snapshot;
+  "project.add": Project;
+  "provider.set": ProviderInfo;
+  "provider.detect": ProviderInfo[];
+  "provider.default": ProviderInfo[];
+  "provider.accounts": ProviderAccounts;
+  "provider.account.add": ProviderAccounts;
+  "provider.account.select": ProviderAccounts;
+  "provider.account.remove": ProviderAccounts;
+  "project.files": string[];
+  "chat.create": Task;
+  "chat.rename": Task;
+  "chat.archive": Task;
+  "chat.controls": AgentControls;
+  "chat.option": AgentControls;
+  "chat.terminal.open": Task;
+  "chat.terminal.input": Task;
+  "chat.terminal.close": Task;
+  "task.create": Task;
+  "task.get": Conversation;
+  "task.start": Task;
+  "task.message": Task;
+  "task.cancel": Task;
+  "task.finish": Task;
+  "task.permission": Task;
+}
+
+export const requestEnvelope = z.object({
+  id: z.number().int().nonnegative(),
+  method: z.string(),
+  params: z.unknown(),
+});
+
+export type ServerFrame =
+  | { id: number; result: unknown }
+  | { id: number; error: string }
+  | { event: "board"; data: Snapshot }
+  | { event: "conversation"; data: Conversation };
+
+export function relayUrl(
+  endpoint: string,
+  serverId: string,
+  role: "client" | "server",
+  connectionId?: string,
+): string {
+  const url = new URL("/ws", endpoint);
+  url.searchParams.set("serverId", serverId);
+  url.searchParams.set("role", role);
+  url.searchParams.set("v", "2");
+  if (connectionId) url.searchParams.set("connectionId", connectionId);
+  return url.toString();
+}

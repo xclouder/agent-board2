@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+import { BoardClient } from "@agentboard2/client";
+import { startDaemon } from "@agentboard2/daemon";
+
+const apk = resolve(process.env.AGENTBOARD2_TEST_APK ?? "artifacts/AgentBoard2-android.apk");
+const relay = process.env.AGENTBOARD2_TEST_RELAY;
+const androidRelay = process.env.AGENTBOARD2_TEST_ANDROID_RELAY;
+assert.ok(relay && androidRelay, "Set AGENTBOARD2_TEST_RELAY and AGENTBOARD2_TEST_ANDROID_RELAY");
+
+const devices = execFileSync("adb", ["devices"], { encoding: "utf8" })
+  .split(/\r?\n/u).filter((line) => /\sdevice$/u.test(line)).map((line) => line.split(/\s+/u)[0]);
+const serial = process.env.AGENTBOARD2_TEST_ANDROID_SERIAL ?? (devices.length === 1 ? devices[0] : undefined);
+assert.ok(serial && devices.includes(serial), "Select a ready ADB device using AGENTBOARD2_TEST_ANDROID_SERIAL");
+
+const appId = "app.agentboard2.mobile";
+const dump = "/data/local/tmp/agentboard2-window.xml";
+const home = mkdtempSync(join(tmpdir(), "agentboard2-android-test-"));
+const path = join(home, "checkout");
+const taskTitle = "Android relay command";
+const marker = "ANDROID_PC_" + Date.now();
+const projectName = "Windows PC " + marker.slice(-5);
+const proof = join(path, "android-relay-check.txt");
+const execute = promisify(execFile);
+mkdirSync(path);
+execFileSync("git", ["init", "-q", path], { stdio: "ignore" });
+
+async function adb(args, options = {}) {
+  const { stdout } = await execute("adb", ["-s", serial, ...args],
+    { timeout: 25_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024, ...options });
+  return stdout;
+}
+
+async function shell(...args) {
+  return (await adb(["shell", ...args], { encoding: "utf8" })).trim();
+}
+
+async function capture(file) {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, await adb(["exec-out", "screencap", "-p"], { encoding: "buffer" }));
+}
+
+async function elements() {
+  let xml;
+  try {
+    const result = await shell("uiautomator", "dump", dump);
+    if (!result.includes("dumped")) return [];
+    xml = await adb(["exec-out", "cat", dump], { encoding: "utf8" });
+  } catch {
+    return [];
+  }
+  return Array.from(xml.matchAll(/<node\s+([^>]+)>/gu), ([, tag]) =>
+    Object.fromEntries(Array.from(tag.matchAll(/([\w-]+)=(?:"([^"]*)"|'([^']*)')/gu), ([, key, double, single]) => [
+      key, (double ?? single).replace(/&(quot|apos|lt|gt|amp);/gu, (_, name) =>
+        ({ quot: '"', apos: "'", lt: "<", gt: ">", amp: "&" })[name]),
+    ])));
+}
+
+function matches(node, text) {
+  return node.enabled !== "false" && node.bounds && [node.text, node["content-desc"]].includes(text);
+}
+
+async function until(check, label, timeout = 25_000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const result = await check();
+    if (result) return result;
+    await sleep(350);
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+async function find(label, timeout, filter = () => true) {
+  return until(async () => (await elements()).find((node) => matches(node, label) && filter(node)), label, timeout);
+}
+
+async function tap(label, filter) {
+  const { bounds } = await find(label, undefined, filter);
+  const [x1, y1, x2, y2] = bounds.match(/\d+/gu).map(Number);
+  await shell("input", "tap", Math.round((x1 + x2) / 2), Math.round((y1 + y2) / 2));
+}
+
+async function fill(label, value) {
+  await tap(label, (node) => node.class === "android.widget.EditText");
+  await sleep(500);
+  for (const chunk of value.match(/.{1,22}/gu) ?? []) {
+    const argument = chunk.replaceAll(" ", "%s").replaceAll("'", "'\\''");
+    await shell(`input text '${argument}'`);
+    await sleep(140);
+  }
+  await shell("input", "keyevent", "KEYCODE_BACK");
+  let received;
+  await until(async () => {
+    received = (await elements()).find((node) => matches(node, label) && node.class === "android.widget.EditText")?.text ?? received;
+    return received === value;
+  }, label, 20_000).catch((error) => {
+    const different = received && Array.from(value).findIndex((character, index) => character !== received[index]);
+    throw new Error(`${error.message} (expected length ${value.length}, actual ${received?.length ?? 0}, first difference ${different ?? "unknown"})`);
+  });
+}
+
+function openApp() {
+  return shell("am", "start", "-W", "-n", `${appId}/.MainActivity`);
+}
+
+async function openWindowsProject() {
+  await tap("机器与项目");
+  await tap(projectName);
+  await find(projectName);
+}
+
+async function openBoard() {
+  await tap("机器与项目");
+  await tap("全局看板");
+}
+
+const daemon = await startDaemon({
+  home: join(home, "daemon"), name: "PC Android test", port: 0, relay, publicRelay: androidRelay,
+});
+const pc = new BoardClient(daemon.connection.direct);
+
+try {
+  await pc.connect();
+  await pc.call("project.add", { name: projectName, path });
+  console.log((await adb(["install", "-r", apk], { timeout: 120_000, encoding: "utf8" })).trim());
+  if (process.env.AGENTBOARD2_TEST_RESET_ANDROID === "1") {
+    assert.ok(serial.startsWith("emulator-"), "The reset option is for an isolated emulator");
+    assert.equal(await shell("pm", "clear", appId), "Success");
+  } else {
+    await shell("am", "force-stop", appId);
+  }
+  await openApp();
+  await find("全局看板");
+  await tap("机器与项目");
+  await tap("连接远程机器");
+  await fill("配对 JSON", JSON.stringify(daemon.connection.pairing));
+  await tap("连接机器");
+  await openWindowsProject();
+  console.log("Android authenticated the Windows daemon through the relay");
+
+  await tap("新建任务");
+  await fill("任务标题", taskTitle);
+  await fill("任务描述", `Use PowerShell Set-Content android-relay-check.txt ${marker} then submit for review`);
+  await tap("加入待办");
+  const queued = await until(async () =>
+    (await pc.call("board.get", {})).tasks.find((task) => task.title === taskTitle),
+  "the Android task on Windows");
+  const { id } = queued;
+  assert.equal(queued.stage, "todo");
+  await openBoard();
+  await tap(taskTitle, (node) => node.class === "android.widget.Button");
+  await tap("启动任务");
+  console.log("Android started the Codex task on Windows");
+  let notified = false;
+  await until(async () => {
+    const { task } = await pc.call("task.get", { taskId: id });
+    if (task.error) throw new Error(`The PC agent failed: ${task.error}`);
+    if (task.permission && !notified) {
+      notified = true;
+      console.log("Codex is waiting for a command decision in the Android app");
+    }
+    return existsSync(proof);
+  }, "the file created by the PC agent", 180_000);
+  assert.equal(readFileSync(proof, "utf8").trim(), marker);
+  console.log("The real Codex CLI on Windows wrote and verified the file requested by Android");
+
+  await find("验收完成", 60_000);
+  assert.equal((await pc.call("task.get", { taskId: id })).task.stage, "review");
+  if (process.env.AGENTBOARD2_TEST_ANDROID_SCREENSHOT) {
+    await capture(resolve(process.env.AGENTBOARD2_TEST_ANDROID_SCREENSHOT));
+  }
+  await tap("验收完成");
+  await until(async () => (await pc.call("task.get", { taskId: id })).task.stage === "done", "Windows task completion");
+  await shell("am", "force-stop", appId);
+  await openApp();
+  await openWindowsProject();
+  await find(`关闭页签 ${taskTitle}`);
+  await openBoard();
+  await tap("已完成");
+  await tap(taskTitle);
+  await find(`关闭页签 ${taskTitle}`);
+  console.log("Android accepted the result and recovered the connection and task after relaunch");
+} finally {
+  pc.close();
+  await daemon.close();
+  try { await shell("rm", "-f", dump); } catch { /* Device may already be offline. */ }
+  rmSync(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
+}

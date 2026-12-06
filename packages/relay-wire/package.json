@@ -1,0 +1,23 @@
+{
+  "name": "@agentboard2/relay-wire",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./e2ee": {
+      "types": "./dist/e2ee.d.ts",
+      "default": "./dist/e2ee.js"
+    }
+  },
+  "dependencies": {
+    "@noble/ciphers": "^2.4.0",
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0",
+    "base64-js": "^1.5.1",
+    "tweetnacl": "^1.0.3"
+  }
+}

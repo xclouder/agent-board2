@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {},
+  "files": [],
+  "references": [
+    { "path": "./packages/protocol" },
+    { "path": "./packages/relay-wire" },
+    { "path": "./packages/client" },
+    { "path": "./packages/providers" },
+    { "path": "./packages/daemon" },
+    { "path": "./packages/cli" }
+  ]
+}

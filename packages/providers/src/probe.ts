@@ -1,0 +1,69 @@
+import { spawn } from "cross-spawn";
+import { accessSync, constants, statSync } from "node:fs";
+import { delimiter, extname, isAbsolute, resolve } from "node:path";
+import { JsonRpcProcess, record, type Launch } from "./rpc.js";
+import type { ProviderInfo } from "@agentboard2/protocol";
+
+export function resolveExecutable(command: string, environment: Record<string, string> = {}, cwd = process.cwd()): string | undefined {
+  const windows = process.platform === "win32";
+  const pathEntry = Object.entries(environment).find(([key]) => key.toUpperCase() === "PATH")?.[1];
+  const path = pathEntry ?? process.env.PATH ?? process.env.Path ?? "";
+  const extensions = windows && !extname(command) ? [".exe", ".cmd", ".bat", ".com", ""] : [""];
+  const directories = isAbsolute(command) || /[/\\]/u.test(command)
+    ? [cwd] : path.split(delimiter).map((entry) => entry.replace(/^"|"$/gu, "")).filter(Boolean);
+  for (const directory of directories) {
+    for (const extension of extensions) {
+      const candidate = resolve(directory, command + extension);
+      try {
+        if (!statSync(candidate).isFile()) continue;
+        accessSync(candidate, windows ? constants.F_OK : constants.X_OK);
+        return candidate;
+      } catch { /* Continue searching the host PATH. */ }
+    }
+  }
+  return undefined;
+}
+
+function versionFor(command: string, launch: Launch): Promise<string | undefined> {
+  return new Promise((done) => {
+    const child = spawn(command, ["--version"], {
+      cwd: launch.cwd, env: { ...process.env, ...launch.env }, windowsHide: true,
+    });
+    let output = "";
+    child.stdout?.on("data", (data) => { output = (output + String(data)).slice(0, 1024); });
+    const timer = setTimeout(() => { child.kill(); done(undefined); }, 3500);
+    child.once("error", () => { clearTimeout(timer); done(undefined); });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      done(code === 0 ? output.trim().split(/\r?\n/u)[0]?.slice(0, 128) || undefined : undefined);
+    });
+  });
+}
+
+export async function probeProvider(
+  launch: Launch, native?: "codex" | "acp", terminalCommand?: string,
+): Promise<NonNullable<ProviderInfo["detection"]>> {
+  const path = resolveExecutable(launch.command, launch.env, launch.cwd);
+  const terminal = terminalCommand && resolveExecutable(terminalCommand, launch.env, launch.cwd);
+  if (!path) {
+    return terminal
+      ? { installed: true, path: terminal, chat: false, detail: "已安装 CLI，需要安装或配置 ACP 接口" }
+      : { installed: false, chat: false, detail: "主机上未找到可执行文件" };
+  }
+  const version = versionFor(path, launch);
+  if (!native) return { installed: true, path, version: await version, chat: true };
+  const rpc = new JsonRpcProcess({ ...launch, command: path }, native === "acp", AbortSignal.timeout(6500));
+  let chat = false;
+  let detail: string | undefined;
+  try {
+    const init = record(await rpc.request("initialize", {
+      ...(native === "acp" && { protocolVersion: 1, clientCapabilities: {} }),
+      clientInfo: { name: "agentboard2", title: "AgentBoard2", version: "0.0.1" },
+    }, 6000));
+    chat = native === "codex" || init.protocolVersion === 1;
+    if (!chat) detail = "ACP 协议版本不兼容";
+  } catch {
+    detail = "CLI 已安装，未能完成聊天协议握手";
+  } finally { await rpc.close(); }
+  return { installed: true, path, version: await version, chat, detail };
+}

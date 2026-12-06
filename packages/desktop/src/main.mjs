@@ -1,0 +1,198 @@
+import { spawn } from "node:child_process";
+import { closeSync, mkdirSync, openSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, net, protocol, shell } from "electron";
+import { desktopUpdates } from "./updates.mjs";
+
+const appUrl = "agentboard2://desktop";
+const repoApp = fileURLToPath(new URL("../../app/dist", import.meta.url));
+const bundledDaemon = fileURLToPath(new URL("../dist/daemon.cjs", import.meta.url));
+const home = process.env.AGENTBOARD2_HOME || join(homedir(), ".agentboard2");
+
+protocol.registerSchemesAsPrivileged([{
+  scheme: "agentboard2",
+  privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+}]);
+
+function createWindow() {
+  const window = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 860,
+    minHeight: 560,
+    backgroundColor: "#f5f6fa",
+    autoHideMenuBar: true,
+    title: "AgentBoard2",
+    webPreferences: {
+      preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)),
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.on("will-navigate", (event) => event.preventDefault());
+  void window.loadURL(appUrl);
+  return window;
+}
+
+async function findDaemon() {
+  try {
+    const { pid, direct } = JSON.parse(await readFile(join(home, "connection.json"), "utf8"));
+    process.kill(pid, 0);
+    const endpoint = new URL(direct.url);
+    if (endpoint.protocol === "ws:" && endpoint.hostname === "127.0.0.1" && endpoint.pathname === "/ws") {
+      return await daemonResponds(direct) ? direct : undefined;
+    }
+  } catch (error) {
+    if (!["ENOENT", "ESRCH"].includes(error.code)) throw error;
+  }
+  return undefined;
+}
+
+function daemonResponds({ url, token }) {
+  return daemonRequest({ url, token }).then((result) => Boolean(result?.host?.id), () => false);
+}
+
+function daemonRequest({ url, token }, method) {
+  const endpoint = new URL(url);
+  if (endpoint.protocol !== "ws:" || endpoint.hostname !== "127.0.0.1" || endpoint.pathname !== "/ws") {
+    return Promise.reject(new Error("本机 daemon 地址无效"));
+  }
+  return new Promise((done, fail) => {
+    const socket = new WebSocket(url);
+    const timeout = setTimeout(() => finish(undefined, new Error("本机 daemon 无响应")), 1500);
+    function finish(result, error) {
+      clearTimeout(timeout);
+      if (socket.readyState < 2) socket.close();
+      if (error) fail(error);
+      else done(result);
+    }
+    socket.onopen = () => socket.send(JSON.stringify({ id: 0, method: "auth", params: { token } }));
+    socket.onmessage = ({ data }) => {
+      try {
+        const reply = JSON.parse(data);
+        if (reply.error) finish(undefined, new Error(reply.error));
+        else if (reply.id === 0 && reply.result?.host?.id && method) socket.send(JSON.stringify({ id: 1, method, params: {} }));
+        else if (reply.id === (method ? 1 : 0)) finish(reply.result);
+      } catch (error) { finish(undefined, error); }
+    };
+    socket.onerror = socket.onclose = () => finish(undefined, new Error("无法连接本机 daemon"));
+  });
+}
+
+let installingUpdate = false;
+async function stopManagedDaemon() {
+  let saved;
+  try { saved = JSON.parse(await readFile(join(home, "connection.json"), "utf8")); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+  if (!saved?.managedByDesktop || !await daemonResponds(saved.direct)) return;
+  await daemonRequest(saved.direct, "daemon.shutdown");
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try { process.kill(saved.pid, 0); }
+    catch (error) { if (error.code === "ESRCH") return; throw error; }
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  throw new Error("本机 daemon 尚未退出，请稍后重试");
+}
+
+async function ensureDaemon() {
+  if (installingUpdate) throw new Error("正在安装应用更新");
+  const current = await findDaemon();
+  if (current) return current;
+  const daemonPath = app.isPackaged ? join(process.resourcesPath, "daemon.cjs") : bundledDaemon;
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const output = openSync(join(home, "daemon.log"), "a", 0o600);
+  let spawnError;
+  let child;
+  try {
+    child = spawn(process.execPath, [daemonPath], {
+      env: { ...process.env, AGENTBOARD2_HOME: home, AGENTBOARD2_MANAGED_DAEMON: "1", ELECTRON_RUN_AS_NODE: "1" },
+      windowsHide: true,
+      detached: true,
+      stdio: ["ignore", output, output],
+    });
+    child.once("error", (error) => { spawnError = error; });
+    child.unref();
+  } finally {
+    closeSync(output);
+  }
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const connection = await findDaemon();
+    if (connection) return connection;
+    if (spawnError) throw spawnError;
+    if (child.exitCode !== null) break;
+    await new Promise((done) => setTimeout(done, 150));
+  }
+  throw new Error(`本机 daemon 无法启动。请查看 ${join(home, "daemon.log")}`);
+}
+
+function assertRenderer(event) {
+  const sender = new URL(event.senderFrame?.url ?? "about:blank");
+  if (sender.protocol !== "agentboard2:" || sender.hostname !== "desktop" ||
+      event.senderFrame !== event.sender.mainFrame) throw new Error("Untrusted renderer");
+}
+
+let starting;
+void app.whenReady().then(() => {
+  const assets = app.isPackaged ? join(process.resourcesPath, "app") : repoApp;
+  protocol.handle("agentboard2", (request) => {
+    const url = new URL(request.url);
+    if (url.hostname !== "desktop") return new Response(null, { status: 404 });
+    const pathname = decodeURIComponent(url.pathname);
+    const file = resolve(assets, "." + (pathname === "/" || pathname === "" ? "/index.html" : pathname));
+    const within = relative(assets, file);
+    if (!within || isAbsolute(within) || within.startsWith("..")) return new Response(null, { status: 404 });
+    return net.fetch(pathToFileURL(file).toString());
+  });
+  ipcMain.handle("agentboard2:local", (event) => {
+    assertRenderer(event);
+    return starting ??= ensureDaemon().finally(() => { starting = undefined; });
+  });
+  ipcMain.handle("agentboard2:folder", async (event) => {
+    assertRenderer(event);
+    const result = await dialog.showOpenDialog({ properties: ["openDirectory"] });
+    return result.filePaths[0] ?? null;
+  });
+  const broadcast = (channel, value) => {
+    for (const window of BrowserWindow.getAllWindows()) window.webContents.send(channel, value);
+  };
+  const updates = desktopUpdates(app, (value) => broadcast("agentboard2:update-state", value), async () => {
+    installingUpdate = true;
+    try { await stopManagedDaemon(); } catch (error) { installingUpdate = false; throw error; }
+  });
+  const updateMethods = new Map([
+    ["status", updates.status], ["check", updates.check], ["download", updates.download], ["install", updates.install],
+  ]);
+  ipcMain.handle("agentboard2:update", (event, action) => {
+    assertRenderer(event);
+    const method = updateMethods.get(action);
+    if (!method) throw new Error("Unsupported update action");
+    return method();
+  });
+  ipcMain.handle("agentboard2:external", (event, address) => {
+    assertRenderer(event);
+    const url = new URL(address);
+    if (url.protocol !== "https:" || url.username || url.password) throw new Error("Unsupported URL");
+    return shell.openExternal(url.href);
+  });
+  createWindow();
+  if (app.isPackaged && !process.env.AGENTBOARD2_TEST_DESKTOP) {
+    const check = setTimeout(() => void updates.check(), 12_000);
+    app.once("will-quit", () => clearTimeout(check));
+  }
+  if (!globalShortcut.register("Ctrl+Shift+I", () => {
+    const window = BrowserWindow.getAllWindows()[0] ?? createWindow();
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+    const open = () => window.webContents.send("agentboard2:new-task");
+    if (window.webContents.isLoadingMainFrame() || !window.webContents.getURL()) window.webContents.once("did-finish-load", open);
+    else open();
+  })) console.warn("Ctrl+Shift+I is already registered on this host");
+  app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+});
+app.on("will-quit", () => globalShortcut.unregisterAll());
+app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });

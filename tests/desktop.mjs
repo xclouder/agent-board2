@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createRequire } from "node:module";
+import { _electron } from "playwright-core";
+import { BoardClient } from "@agentboard2/client";
+import { readConnection, startDaemon } from "@agentboard2/daemon";
+import { WebSocket } from "ws";
+
+const require = createRequire(import.meta.url);
+const desktop = resolve("packages/desktop");
+const executablePath = process.env.AGENTBOARD2_TEST_DESKTOP || require("electron");
+const home = mkdtempSync(join(tmpdir(), "agentboard2-desktop-"));
+const projectPath = join(home, "checkout");
+mkdirSync(projectPath);
+const localHome = join(home, "local");
+mkdirSync(localHome);
+writeFileSync(join(localHome, "settings.json"), JSON.stringify({ port: 0, name: "Desktop fixture" }));
+const remote = process.env.AGENTBOARD2_TEST_RELAY
+  ? await startDaemon({ home: join(home, "remote"), port: 0, name: "Remote fixture", relay: process.env.AGENTBOARD2_TEST_RELAY })
+  : undefined;
+let app;
+let client;
+let pid;
+const socket = (url) => new WebSocket(url);
+const profile = "--user-data-dir=" + join(home, "profile");
+
+const launch = () => _electron.launch({
+  executablePath,
+  args: process.env.AGENTBOARD2_TEST_DESKTOP ? [profile] : [desktop, profile],
+  env: { ...process.env, AGENTBOARD2_HOME: localHome },
+  timeout: 20_000,
+});
+const wait = (locator) => locator.waitFor({ state: "visible", timeout: 12_000 });
+async function closeApp(application) {
+  const launcher = application.process();
+  const mainPid = await application.evaluate(() => process.pid);
+  await application.evaluate(({ app }) => { setImmediate(() => app.quit()); });
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    try { process.kill(mainPid, 0); } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+      if (launcher?.exitCode === null && launcher.signalCode === null) launcher.kill();
+      return;
+    }
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  throw new Error("Electron main process did not quit");
+}
+
+try {
+  app = await launch();
+  const page = await app.firstWindow();
+  page.on("pageerror", (error) => console.error("Renderer:", error));
+  await wait(page.getByText("1 台在线"));
+  const local = readConnection(localHome);
+  pid = local.pid;
+  client = new BoardClient(local.direct, {}, socket);
+  await client.connect();
+  await client.call("provider.set", {
+    providerId: "codex", config: { command: process.execPath, args: [resolve("tests/fixtures/agent.mjs"), "codex"] },
+  });
+  await page.getByRole("button", { name: "＋ 添加项目", exact: true }).click();
+  await page.getByLabel("项目目录", { exact: true }).fill(projectPath);
+  await page.getByLabel("显示名称（可选）", { exact: true }).fill("UI Checkout");
+  await page.getByRole("button", { name: "添加项目", exact: true }).click();
+  await wait(page.getByRole("button", { name: "UI Checkout", exact: true }));
+
+  await page.getByRole("button", { name: "UI Checkout", exact: true }).click();
+  await wait(page.getByRole("heading", { name: "UI Checkout", exact: true }));
+  assert.equal(await page.getByLabel("全局任务看板", { exact: true }).count(), 0);
+  assert.equal(await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("Ctrl+Shift+I")), true);
+  if (process.platform === "win32") {
+    const mainPid = await app.evaluate(() => process.pid);
+    execFileSync("powershell.exe", ["-NoProfile", "-Command",
+      `$keys = New-Object -ComObject WScript.Shell; if (-not $keys.AppActivate(${mainPid})) { exit 1 }; Start-Sleep -Milliseconds 220; $keys.SendKeys('^+i')`],
+    { windowsHide: true });
+  } else await page.getByRole("button", { name: "新建任务", exact: true }).click();
+  await wait(page.getByLabel("任务标题", { exact: true }));
+  await page.getByLabel("任务标题", { exact: true }).fill("Desktop workflow");
+  await page.getByLabel("任务描述", { exact: true }).fill("Submit the first result");
+  await page.getByRole("button", { name: "加入待办", exact: true }).click();
+  const queued = await client.call("board.get", {});
+  assert.equal(queued.tasks.find(({ title }) => title === "Desktop workflow")?.projectId,
+    queued.projects.find(({ name }) => name === "UI Checkout")?.id);
+  await page.getByRole("button", { name: /全局看板/u }).click();
+  await page.getByRole("button", { name: "Desktop workflow", exact: true }).click();
+  await page.getByRole("button", { name: "启动任务", exact: true }).click();
+  await wait(page.getByText("fixture session", { exact: false }));
+  await page.getByLabel("审核反馈", { exact: true }).fill("Submit the revised result");
+  await page.getByRole("button", { name: "退回继续执行", exact: true }).click();
+  await wait(page.getByText(/fixture session.*Submit the revised result/u));
+  await page.getByRole("button", { name: "验收完成", exact: true }).click();
+  await wait(page.getByRole("button", { name: "关闭页签 Desktop workflow" }));
+  await page.getByRole("button", { name: "＋ 对话", exact: true }).click();
+  await page.getByRole("button", { name: "打开会话", exact: true }).click();
+  await page.getByLabel("继续对话", { exact: true }).fill("Standalone conversation");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await wait(page.getByText(/fixture session.*Standalone conversation/u));
+  await page.getByRole("button", { name: "Desktop workflow", exact: true }).click();
+  await wait(page.getByText(/fixture session.*Submit the revised result/u));
+  if (process.env.AGENTBOARD2_TEST_SCREENSHOT) await page.screenshot({ path: process.env.AGENTBOARD2_TEST_SCREENSHOT });
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await wait(page.getByRole("button", { name: "配置 Codex", exact: true }));
+  await page.getByRole("button", { name: "应用更新", exact: true }).click();
+  await wait(page.getByText(/0\.0\.1/u).last());
+  await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+  await page.getByRole("button", { name: /全局看板/u }).click();
+
+  if (remote) {
+    const remoteClient = new BoardClient(remote.connection.direct, {}, socket);
+    try {
+      await remoteClient.connect();
+      const project = await remoteClient.call("project.add", { path: projectPath, name: "Remote UI Checkout" });
+      await remoteClient.call("task.create", { projectId: project.id, title: "Remote card", description: "Separate machine" });
+    } finally { remoteClient.close(); }
+    await page.getByRole("button", { name: "连接远程机器", exact: true }).click();
+    await page.getByLabel("配对 JSON", { exact: true }).fill(JSON.stringify(remote.connection.pairing));
+    await page.getByRole("button", { name: "连接机器", exact: true }).click();
+    await wait(page.getByText("2 台在线"));
+    await wait(page.getByRole("button", { name: "Remote card", exact: true }));
+    await page.getByRole("button", { name: "Remote UI Checkout", exact: true }).click();
+    await wait(page.getByRole("heading", { name: "Remote UI Checkout", exact: true }));
+    assert.equal(await page.getByRole("button", { name: "Desktop workflow", exact: true }).count(), 0);
+    await page.getByRole("button", { name: /全局看板/u }).click();
+  }
+  await closeApp(app);
+  app = undefined;
+  const snapshot = await client.call("board.get", {});
+  assert.equal(snapshot.tasks.find(({ title }) => title === "Desktop workflow")?.stage, "done");
+  app = await launch();
+  const reopened = await app.firstWindow();
+  await wait(reopened.getByRole("button", { name: "Desktop workflow", exact: true }));
+  if (remote) await wait(reopened.getByRole("button", { name: "Remote card", exact: true }));
+  assert.equal(readConnection(localHome).pid, pid);
+  await reopened.getByRole("button", { name: "UI Checkout", exact: true }).click();
+  await wait(reopened.getByRole("button", { name: "关闭页签 Desktop workflow", exact: true }));
+  await wait(reopened.getByRole("button", { name: "关闭页签 Standalone conversation", exact: true }));
+  await closeApp(app);
+  app = undefined;
+  assert.equal(readConnection(localHome).managedByDesktop, true);
+  assert.equal(await client.call("daemon.shutdown", {}), true);
+  console.log("Desktop workflow passed");
+} catch (error) {
+  console.error(error);
+  throw error;
+} finally {
+  try {
+    if (app) await closeApp(app).catch(() => undefined);
+  } finally {
+    client?.close();
+    await remote?.close();
+    try { process.kill(pid ?? readConnection(localHome).pid); } catch { /* No test daemon to stop. */ }
+    try { await rm(home, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 }); }
+    catch (error) {
+      if (process.platform !== "win32" || !["EPERM", "EBUSY"].includes(error.code)) throw error;
+      console.warn("Windows still holds the isolated Electron test profile:", home);
+    }
+  }
+}

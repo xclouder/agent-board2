@@ -1,0 +1,11 @@
+ref/
+node_modules/
+dist/
+release/
+.expo/
+coverage/
+test-results/
+*.tsbuildinfo
+*.log
+packages/app/android/
+artifacts/

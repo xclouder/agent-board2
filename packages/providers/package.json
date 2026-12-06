@@ -1,0 +1,16 @@
+{
+  "name": "@agentboard2/providers",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "cross-spawn": "^7.0.6",
+    "@agentboard2/protocol": "0.0.1"
+  }
+}

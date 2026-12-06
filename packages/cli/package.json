@@ -1,0 +1,22 @@
+{
+  "name": "@agentboard2/cli",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@agentboard2/client": "0.0.1",
+    "@agentboard2/protocol": "0.0.1",
+    "@agentboard2/daemon": "0.0.1",
+    "commander": "12.1.0",
+    "ws": "^8.18.3"
+  },
+  "bin": {
+    "agentboard2": "./dist/index.js"
+  }
+}

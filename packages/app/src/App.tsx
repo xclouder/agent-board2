@@ -1,0 +1,310 @@
+import { useEffect, useMemo, useState } from "react";
+import { BackHandler, Keyboard, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { stages, type Project, type Stage, type Task } from "@agentboard2/protocol";
+import { ChatWorkspace, preferredProvider } from "./ChatWorkspace";
+import { desktopBridge } from "./connectionStorage";
+import { BoardForm, ChoiceList, type FormName } from "./forms";
+import { SettingsPanel, useReleaseUpdates } from "./SettingsPanel";
+import { Button, Dialog, ErrorText, Field, palette, stageStyle } from "./ui";
+import { useFleet, type Machine } from "./useFleet";
+
+type Scope = { machine: string; project?: string };
+type Selection = { machine: string; task: string };
+type Card = { task: Task; machine: Machine; project?: Project };
+type Fleet = ReturnType<typeof useFleet>;
+
+const date = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+export default function App() {
+  return <SafeAreaProvider><Workspace /></SafeAreaProvider>;
+}
+
+function Workspace() {
+  const fleet = useFleet();
+  const compact = useWindowDimensions().width < 760;
+  const [showProjects, setShowProjects] = useState(false);
+  const [column, setColumn] = useState<Stage>("todo");
+  const [scope, setScope] = useState<Scope>();
+  const [selection, setSelection] = useState<Selection>();
+  const [focus, setFocus] = useState<string>();
+  const [form, setForm] = useState<FormName>();
+  const [settings, setSettings] = useState<"providers" | "updates">();
+  const [filter, setFilter] = useState("");
+  const updates = useReleaseUpdates();
+  useEffect(() => desktopBridge?.onNewTask(() => {
+    setSettings(undefined);
+    setShowProjects(false);
+    setForm("task");
+  }), []);
+  useEffect(() => {
+    if (Platform.OS !== "android" || !scope || form || settings || showProjects) return;
+    const back = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (Keyboard.isVisible()) Keyboard.dismiss();
+      else if (selection) setSelection(undefined);
+      else changeScope();
+      return true;
+    });
+    return () => back.remove();
+  }, [scope, selection, form, settings, showProjects]);
+  const scopedMachine = fleet.machines.find((machine) => machine.key === scope?.machine);
+  const scopedProject = scopedMachine?.snapshot?.projects.find((project) => project.id === scope?.project);
+  const connectedCount = fleet.machines.filter(({ status }) => status === "online").length;
+  const cards = useMemo(() => fleet.machines.flatMap((machine) => {
+    if (scope && scope.machine !== machine.key) return [];
+    return (machine.snapshot?.tasks ?? []).flatMap((task) => {
+      if (scope?.project && scope.project !== task.projectId) return [];
+      const project = machine.snapshot?.projects.find((item) => item.id === task.projectId);
+      const searchable = `${task.title} ${task.description} ${project?.name ?? ""} ${machine.name}`.toLowerCase();
+      return searchable.includes(filter.trim().toLowerCase()) ? [{ task, machine, project }] : [];
+    });
+  }).sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt)), [fleet.machines, scope, filter]);
+
+  function changeScope(next?: Scope, taskId?: string) {
+    setScope(next);
+    setFocus(taskId);
+    setSelection(undefined);
+    setFilter("");
+    setShowProjects(false);
+  }
+
+  function openForm(next: FormName) {
+    setShowProjects(false);
+    setForm(next);
+  }
+
+  function openChat(machine: string, task: Task) {
+    changeScope({ machine, project: task.projectId }, task.id);
+  }
+
+  const navigation = <View style={[styles.rail, compact && styles.compactRail]}>
+      <View style={styles.brand}>
+        <View style={styles.brandIcon}><Text style={styles.brandGlyph}>A</Text></View>
+        <Text style={styles.brandName}>AgentBoard2</Text>
+      </View>
+      <Pressable accessibilityRole="button" onPress={() => changeScope()}
+        style={[styles.navItem, !scope && styles.navCurrent]}>
+        <Text style={styles.navIcon}>▦</Text><Text style={styles.navText}>全局看板</Text>
+      </Pressable>
+      <View style={styles.railHeader}>
+        <Text style={styles.railLabel}>机器与项目</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="连接远程机器" onPress={() => openForm("relay")}>
+          <Text style={styles.railAdd}>＋</Text>
+        </Pressable>
+      </View>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 6, paddingBottom: 12 }}>
+        {fleet.machines.map((machine) => <View key={machine.key}>
+          <Pressable accessibilityRole="button" accessibilityLabel={`机器 ${machine.name}`}
+            style={[styles.navItem, scope?.machine === machine.key && !scope.project && styles.navCurrent]}
+            onPress={() => changeScope({ machine: machine.key })}>
+            <View style={[styles.dot, { backgroundColor: machine.status === "online" ? "#6dd9a8" : "#7d879e" }]} />
+            <Text numberOfLines={1} style={[styles.navText, { flex: 1 }]}>{machine.name}</Text>
+            {machine.status !== "online" && <Text style={styles.offline}>{machine.status === "connecting" ? "连接中" : "离线"}</Text>}
+          </Pressable>
+          {machine.error && <Text numberOfLines={2} style={styles.machineError}>{machine.error}</Text>}
+          {machine.snapshot?.projects.map((project) => <Pressable key={project.id} accessibilityRole="button" accessibilityLabel={project.name}
+            onPress={() => changeScope({ machine: machine.key, project: project.id })}
+            style={[styles.navProject, scope?.machine === machine.key && scope.project === project.id && styles.navCurrent]}>
+            <Text style={styles.projectIcon}>▱</Text>
+            <Text numberOfLines={1} style={styles.projectText}>{project.name}</Text>
+          </Pressable>)}
+        </View>)}
+      </ScrollView>
+      <View style={styles.railFooter}>
+        <Button kind="dark" onPress={() => openForm("project")}>＋ 添加项目</Button>
+        <Button kind="dark" onPress={() => { setShowProjects(false); setSettings("providers"); }}>设置</Button>
+      </View>
+    </View>;
+
+  return <SafeAreaView style={styles.shell}>
+    <StatusBar barStyle="dark-content" />
+    {!compact && navigation}
+    <View style={styles.main}>
+      <View style={[styles.topbar, compact && styles.compactTopbar]}>
+        {compact && <Button label="机器与项目" onPress={() => setShowProjects(true)}>项目</Button>}
+        <Text numberOfLines={1} style={styles.breadcrumb}>
+          {[compact ? "AgentBoard2" : "工作台", scopedMachine?.name, scopedProject?.name].filter(Boolean).join(" / ")}
+        </Text>
+        <View style={styles.connected}>
+          <View style={[styles.dot, { backgroundColor: connectedCount ? "#37a477" : "#8891a5" }]} />
+          <Text style={styles.connectedText}>{connectedCount} 台在线</Text>
+        </View>
+        {scopedProject && <Button label="新建任务" onPress={() => openForm("task")}>{compact ? "＋ 任务" : "＋ 新建任务"}</Button>}
+      </View>
+      {(updates.show || updates.state.kind === "downloaded") && <View style={styles.updateNotice}>
+        <Text style={styles.summary}>AgentBoard2 {updates.state.version} 可用</Text>
+        <Button onPress={() => setSettings("updates")}>查看更新</Button>
+        {updates.show && <Button kind="ghost" onPress={updates.dismiss}>稍后</Button>}
+      </View>}
+      {scopedProject && scopedMachine
+        ? <ChatWorkspace key={`${scopedMachine.key}/${scopedProject.id}`} project={scopedProject}
+          machine={scopedMachine} fleet={fleet} focus={focus} compact={compact} />
+        : <>
+      <View style={[styles.boardHeader, compact && styles.compactBoardHeader]}>
+        <View style={{ flex: 1 }}>
+          <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, compact && styles.compactTitle]}>
+            {scopedProject?.name ?? scopedMachine?.name ?? "全局看板"}
+          </Text>
+          <Text style={styles.summary}>{cards.length} 项任务</Text>
+        </View>
+        <View style={styles.actions}>
+          {!compact && <View style={styles.search}><Field label="筛选任务" value={filter} onChange={setFilter} placeholder="标题或项目" /></View>}
+          {compact && fleet.machines.length === 0
+            ? <Button kind="primary" onPress={() => openForm("relay")}>连接远程机器</Button>
+            : <Button kind="primary" onPress={() => openForm("task")}>＋ 新建任务</Button>}
+        </View>
+      </View>
+      {compact && <View style={styles.tabs}>
+        {stages.map((stage) => <Pressable key={stage} accessibilityRole="button" accessibilityLabel={stageStyle[stage].title}
+          accessibilityState={{ selected: stage === column }} onPress={() => setColumn(stage)}
+          style={[styles.tab, stage === column && { backgroundColor: stageStyle[stage].soft }]}>
+          <Text style={[styles.tabLabel, stage === column && { color: stageStyle[stage].color }]}>
+            {stageStyle[stage].title} {cards.filter(({ task }) => task.stage === stage).length}
+          </Text>
+        </Pressable>)}
+      </View>}
+      <ScrollView horizontal={!compact} style={{ flex: 1 }} contentContainerStyle={[styles.columns, compact && styles.compactColumns]} accessibilityLabel="全局任务看板">
+        {(compact ? [column] : stages).map((stage) => {
+          const theme = stageStyle[stage];
+          const items = cards.filter(({ task }) => task.stage === stage);
+          return <View style={styles.column} key={stage}>
+            <View style={styles.columnHeader}>
+              <View style={[styles.dot, { backgroundColor: theme.color }]} />
+              <Text accessibilityRole="header" style={styles.columnTitle}>{theme.title}</Text>
+              <View style={[styles.count, { backgroundColor: theme.soft }]}>
+                <Text style={[styles.countText, { color: theme.color }]}>{items.length}</Text>
+              </View>
+            </View>
+            <ScrollView nestedScrollEnabled={compact} contentContainerStyle={styles.columnBody}>
+              {items.length ? items.map((item) => <TaskCard key={`${item.machine.key}/${item.task.id}`} item={item}
+                open={() => item.task.stage === "todo"
+                  ? setSelection({ machine: item.machine.key, task: item.task.id })
+                  : openChat(item.machine.key, item.task)} />)
+                : <View style={styles.empty}><Text style={styles.emptyText}>{theme.empty}</Text></View>}
+            </ScrollView>
+          </View>;
+        })}
+      </ScrollView>
+      </>}
+    </View>
+    {showProjects && <Dialog title="机器与项目" close={() => setShowProjects(false)}>{navigation}</Dialog>}
+    {selection && <TodoDetail key={`${selection.machine}/${selection.task}`} selection={selection}
+      fleet={fleet} close={() => setSelection(undefined)} openChat={(task) => openChat(selection.machine, task)} />}
+    {form && <BoardForm kind={form} fleet={fleet} machine={scopedMachine} project={scopedProject} close={() => setForm(undefined)} />}
+    {settings && <SettingsPanel key={settings} fleet={fleet} close={() => setSettings(undefined)}
+      primaryMachine={scopedMachine?.key} updates={updates} initial={settings} />}
+  </SafeAreaView>;
+}
+
+function TaskCard({ item: { task, machine, project }, open }: { item: Card; open(): void }) {
+  const provider = machine.snapshot?.providers.find((value) => value.id === task.providerId);
+  return <Pressable accessibilityRole="button" accessibilityLabel={task.title} onPress={open}
+    style={({ pressed }) => [styles.card, pressed && { backgroundColor: palette.accentSoft }]}>
+    <Text style={styles.cardScope} numberOfLines={1}>{[machine.name, project?.name].filter(Boolean).join(" / ")}</Text>
+    <Text style={styles.cardTitle} numberOfLines={2}>{task.title}</Text>
+    <Text style={styles.cardDescription} numberOfLines={2}>{task.description}</Text>
+    <View style={styles.cardFooter}>
+      {provider ? <Text style={styles.providerTag}>{provider.name}</Text> : <View />}
+      <Text style={styles.cardDate}>{date.format(new Date(task.updatedAt))}</Text>
+    </View>
+    {(task.permission || task.error) && <Text style={styles.cardAttention}>{task.permission ? "等待权限" : "执行遇到问题"}</Text>}
+  </Pressable>;
+}
+
+function TodoDetail({ selection, close, fleet, openChat }: {
+  selection: Selection; close(): void; fleet: Fleet; openChat(task: Task): void;
+}) {
+  const machine = fleet.machines.find(({ key }) => key === selection.machine);
+  const task = machine?.snapshot?.tasks.find(({ id }) => id === selection.task);
+  const providers = machine?.snapshot?.providers.filter(({ enabled }) => enabled) ?? [];
+  const [provider, setProvider] = useState("");
+  const selected = provider || (machine && preferredProvider(machine)?.id);
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  if (!task || !machine) return null;
+  const project = machine.snapshot?.projects.find((item) => item.id === task.projectId);
+  async function start() {
+    if (!selected || !task || !machine) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const client = fleet.clientFor(machine.key);
+      await client.call("task.start", { taskId: task.id, providerId: selected });
+      openChat(task);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <Dialog title={task.title} close={close}>
+    <Text style={styles.cardScope}>{[machine.name, project?.name].filter(Boolean).join(" / ")}</Text>
+    <Text selectable style={styles.cardDescription}>{task.description}</Text>
+    <Text selectable style={styles.cardScope}>{task.cwd}</Text>
+    <Text style={styles.cardScope}>选择 Provider</Text>
+    <ChoiceList options={providers.map(({ id, name }) => ({ id, label: name }))}
+      selected={selected ?? ""} onChange={setProvider} />
+    <ErrorText error={error} />
+    <Button kind="primary" disabled={machine.status !== "online" || busy || !selected}
+      onPress={() => void start()}>启动任务</Button>
+  </Dialog>;
+}
+
+const styles = StyleSheet.create({
+  updateNotice: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 6, backgroundColor: palette.accentSoft },
+  shell: { flex: 1, flexDirection: "row", backgroundColor: palette.canvas },
+  rail: { width: 226, backgroundColor: palette.dark, padding: 14, paddingTop: 19 },
+  compactRail: { width: "100%", height: 410, maxHeight: "76%", paddingTop: 7, borderRadius: 11 },
+  brand: { flexDirection: "row", alignItems: "center", gap: 10, padding: 5, marginBottom: 25 },
+  brandIcon: { backgroundColor: "#8278ee", width: 33, height: 33, borderRadius: 9, alignItems: "center", justifyContent: "center" },
+  brandGlyph: { color: "#ffffff", fontSize: 18, fontWeight: "800" },
+  brandName: { color: palette.onDark, fontWeight: "700", fontSize: 19, letterSpacing: -0.7 },
+  navItem: { flexDirection: "row", minHeight: 38, paddingHorizontal: 10, alignItems: "center", borderRadius: 8, gap: 9 },
+  navCurrent: { backgroundColor: "#333757" },
+  navIcon: { color: "#b7b2ff", fontSize: 17 },
+  navText: { color: palette.onDark, fontSize: 14, fontWeight: "600" },
+  railHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 10, marginTop: 26, marginBottom: 6 },
+  railLabel: { color: palette.darkMuted, fontWeight: "600", fontSize: 12 },
+  railAdd: { color: "#c5c0ff", fontWeight: "700", fontSize: 22 },
+  dot: { width: 8, height: 8, borderRadius: 4, flexShrink: 0 },
+  offline: { color: palette.darkMuted, fontSize: 10 },
+  machineError: { color: palette.darkMuted, paddingLeft: 14, fontSize: 11 },
+  navProject: { flexDirection: "row", paddingHorizontal: 10, alignItems: "center", marginLeft: 9, borderRadius: 8, minHeight: 34, gap: 8 },
+  projectIcon: { color: "#aea8fb", fontSize: 16 },
+  projectText: { color: "#d6daf0", fontSize: 13, flex: 1 },
+  railFooter: { gap: 8, paddingTop: 13, borderTopWidth: 1, borderTopColor: "#333a58" },
+  main: { flex: 1, minWidth: 0 },
+  topbar: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 25, height: 59, borderBottomWidth: 1, borderBottomColor: palette.edge, backgroundColor: palette.paper },
+  compactTopbar: { paddingHorizontal: 13, height: 54, gap: 10 },
+  breadcrumb: { color: palette.secondary, fontWeight: "600", fontSize: 13, flex: 1, paddingRight: 12 },
+  connected: { flexDirection: "row", alignItems: "center", gap: 7 },
+  connectedText: { color: palette.secondary, fontSize: 13 },
+  boardHeader: { flexDirection: "row", alignItems: "flex-end", gap: 16, padding: 24, paddingBottom: 20 },
+  compactBoardHeader: { padding: 14, paddingTop: 17, paddingBottom: 12, gap: 9 },
+  title: { fontSize: 34, color: palette.ink, fontWeight: "700", letterSpacing: -1.2 },
+  compactTitle: { fontSize: 26, letterSpacing: -0.5 },
+  summary: { fontSize: 13, marginTop: 4, color: palette.secondary },
+  actions: { alignItems: "flex-end", flexDirection: "row", gap: 10, paddingBottom: 2 },
+  search: { width: 190 },
+  columns: { gap: 12, paddingHorizontal: 24, paddingBottom: 22, flexGrow: 1 },
+  compactColumns: { paddingHorizontal: 13, paddingBottom: 13 },
+  tabs: { flexDirection: "row", gap: 4, paddingHorizontal: 13, marginBottom: 11 },
+  tab: { flex: 1, minHeight: 43, justifyContent: "center", alignItems: "center", backgroundColor: palette.paper, borderRadius: 8 },
+  tabLabel: { fontSize: 12, fontWeight: "700", color: palette.secondary },
+  column: { backgroundColor: "#eef0f6", flex: 1, minWidth: 216, borderRadius: 12, borderWidth: 1, borderColor: "#e5e8f2" },
+  columnHeader: { flexDirection: "row", marginHorizontal: 13, height: 50, alignItems: "center", gap: 8 },
+  columnTitle: { fontSize: 15, fontWeight: "700", color: palette.ink, flex: 1 },
+  count: { borderRadius: 6, paddingHorizontal: 6, paddingVertical: 3, minWidth: 21, alignItems: "center" },
+  countText: { fontSize: 12, fontWeight: "700" },
+  columnBody: { gap: 8, paddingHorizontal: 9, paddingBottom: 12 },
+  empty: { borderColor: "#d9dfec", borderStyle: "dashed", borderWidth: 1, borderRadius: 9, minHeight: 87, alignItems: "center", justifyContent: "center" },
+  emptyText: { fontSize: 12, color: palette.muted },
+  card: { backgroundColor: palette.paper, borderWidth: 1, borderColor: "#e0e5ef", borderRadius: 9, padding: 13, gap: 7 },
+  cardScope: { color: palette.muted, fontSize: 12 },
+  cardTitle: { color: palette.ink, fontWeight: "700", fontSize: 15, lineHeight: 20 },
+  cardDescription: { color: palette.secondary, fontSize: 13, lineHeight: 19 },
+  cardFooter: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 3 },
+  providerTag: { backgroundColor: palette.accentSoft, color: palette.accent, paddingVertical: 4, paddingHorizontal: 7, borderRadius: 5, fontWeight: "600", fontSize: 11 },
+  cardDate: { color: palette.muted, fontSize: 11 },
+  cardAttention: { color: "#905219", fontSize: 11, fontWeight: "600" },
+});
