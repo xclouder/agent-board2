@@ -1,0 +1,182 @@
+import { useEffect, useState } from "react";
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import type { BoardClient } from "@agentboard2/client";
+import type { AgentOption, ProviderInfo, Results } from "@agentboard2/protocol";
+import { ComposerIcon, ProviderIcon } from "./ComposerIcons";
+import { ComposerPopover } from "./ComposerPopover";
+import { ErrorText, palette } from "./ui";
+
+const isModel = ({ category, id }: AgentOption) => category === "model" || id === "model";
+
+interface PickerProps {
+  provider: ProviderInfo;
+  providers: ProviderInfo[];
+  options: AgentOption[];
+  selectedModel?: string;
+  client: BoardClient | undefined;
+  canList?: boolean;
+  canSwitch?: boolean;
+  disabled: boolean;
+  select(option: string, value: string): Promise<void>;
+  changeProvider(providerId: string, model?: string): Promise<void>;
+}
+
+export function ModelPicker(props: PickerProps) {
+  const model = props.options.find(isModel);
+  const selected = model?.current ?? props.selectedModel;
+  const label = model?.choices.find(({ id }) => id === selected)?.label ?? selected ?? "选择模型";
+  return <ComposerPopover label="选择模型" width={416} height={360} disabled={props.disabled}
+    triggerStyle={styles.trigger} trigger={<>
+      <ProviderIcon id={props.provider.id} label={props.provider.name} />
+      <Text numberOfLines={1} style={styles.triggerLabel}>{label}</Text>
+      <Text numberOfLines={1} style={styles.triggerProvider}>· {props.provider.name}</Text>
+      <ComposerIcon name="chevron" size={13} />
+    </>}>
+    {(close) => <ModelMenu {...props} close={close} />}
+  </ComposerPopover>;
+}
+
+function ModelMenu({ provider, providers, options, selectedModel, client, canList, canSwitch, select, changeProvider, close }: PickerProps & {
+  close(): void;
+}) {
+  const available = providers.filter((item) => item.id === provider.id || (canSwitch && item.enabled && item.detection?.chat !== false));
+  const [browsing, setBrowsing] = useState(provider.id);
+  const [search, setSearch] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const [choice, setChoice] = useState<string>();
+  const [catalog, setCatalog] = useState<Results["provider.models"]>();
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  const [catalogError, setCatalogError] = useState<string>();
+  const target = available.find(({ id }) => id === browsing) ?? provider;
+  const currentProvider = target.id === provider.id;
+  const model = currentProvider ? options.find(isModel) : undefined;
+
+  useEffect(() => {
+    if (model?.choices.length || !canList || !client) return;
+    let live = true;
+    setCatalog(undefined);
+    setCatalogError(undefined);
+    setLoading(true);
+    void client.call("provider.models", { providerId: target.id }).then(
+      (result) => { if (live) setCatalog(result); },
+      (err: unknown) => { if (live) setCatalogError(err instanceof Error ? err.message : String(err)); },
+    ).finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [target.id, client, canList, model?.choices.length]);
+
+  const models = model?.choices.length ? model : catalog;
+  const chosen = currentProvider ? model?.current ?? selectedModel ?? catalog?.current : choice ?? catalog?.current;
+  const term = search.trim().toLowerCase();
+  const matches = models?.choices.filter(({ id, label }) => !term || id.toLowerCase().includes(term) || label.toLowerCase().includes(term)) ?? [];
+  const visible = term || expanded ? matches : matches.slice(0, 4);
+  const adjustments = currentProvider ? options.filter((option) => !isModel(option) && option.choices.length) : [];
+  const searchLabel = `搜索 ${target.name} 模型`;
+
+  async function apply(action: () => Promise<void>, dismiss: boolean) {
+    setSaving(true);
+    setError(undefined);
+    try {
+      await action();
+      if (dismiss) close();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally { setSaving(false); }
+  }
+
+  return <>
+    <ScrollView horizontal accessibilityRole="tablist" style={styles.tabs} contentContainerStyle={styles.tabContent}
+      showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+      {available.map((item) => <Pressable key={item.id} accessibilityRole="tab" accessibilityLabel={item.name}
+        accessibilityState={{ selected: item.id === target.id }} disabled={saving}
+        style={({ pressed }) => [styles.tab, pressed && styles.hover, item.id === target.id && styles.activeTab]}
+        onPress={() => {
+          if (item.id === target.id) return;
+          setBrowsing(item.id);
+          setSearch("");
+          setExpanded(false);
+          setChoice(undefined);
+          setCatalog(undefined);
+          setCatalogError(undefined);
+          setError(undefined);
+          setLoading(Boolean(canList));
+        }}>
+        <ProviderIcon id={item.id} label={item.name} size={17} />
+      </Pressable>)}
+    </ScrollView>
+    <View style={styles.search}>
+      <ComposerIcon name="search" size={16} />
+      <TextInput accessibilityLabel={searchLabel} placeholder={`${searchLabel}…`} placeholderTextColor={palette.muted}
+        autoFocus={Platform.OS === "web"} autoCorrect={false} autoCapitalize="none" value={search} onChangeText={setSearch} style={[styles.searchField, Platform.OS === "web" && { outlineWidth: 0 }]} />
+    </View>
+    <ScrollView style={styles.list} contentContainerStyle={styles.listInner} keyboardShouldPersistTaps="handled">
+      {visible.map(({ id, label }) => <Pressable key={id} accessibilityRole="menuitem" accessibilityLabel={label}
+        accessibilityState={{ selected: id === chosen }} disabled={saving}
+        style={({ pressed }) => [styles.row, id === chosen && styles.selected, pressed && styles.hover]}
+        onPress={() => {
+          if (!currentProvider) setChoice(id);
+          else if (id === chosen && model?.current) close();
+          else void apply(() => select(model?.id ?? "model", id), true);
+        }}>
+        <Text style={styles.label}>{label}</Text>
+        {id === chosen && <ComposerIcon name="check" size={15} />}
+      </Pressable>)}
+      {!term && !expanded && matches.length > 4 && <Pressable accessibilityRole="button" style={styles.row}
+        onPress={() => setExpanded(true)}>
+        <Text style={styles.label}>更多模型 ({matches.length - 4})</Text>
+        <ComposerIcon name="chevron" size={15} />
+      </Pressable>}
+      {!visible.length && (loading && !model?.choices.length ? <ActivityIndicator size="small" color={palette.accent} style={styles.empty} />
+        : <Text style={styles.empty}>{term ? "没有匹配的模型" : catalogError ?? "此 Provider 暂未返回可选模型"}</Text>)}
+    </ScrollView>
+    {adjustments.length > 0 && <ScrollView style={styles.adjustments} keyboardShouldPersistTaps="handled">
+      {adjustments.map((option) => <View key={option.id} accessibilityLabel={option.label} style={styles.adjustment}>
+        {option.choices.map(({ id, label }) => <Pressable key={id} accessibilityRole="button"
+          accessibilityLabel={`${option.label} ${label}`} accessibilityState={{ selected: id === option.current }} disabled={saving}
+          style={({ pressed }) => [styles.pill, id === option.current && styles.activePill, pressed && styles.hover]}
+          onPress={() => { if (id !== option.current) void apply(() => select(option.id, id), false); }}>
+          <Text style={[styles.pillText, id === option.current && styles.activePillText]}>{label}</Text>
+        </Pressable>)}
+      </View>)}
+    </ScrollView>}
+    {error && <View style={styles.error}><ErrorText error={error} /></View>}
+    {!currentProvider && <View style={styles.footer}>
+      <Pressable accessibilityRole="button" disabled={saving || loading} style={[styles.switch, (saving || loading) && { opacity: 0.5 }]}
+        onPress={() => void apply(() => changeProvider(target.id, chosen), true)}>
+        <Text style={styles.switchText}>切换到 {target.name}</Text>
+      </Pressable>
+    </View>}
+  </>;
+}
+
+const styles = StyleSheet.create({
+  trigger: { paddingHorizontal: 7, maxWidth: 280 },
+  triggerLabel: { color: palette.ink, fontSize: 13, fontWeight: "600", flexShrink: 1 },
+  triggerProvider: { color: palette.muted, fontSize: 12, flexShrink: 2 },
+  tabs: { flexGrow: 0, flexShrink: 0, borderBottomWidth: 1, borderColor: palette.edge },
+  tabContent: { paddingHorizontal: 6, gap: 1 },
+  tab: { width: 35, height: 35, alignItems: "center", justifyContent: "center", borderBottomWidth: 2, borderColor: "transparent" },
+  activeTab: { borderColor: palette.accent },
+  hover: { backgroundColor: palette.canvas },
+  search: { flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 11, borderBottomWidth: 1, borderColor: palette.edge },
+  searchField: { flex: 1, minHeight: 36, paddingVertical: 0, paddingHorizontal: 0, fontSize: 13, color: palette.ink,
+    ...Platform.select({ web: { outlineColor: palette.accent, outlineOffset: -2 } }) },
+  list: { minHeight: 58, maxHeight: 222, flexGrow: 0, flexShrink: 1 },
+  listInner: { padding: 4, gap: 2 },
+  row: { minHeight: 29, paddingHorizontal: 8, paddingVertical: 4, flexDirection: "row", borderRadius: 6,
+    alignItems: "center", justifyContent: "space-between", gap: 6 },
+  selected: { backgroundColor: palette.accentSoft },
+  label: { fontSize: 13, color: palette.ink, fontWeight: "600", flexShrink: 1 },
+  empty: { color: palette.muted, fontSize: 12, padding: 9 },
+  adjustments: { maxHeight: 92, flexGrow: 0, flexShrink: 0, borderTopWidth: 1, borderColor: palette.edge },
+  adjustment: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", paddingHorizontal: 7, paddingVertical: 4, gap: 2 },
+  pill: { borderRadius: 5, paddingHorizontal: 5, paddingVertical: 4 },
+  pillText: { fontSize: 12, color: palette.muted },
+  activePill: { backgroundColor: palette.accentSoft },
+  activePillText: { color: palette.accent, fontWeight: "700" },
+  footer: { flexDirection: "row", justifyContent: "flex-end", padding: 7, borderTopWidth: 1, borderColor: palette.edge },
+  switch: { backgroundColor: "#26823a", paddingVertical: 5, paddingHorizontal: 9, borderRadius: 7 },
+  switchText: { color: "#fff", fontSize: 12, fontWeight: "700" },
+  error: { padding: 4 },
+});

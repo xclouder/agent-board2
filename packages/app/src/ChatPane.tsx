@@ -7,7 +7,9 @@ import { FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleS
 import type { AgentQuestion, ChatAttachment, ConversationPage, Message, ProviderApproval, QueuedMessage, Results, Task } from "@agentboard2/protocol";
 import { AttachmentPreview, ChatMessage } from "./ChatTranscript";
 import { chooseAttachments, emptyDraft, readDraft, writeDraft, type Draft, type StoredDraft } from "./chatDrafts";
-import { ChoiceList } from "./forms";
+import { ComposerIcon, ComposerIconButton, ContextUsageButton, iconTarget } from "./ComposerIcons";
+import { ComposerPopover } from "./ComposerPopover";
+import { ModelPicker } from "./ModelPicker";
 import { PromptField, type PromptFieldHandle } from "./PromptField";
 import { Button, Dialog, ErrorText, Field, palette, Pending, stageStyle } from "./ui";
 import type { Machine, useFleet } from "./useFleet";
@@ -67,8 +69,6 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
   const [rename, setRename] = useState<string>();
   const [menu, setMenu] = useState(false);
   const [splitDirection, setSplitDirection] = useState<Split>();
-  const [option, setOption] = useState<string>();
-  const [approval, setApproval] = useState(false);
   const [goalEdit, setGoalEdit] = useState<string>();
   const [usage, setUsage] = useState(false);
   const [handoff, setHandoff] = useState(false);
@@ -146,12 +146,16 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
   }, [machine.key, task.id, online, modern]);
 
   useEffect(() => {
+    controlsRequested.current = false;
+  }, [machine.key, task.id, task.providerId, online]);
+
+  useEffect(() => {
     if (!online || task.active || terminal || !canReply || controlsRequested.current) return;
     controlsRequested.current = true;
     void calls.current.clientFor(machine.key).call("chat.controls", { taskId: task.id }).catch(() => {
       controlsRequested.current = false;
     });
-  }, [machine.key, task.id, online, task.active, terminal, canReply]);
+  }, [machine.key, task.id, task.providerId, online, task.active, terminal, canReply]);
 
   const mentionQuery = mention?.[1];
   useEffect(() => {
@@ -475,42 +479,59 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
         <PromptField ref={prompt} label={task.stage === "review" ? "审核反馈" : "继续对话"} value={draft.text}
           change={(text) => { setDraft((current) => ({ ...current, text })); setRecall(undefined); }}
           caret={setCaret} keys={keys} receive={(files) => void act(async () => append(await browserAttachments(files)))} />
-        <View style={styles.actions}>
-          <Button kind="ghost" disabled={!loaded || draft.attachments.length >= 3}
-            onPress={() => void act(async () => append(await chooseAttachments()))}>＋ 附件</Button>
-          {(controls?.options ?? []).slice(0, compact ? 2 : 4).map((item) => <Button key={item.id} kind="ghost"
-            disabled={!online || task.active} onPress={() => setOption(item.id)}>
-            {item.choices.find(({ id }) => id === item.current)?.label ?? item.label} ▾
-          </Button>)}
-          {modern && <Button kind="ghost" disabled={!online || task.active} onPress={() => setApproval(true)}>权限 ▾</Button>}
-          {modern && controls?.goal === null && <Button kind="ghost" onPress={() => setGoalEdit("")}>目标</Button>}
-          {(controls?.context || controls?.usage?.length) ? <Button kind="ghost" label="上下文和账号用量"
-            onPress={() => setUsage(true)}>{controls.context
-              ? `${Math.min(100, Math.round(controls.context.used / (controls.context.total || 1) * 100))}%`
-              : "用量"}</Button> : null}
-          <View style={{ flex: 1 }} />
-          {task.active && hasDraft && <Button kind="ghost" disabled={!online || busy} onPress={stop}>停止</Button>}
+        <View style={styles.composerToolbar}>
+          <ComposerIconButton icon="plus" label="添加附件" disabled={!loaded || busy || draft.attachments.length >= 3}
+            onPress={() => void act(async () => append(await chooseAttachments()))} />
+          {modern && <ComposerPopover label="访问权限" width={212} height={244} align="start" triggerStyle={iconTarget}
+            trigger={<ComposerIcon name="shield" />} disabled={!online || busy || task.active}>
+            {(close) => <ScrollView style={styles.accessMenu} keyboardShouldPersistTaps="handled">
+              {approvalModes.map(({ id, label }) => {
+                const selected = id === (task.chatApproval ?? provider?.approval ?? "own");
+                return <Pressable key={id} accessibilityRole="menuitem" accessibilityState={{ selected }}
+                  disabled={busy} style={({ pressed }) => [styles.accessRow, (selected || pressed) && styles.accessActive]}
+                  onPress={() => void act(async () => {
+                    await client().call("chat.approval", { taskId: task.id, approval: id });
+                    close();
+                  })}>
+                  <Text style={styles.label}>{label}</Text>
+                  {selected && <ComposerIcon name="check" size={15} />}
+                </Pressable>;
+              })}
+              {task.chatApproval && <Pressable accessibilityRole="menuitem" disabled={busy} style={styles.accessRow}
+                onPress={() => void act(async () => {
+                  await client().call("chat.approval", { taskId: task.id, approval: null });
+                  close();
+                })}>
+                <Text style={styles.label}>恢复 Provider 默认</Text>
+              </Pressable>}
+              <ErrorText error={error} />
+            </ScrollView>}
+          </ComposerPopover>}
+          <View style={styles.toolbarSpace} />
+          {provider && <ModelPicker provider={provider} providers={machine.snapshot?.providers ?? []}
+            options={controls?.options ?? []} selectedModel={task.selectedOptions?.model}
+            client={online ? fleet.connectedClient(machine.key) : undefined}
+            canList={machine.snapshot?.capabilities?.providerModels} canSwitch={machine.snapshot?.capabilities?.chatProviderSwitch}
+            disabled={!online || busy || task.active}
+            select={async (option, value) => { await client().call("chat.option", { taskId: task.id, option, value }); }}
+            changeProvider={async (providerId, model) => {
+              await client().call("chat.switchProvider", { taskId: task.id, providerId, model });
+            }} />}
+          {(controls?.context || controls?.usage?.length) ? <ContextUsageButton
+            percent={controls.context ? Math.max(0, Math.min(100, Math.round(controls.context.used / (controls.context.total || 1) * 100))) : undefined}
+            onPress={() => setUsage(true)} /> : null}
+          {task.active && hasDraft && <ComposerIconButton icon="stop" label="停止" disabled={!online || busy} onPress={stop} />}
           {task.active && !hasDraft
-            ? <Button kind="primary" disabled={!online || busy} onPress={stop}>停止</Button>
-            : <Button kind="primary" disabled={!online || !loaded || busy || !hasDraft} onPress={() => send()}>
-              {task.active ? "加入队列" : task.stage === "review" ? "退回继续执行" : "发送消息"}</Button>}
-          {task.stage === "review" && !task.active && <Button disabled={!online || busy}
-            onPress={() => void act(() => client().call("task.finish", { taskId: task.id }))}>验收完成</Button>}
+            ? <ComposerIconButton icon="stop" label="停止" primary disabled={!online || busy} onPress={stop} />
+            : <ComposerIconButton icon="send" primary disabled={!online || !loaded || busy || !hasDraft}
+              label={task.active ? "加入队列" : task.stage === "review" ? "退回继续执行" : "发送消息"} onPress={() => send()} />}
         </View>
       </View>}
+      {!terminal && canReply && task.stage === "review" && !task.active && !task.permission &&
+        <View style={styles.reviewActions}><Button disabled={!online || busy}
+          onPress={() => void act(() => client().call("task.finish", { taskId: task.id }))}>验收完成</Button></View>}
       {!modern && task.active && !terminal && !task.permission && <Button disabled={!online || busy} onPress={stop}>停止</Button>}
     </View>
-    {approval && <Dialog title="会话权限" close={() => setApproval(false)}>
-      <ChoiceList options={approvalModes} selected={task.chatApproval ?? provider?.approval ?? "own"} onChange={(value) => void act(async () => {
-        await client().call("chat.approval", { taskId: task.id, approval: value as ProviderApproval });
-        setApproval(false);
-      })} />
-      {task.chatApproval && <Button onPress={() => void act(async () => {
-        await client().call("chat.approval", { taskId: task.id, approval: null });
-        setApproval(false);
-      })}>恢复 Provider 默认</Button>}
-      <ErrorText error={error} />
-    </Dialog>}
     {goalEdit !== undefined && <Dialog title="会话目标" close={() => setGoalEdit(undefined)}>
       <Field label="目标" value={goalEdit} onChange={setGoalEdit} multiline />
       <View style={styles.actions}>
@@ -563,6 +584,8 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
     {menu && <Dialog title="会话操作" close={() => setMenu(false)}>
       <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ gap: 6 }}>
         <Button label="重命名会话" onPress={() => { setMenu(false); setRename(task.title); }}>重命名</Button>
+        {modern && controls?.goal !== undefined && canReply && !terminal && <Button disabled={!online || busy}
+          onPress={() => { setMenu(false); setGoalEdit(controls.goal?.objective ?? ""); }}>会话目标</Button>}
         {modern && <Button disabled={!online || busy} onPress={() => void act(async () => {
           const info = await client().call("chat.session.info", { taskId: task.id });
           if (!info.id) throw new Error("Agent 尚未启动");
@@ -602,7 +625,6 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
           <Button onPress={() => { setMenu(false); setSplitDirection("right"); }}>向右分屏</Button>
           <Button onPress={() => { setMenu(false); setSplitDirection("down"); }}>向下分屏</Button>
         </View>}
-        {(controls?.options ?? []).length > 0 && <Button onPress={() => { setMenu(false); setOption("*"); }}>模型与选项</Button>}
         <View style={styles.actions}><Text style={[styles.hint, { flex: 1 }]}>消息字号</Text>
           {[-1, 1].map((delta) => <Button key={delta} onPress={() => {
             const next = Math.min(20, Math.max(12, textSize + delta));
@@ -620,18 +642,6 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
           setSplitDirection(undefined);
         }}>{row.title}</Button>)}
       </ScrollView>
-    </Dialog>}
-    {option && <Dialog title="Agent 会话选项" close={() => setOption(undefined)}>
-      <ScrollView style={{ maxHeight: 390 }}>
-        {(controls?.options ?? []).filter(({ id }) => option === "*" || id === option).map((item) =>
-          <View key={item.id} style={{ paddingBottom: 10, gap: 5 }}><Text style={styles.label}>{item.label}</Text>
-            <ChoiceList options={item.choices} selected={item.current ?? ""} onChange={(value) => void act(async () => {
-              await client().call("chat.option", { taskId: task.id, option: item.id, value });
-              if (option !== "*") setOption(undefined);
-            })} />
-          </View>)}
-      </ScrollView>
-      <ErrorText error={error} />
     </Dialog>}
     {rename !== undefined && <Dialog title="重命名会话" close={() => setRename(undefined)}>
       <Field label="会话名称" value={rename} onChange={setRename} />
@@ -698,7 +708,14 @@ const styles = StyleSheet.create({
   transcript: { paddingHorizontal: 14, paddingVertical: 10, gap: 10 },
   overlay: { paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1, borderColor: palette.edge },
   composer: { padding: 8, gap: 6, backgroundColor: palette.paper, borderTopWidth: 1, borderColor: palette.edge },
-  promptBox: { borderWidth: 1, borderColor: palette.edge, borderRadius: 12, padding: 6, gap: 5 },
+  promptBox: { borderWidth: 1, borderColor: palette.edge, borderRadius: 14, padding: 6, gap: 2 },
+  composerToolbar: { flexDirection: "row", alignItems: "center", gap: 2 },
+  toolbarSpace: { flex: 1, minWidth: 2 },
+  reviewActions: { alignItems: "flex-end" },
+  accessMenu: { padding: 5, maxHeight: 230, flexGrow: 0, flexShrink: 1 },
+  accessRow: { minHeight: 32, paddingHorizontal: 8, alignItems: "center", justifyContent: "space-between",
+    flexDirection: "row", borderRadius: 6 },
+  accessActive: { backgroundColor: palette.accentSoft },
   attachment: { flexDirection: "row", borderRadius: 6, backgroundColor: palette.canvas },
   dock: { borderWidth: 1, borderColor: palette.edge, borderRadius: 9, padding: 6, gap: 5 },
   row: { padding: 5, borderBottomWidth: 1, borderColor: palette.edge },

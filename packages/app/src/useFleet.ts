@@ -206,5 +206,5 @@ export function useFleet() {
     seen.add(id);
     return true;
   });
-  return { machines: visible, conversations, addPair, removePair, storageReady, storageError, clientFor, openTask, loadHistory };
+  return { machines: visible, conversations, addPair, removePair, storageReady, storageError, clientFor, connectedClient: (key: string) => clients.current.get(key), openTask, loadHistory };
 }
