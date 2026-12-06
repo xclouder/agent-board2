@@ -127,9 +127,10 @@ try {
   await page.getByRole("button", { name: "停止", exact: true }).click();
   await page.getByRole("button", { name: "继续发送", exact: true }).click();
   await wait(page.getByText(/fixture session.*Queued from the composer/u));
+  await wait(page.getByLabel("继续对话", { exact: true }));
+  if (process.env.AGENTBOARD2_TEST_SCREENSHOT) await page.screenshot({ path: process.env.AGENTBOARD2_TEST_SCREENSHOT });
   await page.getByRole("button", { name: "Desktop workflow", exact: true }).click();
   await wait(page.getByText(/fixture session.*Submit the revised result/u));
-  if (process.env.AGENTBOARD2_TEST_SCREENSHOT) await page.screenshot({ path: process.env.AGENTBOARD2_TEST_SCREENSHOT });
   const nativeId = "a6d68b50-5564-43e5-ace6-c96b7cfaf3e9";
   writeFileSync(join(projectPath, `.agentboard-fixture-${nativeId}`), "created");
   writeFileSync(join(projectPath, ".agentboard-native-history.json"), JSON.stringify([
@@ -212,7 +213,16 @@ try {
   await closeApp(app);
   app = undefined;
   assert.equal(readConnection(localHome).managedByDesktop, true);
-  assert.equal(await client.call("daemon.shutdown", {}), true);
+  const deadline = Date.now() + 15_000;
+  let stopped = false;
+  while (!stopped) {
+    try { stopped = await client.call("daemon.shutdown", {}); }
+    catch (error) {
+      if (Date.now() >= deadline || !/正在运行的 Agent/u.test(error.message)) throw error;
+      await new Promise((done) => setTimeout(done, 300));
+    }
+    assert.equal(stopped, true);
+  }
   console.log("Desktop workflow passed");
 } catch (error) {
   console.error(error);

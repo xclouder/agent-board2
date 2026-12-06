@@ -113,8 +113,8 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         ]);
       return structuredClone(controls);
     }
-    async function nativeTail(threadId: string): Promise<string | null> {
-      const answer = record(await rpc.request("thread/turns/list", { threadId, sortDirection: "desc", limit: 1 }));
+    async function nativeTail(threadId: string, connection = rpc): Promise<string | null> {
+      const answer = record(await connection.request("thread/turns/list", { threadId, sortDirection: "desc", limit: 1 }));
       if (!Array.isArray(answer.data)) throw new Error("Provider 未返回原生会话历史");
       const tail = record(answer.data[0]).id;
       if (typeof tail === "string") return tail;
@@ -161,14 +161,19 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         return expectedTurnId;
       },
       async fork(lastTurnId) {
-        const forked = record(record(await rpc.request("thread/fork", {
-          threadId: id, cwd: launch.cwd, excludeTurns: true,
-          ...(lastTurnId && { lastTurnId }), ...(selectedModel && { model: selectedModel }),
-          ...(selectedEffort && { reasoningEffort: selectedEffort }),
-        })).thread);
-        if (typeof forked.id !== "string" || !forked.id || forked.id === id) throw new Error("Provider 未创建新会话");
-        if (lastTurnId && await nativeTail(forked.id) !== lastTurnId) throw new Error("Provider 未复制到选中的轮次");
-        return forked.id;
+        // Fork creates a writer lease in the process that requested it.
+        const copier = new JsonRpcProcess(launch, false, signal);
+        try {
+          await initializeCodex(copier);
+          const forked = record(record(await copier.request("thread/fork", {
+            threadId: id, cwd: launch.cwd, excludeTurns: true, threadSource: "user",
+            ...(lastTurnId && { lastTurnId }), ...(selectedModel && { model: selectedModel }),
+            ...(selectedEffort && { reasoningEffort: selectedEffort }),
+          })).thread);
+          if (typeof forked.id !== "string" || !forked.id || forked.id === id) throw new Error("Provider 未创建新会话");
+          if (lastTurnId && await nativeTail(forked.id, copier) !== lastTurnId) throw new Error("Provider 未复制到选中的轮次");
+          return forked.id;
+        } finally { await copier.close(); }
       },
       async rewind(beforeTurnId) {
         if (activeTurn || !controls.rewind) throw new Error("此会话当前无法回退");

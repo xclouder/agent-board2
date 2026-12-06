@@ -11,7 +11,6 @@ let turnId;
 let turn;
 let permission;
 let goal = null;
-const turns = new Map();
 
 if (process.argv.includes("--login")) {
   console.log("https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=fixture");
@@ -23,6 +22,13 @@ function send(payload) { console.log(JSON.stringify({ ...wire, ...payload })); }
 function respond(id, result) { send({ id, result }); }
 function notify(method, params) { send({ method, params }); }
 function sessionPath(id) { return join(process.cwd(), `.agentboard-fixture-${id}`); }
+function readTurns(id) {
+  try { return JSON.parse(readFileSync(sessionPath(id) + ".turns", "utf8")); }
+  catch { return []; }
+}
+function saveTurns(id, state) {
+  writeFileSync(sessionPath(id) + ".turns", JSON.stringify(state));
+}
 
 function reply(prompt) {
   if (provider === "codebuddy" && prompt.startsWith("Refusal fixture")) {
@@ -112,18 +118,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "thread/fork": {
       const idForFork = randomUUID();
       writeFileSync(sessionPath(idForFork), "created");
-      const source = turns.get(params.threadId) ?? [];
+      const source = readTurns(params.threadId);
       const cut = params.lastTurnId ? source.indexOf(params.lastTurnId) + 1 : source.length;
-      turns.set(idForFork, source.slice(0, cut));
+      saveTurns(idForFork, source.slice(0, cut));
       respond(id, { thread: { id: idForFork, historyMode: "paginated" } });
       break;
     }
     case "thread/turns/list":
-      respond(id, { data: (turns.get(params.threadId) ?? []).slice().reverse().slice(0, params.limit).map((id) => ({ id })) });
+      respond(id, { data: (readTurns(params.threadId)).slice().reverse().slice(0, params.limit).map((id) => ({ id })) });
       break;
     case "thread/revert": {
-      const source = turns.get(params.threadId) ?? [];
-      turns.set(params.threadId, source.slice(0, source.indexOf(params.beforeTurnId)));
+      const source = readTurns(params.threadId);
+      saveTurns(params.threadId, source.slice(0, source.indexOf(params.beforeTurnId)));
       respond(id, { thread: { id: params.threadId } });
       break;
     }
@@ -170,7 +176,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (codex && params.threadId !== sessionId || !codex && params.sessionId !== sessionId) process.exit(2);
       turn = id;
       turnId = randomUUID();
-      if (codex) turns.set(sessionId, [...(turns.get(sessionId) ?? []), turnId]);
+      if (codex) saveTurns(sessionId, [...readTurns(sessionId), turnId]);
       const prompt = (params.input ?? params.prompt)[0].text;
       if (codex) respond(id, { turn: { id: turnId } });
       if (prompt.startsWith("Wait forever")) break;
