@@ -22,7 +22,7 @@ npm run cli -- project add /path/to/repo --name "My project"
 
 CLI 输出 JSON。用 `npm run cli -- --help` 查看任务、对话和 Provider 命令。运行 `npm run package:desktop` 构建 Windows x64 安装器，产物放在 `packages/desktop/release/<版本>/`。
 
-从左侧选择项目进入会话页签。独立对话保存在项目的会话历史中。全局看板跟踪四个任务阶段，启动任务后可以从卡片回到该任务的会话。在 Windows 按 `Ctrl+Shift+I` 唤回应用并快速创建待办，当前项目会自动选中。
+从左侧选择项目进入会话页签。独立对话保存在项目的会话历史中。在「会话历史 → 导入 CLI 会话」选取当前工作区的原生对话，客户端会打开已有记录并沿用该会话继续。由内置终端发起的对话可以在终端退出后选取原生会话并切回原页签。全局看板跟踪四个任务阶段，启动任务后可以从卡片回到该任务的会话。在 Windows 按 `Ctrl+Shift+I` 唤回应用并快速创建待办，当前项目会自动选中。
 
 ## Android
 
@@ -41,6 +41,8 @@ CLI 输出 JSON。用 `npm run cli -- --help` 查看任务、对话和 Provider 
 ## 配置 Provider
 
 先在 daemon 主机安装相应 CLI。客户端的「设置 → Provider」按机器检测 CLI 和聊天协议，支持启停、默认 Provider、启动参数、环境变量与登录管理。默认启用 Codex、Antigravity、Cursor 和 CodeBuddy。目录也包含 Claude Code、OpenCode、Copilot CLI、Gemini CLI 等，可以按需启用。Codex 和 Claude Code 支持独立登录目录，Cursor 使用主机登录，Windows 可保存和切换 `agy` 的共享登录。每个 Provider 的功能取决于其 CLI 版本及协议支持。
+
+Antigravity 的 Chat 可单独选择 Google 个人账号、Gemini Enterprise、Gemini API Key 或 Google Agent Platform。Google 浏览器登录通过 `agy` 运行，登录链接和验证状态由发起客户端处理。API Key 加密保存在 daemon 主机，Agent Platform 使用主机的应用默认凭据。内置终端继续使用 `agy` 自身的账号设置。
 
 ```sh
 npm run cli -- provider set codex /path/to/provider.json

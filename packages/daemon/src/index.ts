@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { resolve, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
@@ -120,8 +120,22 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "provider.account.add": (input: unknown) => board.accountAdd(requests["provider.account.add"].parse(input)),
       "provider.account.select": (input: unknown) => board.accountSelect(requests["provider.account.select"].parse(input)),
       "provider.account.remove": (input: unknown) => board.accountRemove(requests["provider.account.remove"].parse(input)),
+      "provider.antigravity.auth": (_input: unknown, owner: string) => board.antigravity.status(owner),
+      "provider.antigravity.configure": (input: unknown, owner: string) =>
+        board.antigravity.configure(owner, requests["provider.antigravity.configure"].parse(input)),
+      "provider.antigravity.login": (_input: unknown, owner: string, signal: AbortSignal) => board.startAntigravityLogin(owner, signal),
+      "provider.antigravity.answer": (input: unknown, owner: string) => {
+        const { flowId, answer } = requests["provider.antigravity.answer"].parse(input);
+        return board.antigravity.answer(owner, flowId, answer);
+      },
+      "provider.antigravity.cancel": (input: unknown, owner: string) => {
+        const { flowId } = requests["provider.antigravity.cancel"].parse(input);
+        return board.antigravity.cancel(owner, flowId);
+      },
       "project.files": (input: unknown) => board.files(requests["project.files"].parse(input)),
       "chat.create": (input: unknown) => board.createChat(requests["chat.create"].parse(input)),
+      "chat.history": (input: unknown) => board.nativeHistory(requests["chat.history"].parse(input)),
+      "chat.adopt": (input: unknown) => board.adoptHistory(requests["chat.adopt"].parse(input)),
       "chat.rename": (input: unknown) => board.renameChat(requests["chat.rename"].parse(input)),
       "chat.archive": (input: unknown) => board.archiveChat(requests["chat.archive"].parse(input)),
       "chat.controls": (input: unknown) => board.chatControls(requests["chat.controls"].parse(input).taskId),
@@ -129,6 +143,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "chat.terminal.open": (input: unknown) => board.terminalOpen(requests["chat.terminal.open"].parse(input).taskId),
       "chat.terminal.input": (input: unknown) => board.terminalInput(requests["chat.terminal.input"].parse(input)),
       "chat.terminal.close": (input: unknown) => board.terminalClose(requests["chat.terminal.close"].parse(input).taskId),
+      "chat.terminal.newChat": (input: unknown) => board.terminalNewChat(requests["chat.terminal.newChat"].parse(input).taskId),
       "task.create": (input: unknown) => board.create(requests["task.create"].parse(input)),
       "task.get": (input: unknown) => board.conversation(requests["task.get"].parse(input).taskId),
       "task.start": (input: unknown) => board.start(requests["task.start"].parse(input)),
@@ -140,6 +155,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
 
     async function attach(socket: RelaySocketLike, protectedRelay: boolean): Promise<void> {
       sockets.add(socket);
+      const owner = randomUUID();
+      const peer = new AbortController();
       let authenticated = false;
       const authTimer = setTimeout(() => socket.close(1008, "Authentication timed out"), 20_000);
       const transport: Transport = {
@@ -176,6 +193,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         sockets.delete(socket);
         peers.delete(send);
         clearTimeout(authTimer);
+        peer.abort(new Error("客户端连接已关闭"));
+        board.antigravity.disconnect(owner);
         transport.onclose?.(Number(args[0]), String(args[1] ?? ""));
       });
       socket.on("error", (failure) => {
@@ -211,7 +230,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             return;
           }
           if (!Object.hasOwn(methods, method)) throw new Error("方法不存在");
-          const reply = methods[method as keyof typeof methods](params);
+          const reply = methods[method as keyof typeof methods](params, owner, peer.signal);
           void Promise.resolve(reply).then(
             (result) => send({ id, result }),
             (error: unknown) => send({ id, error: error instanceof Error ? error.message : String(error) }),

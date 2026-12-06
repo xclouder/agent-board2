@@ -14,6 +14,16 @@ export interface Launch {
   env: Record<string, string>;
   cwd: string;
   approval?: "manual" | "automatic";
+  omitEnv?: string[];
+  authMethod?: string;
+  captureHistory?: boolean;
+  hiddenValues?: string[];
+}
+
+export function launchEnvironment(launch: Pick<Launch, "env" | "omitEnv">): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of launch.omitEnv ?? []) delete env[key];
+  return { ...env, ...launch.env };
 }
 
 export function stopProviderProcess(child: Pick<ChildProcessWithoutNullStreams, "pid" | "spawnfile" | "kill">): void {
@@ -42,11 +52,14 @@ export class JsonRpcProcess {
   onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown>;
   onClose?: (error: Error) => void;
 
+  private readonly hidden: readonly string[];
+
   constructor(launch: Launch, private readonly jsonrpc: boolean, signal?: AbortSignal) {
     signal?.throwIfAborted();
+    this.hidden = launch.hiddenValues?.filter(Boolean) ?? [];
     this.child = spawn(launch.command, launch.args, {
       cwd: launch.cwd,
-      env: { ...process.env, ...launch.env },
+      env: launchEnvironment(launch),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     }) as ChildProcessWithoutNullStreams;
@@ -60,7 +73,7 @@ export class JsonRpcProcess {
     signal?.addEventListener("abort", abort, { once: true });
     this.child.on("close", (code) => {
       signal?.removeEventListener("abort", abort);
-      const detail = this.stderr.trim();
+      const detail = this.safe(this.stderr.trim());
       this.fail(new Error(`Provider process exited (${code ?? "signal"})${detail ? `: ${detail}` : ""}`));
       this.stopped.resolve();
     });
@@ -125,7 +138,7 @@ export class JsonRpcProcess {
     if (!pending) return;
     clearTimeout(pending.timer);
     this.pending.delete(id);
-    if (msg.error) pending.reject(new Error(String(record(msg.error).message ?? "Provider error")));
+    if (msg.error) pending.reject(new Error(this.safe(String(record(msg.error).message ?? "Provider error"))));
     else pending.resolve(msg.result);
   }
 
@@ -147,5 +160,9 @@ export class JsonRpcProcess {
     }
     this.pending.clear();
     this.onClose?.(error);
+  }
+
+  private safe(text: string): string {
+    return this.hidden.reduce((message, value) => message.replaceAll(value, "[已隐藏]"), text);
   }
 }

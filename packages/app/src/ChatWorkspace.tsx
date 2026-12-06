@@ -5,7 +5,7 @@ import { Directory, File, Paths } from "expo-file-system";
 import { Buffer } from "buffer";
 import { useEffect, useRef, useState } from "react";
 import { Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import type { ChatAttachment, Message, Project, Task } from "@agentboard2/protocol";
+import type { ChatAttachment, Message, NativeConversation, Project, Task } from "@agentboard2/protocol";
 import { desktopBridge } from "./connectionStorage";
 import { ChoiceList } from "./forms";
 import { Button, Dialog, ErrorText, Field, palette, Pending, stageStyle } from "./ui";
@@ -61,6 +61,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
   const [ready, setReady] = useState(false);
   const [creating, setCreating] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [cliHistory, setCliHistory] = useState<{ task?: Task }>();
   const [showArchived, setShowArchived] = useState(false);
   const [search, setSearch] = useState("");
   const [provider, setProvider] = useState("");
@@ -148,7 +149,8 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
     </View>
     <ErrorText error={error} />
     {selected
-      ? <ChatView key={selected.id} machine={machine} fleet={fleet} task={selected} compact={compact} />
+      ? <ChatView key={selected.id} machine={machine} fleet={fleet} task={selected} compact={compact}
+        chooseCliHistory={(task) => setCliHistory({ task })} />
       : <View style={styles.empty}>
         <Text style={styles.emptyTitle}>打开一条对话</Text>
         <Text style={styles.hint}>选择 Agent 开始新的会话，或从此项目的会话历史继续。</Text>
@@ -163,6 +165,8 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
       <Field label="搜索会话" value={search} onChange={setSearch} placeholder="标题或 Provider" />
       <ChoiceList options={[{ id: "open", label: "会话" }, { id: "archived", label: "已归档" }]}
         selected={showArchived ? "archived" : "open"} onChange={(value) => setShowArchived(value === "archived")} />
+      {usable.some((item) => item.nativeHistory) && <Button disabled={machine.status !== "online"}
+        onPress={() => { setHistoryOpen(false); setCliHistory({}); }}>导入 CLI 会话</Button>}
       <ScrollView style={{ maxHeight: 330 }} keyboardShouldPersistTaps="handled">
         {history.map((task) => <View key={task.id} style={[styles.historyRow, { flexDirection: "row", alignItems: "center" }]}>
           <Pressable accessibilityRole="button" style={{ flex: 1 }}
@@ -178,7 +182,77 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
       </ScrollView>
       <ErrorText error={error} />
     </Dialog>}
+    {cliHistory && <CliHistoryDialog machine={machine} project={project} task={cliHistory.task} client={client}
+      close={() => setCliHistory(undefined)} open={(id) => {
+        setTabs((current) => newTab(current, id));
+        setCliHistory(undefined);
+      }} />}
   </View>;
+}
+
+function CliHistoryDialog({ machine, project, task, client, close, open }: {
+  machine: Machine; project: Project; task?: Task;
+  client(): ReturnType<Fleet["clientFor"]>; close(): void; open(id: string): void;
+}) {
+  const providers = machine.snapshot?.providers.filter((item) => item.enabled && item.nativeHistory) ?? [];
+  const [provider, setProvider] = useState(task?.providerId ?? providers.find((item) => item.default)?.id ?? providers[0]?.id ?? "");
+  const [rows, setRows] = useState<NativeConversation[]>([]);
+  const [search, setSearch] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const [working, setWorking] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [error, setError] = useState<string>();
+  const access = useRef(client);
+  access.current = client;
+  const projectId = project.id;
+  const taskId = task?.id;
+  const online = machine.status === "online";
+  useEffect(() => {
+    if (!provider || !online) return;
+    let live = true;
+    setRows([]);
+    setWorking(true);
+    setError(undefined);
+    void access.current().call("chat.history", { projectId, providerId: provider, taskId }).then((items) => {
+      if (live) setRows(items);
+    }).catch((err: unknown) => {
+      if (live) setError(err instanceof Error ? err.message : String(err));
+    }).finally(() => { if (live) setWorking(false); });
+    return () => { live = false; };
+  }, [online, projectId, taskId, provider, refresh]);
+
+  async function adopt(work: () => Promise<Task>) {
+    setImporting(true);
+    setError(undefined);
+    try { open((await work()).id); }
+    catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+    finally { setImporting(false); }
+  }
+
+  const filtered = rows.filter(({ id, title }) => (title + " " + id).toLowerCase().includes(search.trim().toLowerCase()));
+  return <Dialog title={task ? "继续 CLI 会话" : "导入 CLI 会话"} close={importing ? () => {} : close}>
+    <Text style={styles.hint}>{task?.cwd ?? project.path}</Text>
+    {!task && <ChoiceList options={providers.map(({ id, name }) => ({ id, label: name }))}
+      selected={provider} onChange={(id) => { if (!importing) setProvider(id); }} />}
+    <Field label="搜索 CLI 会话" value={search} onChange={setSearch} placeholder="标题或会话 ID" />
+    <ScrollView style={{ maxHeight: 360 }} keyboardShouldPersistTaps="handled">
+      {working && <Pending />}
+      {!working && !filtered.length && !error && <Text style={styles.hint}>此工作区暂无可接续的 CLI 会话。</Text>}
+      {filtered.map((row) => <Pressable key={row.id} accessibilityRole="button" disabled={importing || !online}
+        onPress={() => void adopt(() => client().call("chat.adopt", { projectId, providerId: provider, taskId, sessionId: row.id }))}
+        style={styles.historyRow}>
+        <Text style={styles.label}>{row.title}</Text>
+        <Text style={styles.hint}>{row.updatedAt ? new Date(row.updatedAt).toLocaleString() : row.id}</Text>
+      </Pressable>)}
+    </ScrollView>
+    {importing && <Pending />}
+    <ErrorText error={error} />
+    <View style={styles.actions}>
+      <Button disabled={importing || working || !provider || !online} onPress={() => setRefresh((value) => value + 1)}>刷新 CLI 会话</Button>
+      {taskId && <Button disabled={importing || !online}
+        onPress={() => void adopt(() => client().call("chat.terminal.newChat", { taskId }))}>开始新的 Chat</Button>}
+    </View>
+  </Dialog>;
 }
 
 async function chooseAttachments(): Promise<ChatAttachment[]> {
@@ -202,7 +276,9 @@ async function chooseAttachments(): Promise<ChatAttachment[]> {
   }));
 }
 
-function ChatView({ task: currentTask, machine, fleet, compact }: { task: Task; machine: Machine; fleet: Fleet; compact: boolean }) {
+function ChatView({ task: currentTask, machine, fleet, compact, chooseCliHistory }: {
+  task: Task; machine: Machine; fleet: Fleet; compact: boolean; chooseCliHistory(task: Task): void;
+}) {
   const conversation = fleet.conversations[`${machine.key}/${currentTask.id}`];
   const task = currentTask;
   const [draft, setDraft] = useState<Draft>(emptyDraft);
@@ -245,12 +321,12 @@ function ChatView({ task: currentTask, machine, fleet, compact }: { task: Task; 
     if (online) void calls.current.openTask(machine.key, task.id).catch((err: unknown) => setError(String(err)));
   }, [machine.key, task.id, online]);
   useEffect(() => {
-    if (!online || commandPrefix === undefined || task.active || commandCatalogRequested.current) return;
+    if (!online || commandPrefix === undefined || task.active || task.nativeConversationPending || commandCatalogRequested.current) return;
     commandCatalogRequested.current = true;
     void calls.current.clientFor(machine.key).call("chat.controls", { taskId: task.id }).catch(() => {
       commandCatalogRequested.current = false;
     });
-  }, [machine.key, task.id, online, task.active, commandPrefix]);
+  }, [machine.key, task.id, online, task.active, task.nativeConversationPending, commandPrefix]);
   useEffect(() => {
     if (!online || refQuery === undefined) { setRefs([]); return; }
     let current = true;
@@ -288,7 +364,7 @@ function ChatView({ task: currentTask, machine, fleet, compact }: { task: Task; 
 
   const terminal = task.terminal?.active;
   const provider = machine.snapshot?.providers.find(({ id }) => id === task.providerId);
-  const canReply = task.stage === "running" || task.stage === "review";
+  const canReply = !task.nativeConversationPending && (task.stage === "running" || task.stage === "review");
   const keyboardBehavior = Platform.OS === "android" ? "height" : Platform.OS === "ios" ? "padding" : undefined;
   return <KeyboardAvoidingView behavior={keyboardBehavior} style={{ flex: 1, minHeight: 0 }}>
     <View style={styles.chatHeader}>
@@ -299,13 +375,16 @@ function ChatView({ task: currentTask, machine, fleet, compact }: { task: Task; 
       </View>
       <Button label="重命名会话" onPress={() => setRename(task.title)}>重命名</Button>
       <Button disabled={busy || !online || task.active} onPress={() => void act(async () => {
-        if (terminal) await client().call("chat.terminal.close", { taskId: task.id });
+        if (terminal) {
+          const updated = await client().call("chat.terminal.close", { taskId: task.id });
+          if (updated.nativeConversationPending) chooseCliHistory(updated);
+        } else if (task.nativeConversationPending) chooseCliHistory(task);
         else await client().call("chat.terminal.open", { taskId: task.id });
-      })}>{terminal ? "继续聊天" : "终端"}</Button>
+      })}>{terminal || task.nativeConversationPending ? "继续聊天" : "终端"}</Button>
     </View>
     <ScrollView ref={transcript} style={{ flex: 1 }} contentContainerStyle={styles.transcript}
       onContentSizeChange={() => transcript.current?.scrollToEnd({ animated: false })}>
-      {terminal
+      {terminal || task.nativeConversationPending
         ? <Text selectable style={styles.code}>{task.terminal?.transcript}</Text>
         : conversation?.messages.map((entry) => <ChatMessage key={entry.id} entry={entry} />)}
       {task.active && !permission && <Pending />}

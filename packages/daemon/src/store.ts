@@ -5,13 +5,14 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import lockfile from "proper-lockfile";
 import { exportPublicKey, exportSecretKey, generateKeyPair } from "@agentboard2/relay-wire/e2ee";
-import type { Message, Project, ProviderAccount, ProviderConfig, Task } from "@agentboard2/protocol";
+import type { AntigravityChatAuth, Message, Project, ProviderAccount, ProviderConfig, Task } from "@agentboard2/protocol";
 
 export interface StoredTask {
   task: Task;
   messages: Message[];
   sessionId?: string;
   sessionAccountId?: string;
+  sessionAuthority?: string;
 }
 
 export interface State {
@@ -21,6 +22,7 @@ export interface State {
   providers: Record<string, ProviderConfig>;
   defaultProvider?: string;
   providerAccounts?: Record<string, { selected?: string; accounts: ProviderAccount[] }>;
+  antigravityChat?: { auth: AntigravityChatAuth; apiKey?: string };
 }
 
 export interface Identity {

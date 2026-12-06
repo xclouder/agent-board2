@@ -6,7 +6,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import type {
   AgentControls, ChatAttachment, Conversation, Message, Params, PermissionRequest, ProviderInfo, ServerFrame, Snapshot, Task,
 } from "@agentboard2/protocol";
-import { probeProvider, type AgentSession, type ProviderPlugin } from "@agentboard2/providers";
+import { fileConversations, listNativeConversations, probeProvider, type AgentSession, type Launch, type ProviderPlugin } from "@agentboard2/providers";
+import { AntigravityAccount } from "./antigravity-account.js";
 import { Store, type StoredTask } from "./store.js";
 import { Accounts } from "./accounts.js";
 import { TerminalSessions } from "./terminal.js";
@@ -52,15 +53,18 @@ interface ActiveRun {
 
 export class Board {
   private readonly sessions = new Map<string, AgentSession>();
-  private readonly sessionAccounts = new Map<string, string | undefined>();
+  private readonly sessionAccounts = new Map<string, { id?: string; revision?: number }>();
   private readonly opening = new Map<string, Promise<AgentSession>>();
   private readonly terminalOpening = new Set<string>();
+  private readonly adopting = new Set<string>();
+  private agyCredentialBusy = false;
   private readonly active = new Map<string, ActiveRun>();
   private readonly jobs = new Set<Promise<void>>();
   private readonly lifetime = new AbortController();
   private stopping = false;
   private readonly detection = new Map<string, NonNullable<ProviderInfo["detection"]>>();
   private readonly accounts: Accounts;
+  readonly antigravity: AntigravityAccount;
   private readonly terminals: TerminalSessions;
 
   constructor(
@@ -71,6 +75,7 @@ export class Board {
     private readonly home: string,
   ) {
     this.accounts = new Accounts(home, store);
+    this.antigravity = new AntigravityAccount(store, home);
     this.terminals = new TerminalSessions((id) => this.publishTask(id));
   }
 
@@ -86,7 +91,8 @@ export class Board {
   }
 
   get busy(): boolean {
-    return this.active.size > 0 || this.opening.size > 0 || this.terminalOpening.size > 0 || this.terminals.active;
+    return this.active.size > 0 || this.opening.size > 0 || this.terminalOpening.size > 0 || this.adopting.size > 0 ||
+      this.terminals.active || this.antigravity.busy || this.agyCredentialBusy;
   }
 
   conversation(taskId: string): Conversation {
@@ -123,13 +129,19 @@ export class Board {
 
   async detect(providerId?: string): Promise<ProviderInfo[]> {
     const selected = providerId ? [this.provider(providerId)] : [...this.providers.values()];
-    await Promise.all(selected.map(async (plugin) => {
+    const detection = Promise.all(selected.map(async (plugin) => {
       const info = this.providerInfo(plugin);
-      this.detection.set(plugin.id, await probeProvider({
-        cwd: this.home, command: info.command, args: info.args, env: this.store.state.providers[plugin.id]?.env ?? {},
-      }, plugin.native, plugin.terminal?.command));
-      this.publishBoard();
+      try {
+        const result = await probeProvider({
+          cwd: this.home, command: info.command, args: info.args, env: this.store.state.providers[plugin.id]?.env ?? {},
+        }, plugin.native, plugin.terminal?.command, this.lifetime.signal);
+        if (this.stopping) return;
+        this.detection.set(plugin.id, result);
+        this.publishBoard();
+      } catch (error) { if (!this.stopping) throw error; }
     }));
+    this.track(detection.then(() => undefined));
+    await detection;
     return [...this.providers.values()].map((plugin) => this.providerInfo(plugin));
   }
 
@@ -142,10 +154,35 @@ export class Board {
 
   accountStatus({ providerId }: Params<"provider.accounts">) { return this.accounts.status(this.provider(providerId)); }
   accountAdd({ providerId, label }: Params<"provider.account.add">) {
-    return this.accounts.add(this.provider(providerId), label, this.store.state.providers[providerId]?.env);
+    return this.withAccountChange(providerId, () =>
+      this.accounts.add(this.provider(providerId), label, this.store.state.providers[providerId]?.env));
   }
-  accountSelect({ providerId, accountId }: Params<"provider.account.select">) { return this.accounts.select(this.provider(providerId), accountId); }
-  accountRemove({ providerId, accountId }: Params<"provider.account.remove">) { return this.accounts.remove(this.provider(providerId), accountId); }
+  accountSelect({ providerId, accountId }: Params<"provider.account.select">) {
+    return this.withAccountChange(providerId, () => this.accounts.select(this.provider(providerId), accountId));
+  }
+  accountRemove({ providerId, accountId }: Params<"provider.account.remove">) {
+    return this.withAccountChange(providerId, () => this.accounts.remove(this.provider(providerId), accountId));
+  }
+
+  async startAntigravityLogin(owner: string, signal: AbortSignal) {
+    if (this.agyCredentialBusy) throw new Error("主机正在切换 Antigravity 账号，请稍后再登录");
+    const provider = this.providerInfo(this.provider("antigravity"));
+    if (!this.antigravity.usesHostLogin) throw new Error("请先保存 Google 账号类型");
+    const launch = await this.antigravity.prepare({
+      command: provider.command, args: provider.args, cwd: this.home, env: this.store.state.providers.antigravity?.env ?? {},
+    });
+    signal.throwIfAborted();
+    if (this.agyCredentialBusy || this.stopping) throw new Error("主机正在关闭或切换 Antigravity 账号");
+    return this.antigravity.start(owner, launch);
+  }
+
+  private async withAccountChange<T>(providerId: string, change: () => Promise<T>): Promise<T> {
+    if (providerId !== "antigravity") return change();
+    if (this.agyCredentialBusy || this.antigravity.busy) throw new Error("主机正在处理 Antigravity 的账号，请稍后再试");
+    this.agyCredentialBusy = true;
+    try { return await change(); }
+    finally { this.agyCredentialBusy = false; }
+  }
 
   files({ projectId, taskId, query }: Params<"project.files">): string[] {
     const project = this.project(projectId);
@@ -179,6 +216,88 @@ export class Board {
     return task;
   }
 
+  private historyContext({ projectId, providerId, taskId }: Params<"chat.history">) {
+    const plugin = this.provider(providerId);
+    const provider = this.providerInfo(plugin);
+    const native = plugin.native;
+    if (!provider.enabled || !native) throw new Error("此 Provider 未启用或不支持 CLI 会话查询");
+    const project = this.project(projectId);
+    if (directory(project.path) !== project.path) throw new Error("项目目录已经移动");
+    const entry = taskId ? this.entry(taskId) : undefined;
+    const task = entry?.task;
+    if (task && (task.projectId !== projectId || task.providerId !== providerId || !task.nativeConversationPending ||
+        task.active || this.terminals.state(task.id)?.active)) throw new Error("请先关闭此项目的 CLI 会话");
+    if (task) this.validateWorkspace(task);
+    const accountId = entry ? entry.sessionAccountId : this.accounts.status(plugin).selected;
+    const files = providerId === "codebuddy" || providerId === "claude";
+    return { plugin, provider, native, task, accountId, project, files, cwd: task?.cwd ?? project.path };
+  }
+
+  async nativeHistory(params: Params<"chat.history">) {
+    const { plugin, provider, native, cwd, accountId, files } = this.historyContext(params);
+    const launch = await this.prepareLaunch(plugin, provider, cwd, accountId);
+    if (files) return (await fileConversations(launch, provider.id)).conversations;
+    return listNativeConversations(launch, native, this.lifetime.signal);
+  }
+
+  async adoptHistory(params: Params<"chat.adopt">): Promise<Task> {
+    const { plugin, provider, native, task, accountId, project, cwd, files } = this.historyContext(params);
+    const authority = this.sessionAuthority(plugin);
+    const existing = () => this.store.state.tasks.find((row) =>
+      row.sessionId === params.sessionId && row.task.providerId === provider.id && row.task.cwd === cwd &&
+      row.sessionAccountId === accountId &&
+      (row.sessionAuthority ?? (provider.id === "antigravity" ? '{"method":"oauth-personal"}' : undefined)) === authority);
+    const reused = existing();
+    if (reused) {
+      if (task) throw new Error("此 CLI 会话已打开，请从项目会话历史打开原页签");
+      return reused.task;
+    }
+    if (task && this.terminalOpening.has(task.id)) throw new Error("此会话正在切换界面");
+    const nativeKey = JSON.stringify([provider.id, cwd, params.sessionId]);
+    if (this.adopting.has(nativeKey)) throw new Error("此 CLI 会话正在导入");
+    this.adopting.add(nativeKey);
+    if (task) this.terminalOpening.add(task.id);
+    let session: AgentSession | undefined;
+    try {
+      const launch = await this.prepareLaunch(plugin, provider, cwd, accountId);
+      const onDisk = files ? await fileConversations(launch, provider.id, params.sessionId) : undefined;
+      const matches = onDisk?.conversations ?? await listNativeConversations(launch, native, this.lifetime.signal);
+      const selected = matches.find(({ id }) => id === params.sessionId);
+      if (!selected) throw new Error("此 CLI 会话不属于当前工作区，或已从 Agent 的历史中移除");
+      session = await plugin.open({ ...launch, captureHistory: !onDisk },
+        selected.id, this.lifetime.signal);
+      if (session.id !== selected.id) throw new Error("Provider 返回了不同的会话标识");
+      const controls = session.controls?.();
+      const history = onDisk?.history ?? session.history ?? [];
+      await session.close();
+      session = undefined;
+      if (this.stopping) throw new Error("Daemon 已关闭");
+      const saved = this.store.update((state) => {
+        const row = task ? state.tasks.find(({ task: candidate }) => candidate.id === task.id) : undefined;
+        const next = row ?? { task: {
+          id: randomUUID(), projectId: project.id, title: selected.title, description: "", kind: "chat" as const,
+          cwd, stage: "running" as const, providerId: provider.id, active: false, createdAt: now(), updatedAt: now(),
+        }, messages: [] };
+        next.task.title = selected.title;
+        next.task.updatedAt = now();
+        next.task.controls = controls;
+        delete next.task.nativeConversationPending;
+        next.messages.push(...history.map(({ role, text }) => message(role, text)));
+        const entry = Object.assign(next, { sessionId: selected.id, sessionAccountId: accountId, sessionAuthority: authority });
+        if (!row) state.tasks.push(entry);
+        return entry.task;
+      });
+      this.publishTask(saved.id);
+      return saved;
+    } finally {
+      try { await session?.close(); }
+      finally {
+        this.adopting.delete(nativeKey);
+        if (task) this.terminalOpening.delete(task.id);
+      }
+    }
+  }
+
   renameChat({ taskId, title }: Params<"chat.rename">): Task {
     const changed = this.change(taskId, ({ task }) => { task.title = title; });
     this.publishTask(taskId);
@@ -193,7 +312,7 @@ export class Board {
 
   async chatControls(taskId: string): Promise<AgentControls> {
     const entry = this.entry(taskId);
-    if (!entry.task.providerId) return entry.task.controls ?? { commands: [], options: [] };
+    if (!entry.task.providerId || entry.task.active) return entry.task.controls ?? { commands: [], options: [] };
     const session = await this.ensureSession(taskId, this.provider(entry.task.providerId));
     const controls = await session.refreshControls?.() ?? session.controls?.() ?? { commands: [], options: [] };
     return this.updateControls(taskId, controls);
@@ -226,10 +345,15 @@ export class Board {
     try {
       await this.closeSession(taskId);
       if (this.stopping) throw new Error("Daemon 已关闭");
+      const terminalAccount = entry.sessionId || task.nativeConversationPending ? entry.sessionAccountId : this.accounts.status(plugin).selected;
       await this.terminals.open(taskId, terminal.command, entry.sessionId ? terminal.resumeArgs?.(entry.sessionId) ?? [] : [], task.cwd, {
-        ...this.store.state.providers[plugin.id]?.env, ...this.accounts.environment(plugin, entry.sessionAccountId),
+        ...this.store.state.providers[plugin.id]?.env, ...this.accounts.environment(plugin, terminalAccount),
       });
-      if (this.stopping) this.terminals.close(taskId);
+      if (!entry.sessionId && plugin.native) {
+        this.change(taskId, (row) => { row.task.nativeConversationPending = true; row.sessionAccountId = terminalAccount; });
+        this.publishTask(taskId);
+      }
+      if (this.stopping) await this.terminals.close(taskId);
     } finally {
       this.terminalOpening.delete(taskId);
     }
@@ -237,13 +361,26 @@ export class Board {
   }
 
   terminalInput({ taskId, text }: Params<"chat.terminal.input">): Task {
+    if (this.terminalOpening.has(taskId)) throw new Error("此会话正在切换界面");
     this.terminals.write(taskId, text);
     return this.visibleTask(this.entry(taskId).task);
   }
 
-  terminalClose(taskId: string): Task {
-    this.terminals.close(taskId);
-    return this.visibleTask(this.entry(taskId).task);
+  async terminalClose(taskId: string): Promise<Task> {
+    this.entry(taskId);
+    if (this.terminalOpening.has(taskId)) throw new Error("此会话正在切换界面");
+    this.terminalOpening.add(taskId);
+    try {
+      await this.terminals.close(taskId);
+      return this.visibleTask(this.entry(taskId).task);
+    } finally { this.terminalOpening.delete(taskId); }
+  }
+
+  terminalNewChat(taskId: string): Task {
+    if (this.terminalOpening.has(taskId) || this.terminals.state(taskId)?.active) throw new Error("请先关闭此会话的终端");
+    const entry = this.change(taskId, ({ task }) => { delete task.nativeConversationPending; });
+    this.publishTask(taskId);
+    return entry.task;
   }
 
   create({ projectId, title, description, cwd }: Params<"task.create">): Task {
@@ -313,7 +450,8 @@ export class Board {
     this.stopping = true;
     this.lifetime.abort();
     this.accounts.close();
-    this.terminals.closeAll();
+    this.antigravity.close();
+    await this.terminals.closeAll();
     for (const run of this.active.values()) {
       clearTimeout(run.updateTimer);
       run.permission?.reject(new Error("Daemon stopped"));
@@ -325,6 +463,7 @@ export class Board {
     const { task } = this.entry(taskId);
     if (this.stopping || task.active) throw new Error("任务正在执行");
     if (this.terminalOpening.has(taskId) || this.terminals.state(taskId)?.active) throw new Error("请先关闭此会话的终端");
+    if (task.nativeConversationPending) throw new Error("请先选择接续的 CLI 会话，或明确开始新的 Chat");
     this.validateWorkspace(task);
     const plugin = this.provider(providerId);
     if (!this.providerInfo(plugin).enabled) throw new Error("此 Provider 未启用");
@@ -436,26 +575,29 @@ export class Board {
     if (opened) return opened;
     const current = this.sessions.get(taskId);
     const accountId = this.accounts.status(plugin).selected;
-    if (current && !current.closed && (this.sessionAccounts.get(taskId) === accountId ||
-        this.active.has(taskId) && this.entry(taskId).task.active && plugin.id !== "codex")) return current;
+    const revision = plugin.id === "antigravity" ? this.antigravity.revision : undefined;
+    const previous = this.sessionAccounts.get(taskId);
+    if (current && !current.closed && previous?.id === accountId && previous?.revision === revision) return current;
     const open = (async () => {
       if (this.stopping || this.terminalOpening.has(taskId) || this.terminals.state(taskId)?.active) throw new Error("会话无法启动");
       await this.closeSession(taskId);
       const entry = this.entry(taskId);
       const provider = this.providerInfo(plugin);
       if (!provider.enabled) throw new Error("此 Provider 未启用");
+      if (entry.task.nativeConversationPending) throw new Error("请先选择接续的 CLI 会话，或明确开始新的 Chat");
       if (accountId !== entry.sessionAccountId && entry.sessionId && plugin.id === "codex") {
         this.copyCodexThread(entry.sessionId, this.accounts.profile(plugin, entry.sessionAccountId), this.accounts.profile(plugin, accountId));
       }
-      const session = await plugin.open({
-        cwd: entry.task.cwd, command: provider.command, args: provider.args,
-        env: { ...this.store.state.providers[plugin.id]?.env, ...this.accounts.environment(plugin, accountId) },
-        approval: provider.approval,
-      }, entry.sessionId, this.lifetime.signal);
+      const launch = await this.prepareLaunch(plugin, provider, entry.task.cwd, accountId);
+      const session = await plugin.open(launch, entry.sessionId, this.lifetime.signal);
       if (this.stopping) { await session.close(); throw new Error("Daemon 已关闭"); }
       this.sessions.set(taskId, session);
-      this.sessionAccounts.set(taskId, accountId);
-      this.change(taskId, (updated) => { updated.sessionId = session.id; updated.sessionAccountId = accountId; });
+      this.sessionAccounts.set(taskId, { id: accountId, revision });
+      this.change(taskId, (updated) => {
+        updated.sessionId = session.id;
+        updated.sessionAccountId = accountId;
+        updated.sessionAuthority = this.sessionAuthority(plugin);
+      });
       const options = Object.entries(entry.task.selectedOptions ?? {}).sort(([a], [b]) => Number(b === "model") - Number(a === "model"));
       if (options.length) await session.refreshControls?.();
       for (const [key, value] of options) {
@@ -470,6 +612,25 @@ export class Board {
     })();
     this.opening.set(taskId, open);
     try { return await open; } finally { this.opening.delete(taskId); }
+  }
+
+  private async prepareLaunch(plugin: ProviderPlugin, provider: ProviderInfo, cwd: string, accountId?: string): Promise<Launch> {
+    const launch = {
+      cwd, command: provider.command, args: provider.args,
+      env: { ...this.store.state.providers[plugin.id]?.env, ...this.accounts.environment(plugin, accountId) },
+      approval: provider.approval,
+    };
+    if (plugin.id !== "antigravity") return launch;
+    if (this.antigravity.usesHostLogin && (this.antigravity.busy || this.agyCredentialBusy)) {
+      throw new Error("请先完成正在进行的 Antigravity 登录或账号切换");
+    }
+    return this.antigravity.prepare(launch);
+  }
+
+  private sessionAuthority(plugin: ProviderPlugin): string | undefined {
+    if (plugin.id === "antigravity") return this.antigravity.authority;
+    const profileEnv = plugin.login?.profileEnv ?? (plugin.id === "codebuddy" ? "CODEBUDDY_CONFIG_DIR" : undefined);
+    if (profileEnv) return this.store.state.providers[plugin.id]?.env?.[profileEnv] ?? process.env[profileEnv];
   }
 
   private copyCodexThread(id: string, source?: string, target?: string) {
@@ -558,6 +719,7 @@ export class Board {
       detection: this.detection.get(plugin.id),
       installUrl: plugin.installUrl,
       accountSupport: plugin.accountSupport,
+      nativeHistory: Boolean(plugin.native),
     };
   }
 

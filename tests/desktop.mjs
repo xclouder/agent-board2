@@ -108,8 +108,28 @@ try {
   await page.getByRole("button", { name: "Desktop workflow", exact: true }).click();
   await wait(page.getByText(/fixture session.*Submit the revised result/u));
   if (process.env.AGENTBOARD2_TEST_SCREENSHOT) await page.screenshot({ path: process.env.AGENTBOARD2_TEST_SCREENSHOT });
+  const nativeId = "a6d68b50-5564-43e5-ace6-c96b7cfaf3e9";
+  writeFileSync(join(projectPath, `.agentboard-fixture-${nativeId}`), "created");
+  writeFileSync(join(projectPath, ".agentboard-native-history.json"), JSON.stringify([
+    { id: nativeId, name: "Desktop native conversation", cwd: projectPath, updatedAt: 1_778_000_000,
+      prompt: "Previously asked from the CLI", reply: "Previously answered in the CLI" },
+  ]));
+  await page.getByRole("button", { name: "会话历史", exact: true }).click();
+  await page.getByRole("button", { name: "导入 CLI 会话", exact: true }).click();
+  await page.getByRole("button", { name: /Desktop native conversation/u }).click();
+  await wait(page.getByText("Previously answered in the CLI", { exact: true }));
+  if (process.env.AGENTBOARD2_TEST_DESKTOP_HISTORY_SCREENSHOT) {
+    await page.screenshot({ path: process.env.AGENTBOARD2_TEST_DESKTOP_HISTORY_SCREENSHOT });
+  }
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await wait(page.getByRole("button", { name: "配置 Codex", exact: true }));
+  await page.getByRole("button", { name: "配置 Antigravity", exact: true }).click();
+  await wait(page.getByRole("heading", { name: "Antigravity Chat 登录", exact: true }));
+  await page.getByRole("button", { name: "Gemini API Key", exact: true }).click();
+  await page.getByLabel("Gemini API Key", { exact: true }).fill("desktop-test-api-key");
+  await page.getByRole("button", { name: "保存 Chat 登录方式", exact: true }).click();
+  await wait(page.getByRole("button", { name: "移除已保存的 Key", exact: true }));
+  assert.equal((await client.call("provider.antigravity.auth", {})).auth.method, "gemini-api-key");
   await page.getByRole("button", { name: "应用更新", exact: true }).click();
   await wait(page.getByText(/0\.0\.1/u).last());
   if (process.env.AGENTBOARD2_TEST_LIVE_UPDATES === "1") {
@@ -148,6 +168,7 @@ try {
   await reopened.getByRole("button", { name: "UI Checkout", exact: true }).click();
   await wait(reopened.getByRole("button", { name: "关闭页签 Desktop workflow", exact: true }));
   await wait(reopened.getByRole("button", { name: "关闭页签 Standalone conversation", exact: true }));
+  await wait(reopened.getByRole("button", { name: "关闭页签 Desktop native conversation", exact: true }));
   await closeApp(app);
   app = undefined;
   assert.equal(readConnection(localHome).managedByDesktop, true);

@@ -39,6 +39,7 @@ export interface Task {
   controls?: AgentControls;
   selectedOptions?: Record<string, string>;
   terminal?: { active: boolean; transcript: string };
+  nativeConversationPending?: boolean;
 }
 
 export const chatAttachment = z.discriminatedUnion("kind", [
@@ -86,6 +87,12 @@ export interface Conversation {
   messages: Message[];
 }
 
+export interface NativeConversation {
+  id: string;
+  title: string;
+  updatedAt?: string;
+}
+
 export const providerConfig = z.object({
   enabled: z.boolean().optional(),
   command: z.string().min(1).optional(),
@@ -109,6 +116,7 @@ export interface ProviderInfo {
   installUrl?: string;
   detection?: { installed: boolean; path?: string; version?: string; chat: boolean; detail?: string };
   accountSupport?: "isolated" | "provider" | "antigravity";
+  nativeHistory?: boolean;
 }
 
 export interface ProviderAccount {
@@ -122,6 +130,26 @@ export interface ProviderAccounts {
   selected?: string;
   accounts: ProviderAccount[];
   signIn?: { accountId: string; url?: string; code?: string; message?: string };
+}
+
+export const antigravityChatAuth = z.discriminatedUnion("method", [
+  z.object({ method: z.literal("oauth-personal") }),
+  z.object({ method: z.literal("oauth-business"), gcpProject: z.string().trim().min(1).max(255), gcpLocation: z.string().trim().min(1).max(255) }),
+  z.object({ method: z.literal("gemini-api-key") }),
+  z.object({ method: z.literal("agent-platform"), gcpProject: z.string().trim().max(255).optional(), gcpLocation: z.string().trim().max(255).optional() }),
+]);
+export type AntigravityChatAuth = z.infer<typeof antigravityChatAuth>;
+
+export interface AntigravityChatAccount {
+  auth: AntigravityChatAuth;
+  savedKey: boolean;
+  environmentKey: boolean;
+  flow?: {
+    id?: string;
+    url?: string;
+    phase: "starting" | "waiting" | "verifying" | "signedIn" | "failed" | "expired" | "cancelled";
+    error?: string;
+  };
 }
 
 export interface Snapshot {
@@ -165,8 +193,17 @@ export const requests = {
   "provider.account.add": z.object({ providerId: id, label }),
   "provider.account.select": z.object({ providerId: id, accountId: id.optional() }),
   "provider.account.remove": z.object({ providerId: id, accountId: id }),
+  "provider.antigravity.auth": z.object({}),
+  "provider.antigravity.configure": z.object({
+    auth: antigravityChatAuth, apiKey: z.string().trim().min(1).max(4096).regex(/^\S+$/u).nullable().optional(),
+  }),
+  "provider.antigravity.login": z.object({}),
+  "provider.antigravity.answer": z.object({ flowId: id, answer: z.string().trim().min(1).max(16_384) }),
+  "provider.antigravity.cancel": z.object({ flowId: id }),
   "project.files": z.object({ projectId: id, taskId: id.optional(), query: z.string().max(180) }),
   "chat.create": z.object({ projectId: id, providerId: id, title: label.optional(), cwd: text.optional() }),
+  "chat.history": z.object({ projectId: id, providerId: id, taskId: id.optional() }),
+  "chat.adopt": z.object({ projectId: id, providerId: id, taskId: id.optional(), sessionId: id }),
   "chat.rename": z.object({ taskId: id, title: label }),
   "chat.archive": z.object({ taskId: id, archived: z.boolean() }),
   "chat.controls": z.object({ taskId: id }),
@@ -174,6 +211,7 @@ export const requests = {
   "chat.terminal.open": z.object({ taskId: id }),
   "chat.terminal.input": z.object({ taskId: id, text: z.string().min(1).max(4096) }),
   "chat.terminal.close": z.object({ taskId: id }),
+  "chat.terminal.newChat": z.object({ taskId: id }),
   "task.create": z.object({ projectId: id, title: label, description: text, cwd: text.optional() }),
   "task.get": z.object({ taskId: id }),
   "task.start": z.object({ taskId: id, providerId: id }),
@@ -195,8 +233,15 @@ export interface Results {
   "provider.account.add": ProviderAccounts;
   "provider.account.select": ProviderAccounts;
   "provider.account.remove": ProviderAccounts;
+  "provider.antigravity.auth": AntigravityChatAccount;
+  "provider.antigravity.configure": AntigravityChatAccount;
+  "provider.antigravity.login": AntigravityChatAccount;
+  "provider.antigravity.answer": AntigravityChatAccount;
+  "provider.antigravity.cancel": AntigravityChatAccount;
   "project.files": string[];
   "chat.create": Task;
+  "chat.history": NativeConversation[];
+  "chat.adopt": Task;
   "chat.rename": Task;
   "chat.archive": Task;
   "chat.controls": AgentControls;
@@ -204,6 +249,7 @@ export interface Results {
   "chat.terminal.open": Task;
   "chat.terminal.input": Task;
   "chat.terminal.close": Task;
+  "chat.terminal.newChat": Task;
   "task.create": Task;
   "task.get": Conversation;
   "task.start": Task;

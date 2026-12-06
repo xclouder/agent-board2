@@ -11,6 +11,12 @@ let turnId;
 let turn;
 let permission;
 
+if (process.argv.includes("--login")) {
+  console.log("https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=fixture");
+  const answer = await new Promise((resolve) => createInterface({ input: process.stdin }).once("line", resolve));
+  process.exit(answer === "fixture-login-code" ? 0 : 1);
+}
+
 function send(payload) { console.log(JSON.stringify({ ...wire, ...payload })); }
 function respond(id, result) { send({ id, result }); }
 function notify(method, params) { send({ method, params }); }
@@ -52,11 +58,43 @@ function resume(id) {
   writeFileSync(sessionPath(id), "resumed");
 }
 
+function nativeRows() {
+  try { return JSON.parse(readFileSync(join(process.cwd(), ".agentboard-native-history.json"), "utf8")); }
+  catch { return []; }
+}
+
+function nativeTurns(id) {
+  const row = nativeRows().find((candidate) => candidate.id === id);
+  return row ? [{ items: [
+    { type: "userMessage", content: [{ type: "text", text: row.prompt }] },
+    { type: "agentMessage", text: row.reply },
+  ] }] : [];
+}
+
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params, result } = JSON.parse(line);
   switch (method) {
     case "initialize":
-      respond(id, codex ? {} : { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+      respond(id, codex ? {} : {
+        protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } },
+        authMethods: ["oauth-personal", "oauth-business", "gemini-api-key", "agent-platform"].map((method) => ({ id: method })),
+      });
+      break;
+    case "authenticate":
+      writeFileSync(join(process.cwd(), ".agentboard-acp-auth.json"), JSON.stringify({
+        method: params.methodId, testKey: process.env.GEMINI_API_KEY === "fixture-api-key",
+        inheritedSelector: Boolean(process.env.AGY_ADC_AUTH),
+        project: process.env.GOOGLE_CLOUD_PROJECT, location: process.env.GOOGLE_CLOUD_LOCATION,
+      }));
+      respond(id, {});
+      break;
+    case "thread/list":
+      respond(id, { data: nativeRows() });
+      break;
+    case "session/list":
+      respond(id, { sessions: nativeRows().map((row) => ({
+        sessionId: row.id, title: row.name, cwd: row.cwd, updatedAt: new Date(row.updatedAt * 1000).toISOString(),
+      })) });
       break;
     case "model/list":
       respond(id, { data: [{ model: "fixture-model", displayName: "Fixture model",
@@ -70,9 +108,19 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       notify("turn/completed", { threadId: sessionId, turn: { id: turnId, status: "interrupted" } });
       break;
     case "thread/start": create(); respond(id, { thread: { id: sessionId } }); break;
-    case "thread/resume": resume(params.threadId); respond(id, { thread: { id: sessionId } }); break;
+    case "thread/resume": resume(params.threadId); respond(id, { thread: { id: sessionId, turns: nativeTurns(sessionId) } }); break;
     case "session/new": create(); respond(id, { sessionId }); break;
-    case "session/load": resume(params.sessionId); respond(id, {}); break;
+    case "session/load":
+      resume(params.sessionId);
+      for (const event of nativeTurns(sessionId).flatMap((turn) => turn.items)) {
+        const user = event.type === "userMessage";
+        notify("session/update", { sessionId, update: {
+          sessionUpdate: user ? "user_message_chunk" : "agent_message_chunk",
+          content: { type: "text", text: user ? event.content[0].text : event.text },
+        } });
+      }
+      respond(id, {});
+      break;
     case "turn/start":
     case "session/prompt": {
       if (codex && params.threadId !== sessionId || !codex && params.sessionId !== sessionId) process.exit(2);

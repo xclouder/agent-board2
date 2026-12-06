@@ -2,7 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { nativeApplicationVersion } from "expo-application";
 import { useEffect, useRef, useState } from "react";
 import { Linking, Platform, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
-import type { ProviderAccounts, ProviderConfig, ProviderInfo } from "@agentboard2/protocol";
+import type { AntigravityChatAccount, AntigravityChatAuth, ProviderAccounts, ProviderConfig, ProviderInfo } from "@agentboard2/protocol";
 import { desktopBridge } from "./connectionStorage";
 import { ChoiceList } from "./forms";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
@@ -207,6 +207,7 @@ function ProviderEditor({ plugin, client, online, close }: {
         {plugin.default ? "取消默认" : "设为默认"}</Button>
       {plugin.installUrl && <Button onPress={() => void act(() => openUrl(plugin.installUrl!))}>安装说明</Button>}
     </View>
+    {plugin.accountSupport === "antigravity" && <AntigravityAuth client={client} online={online} />}
     <Text accessibilityRole="header" style={styles.title}>账号</Text>
     <View style={styles.row}>
       <Text style={[styles.hint, { flex: 1 }]}>{plugin.accountSupport === "isolated"
@@ -241,6 +242,118 @@ function ProviderEditor({ plugin, client, online, close }: {
       {accounts.signIn.url && <Button onPress={() => void act(() => openUrl(accounts.signIn!.url!))}>打开登录页面</Button>}
     </View>}
     <ErrorText error={error} />
+  </View>;
+}
+
+const antigravityMethods: Array<{ id: AntigravityChatAuth["method"]; label: string }> = [
+  { id: "oauth-personal", label: "Google 个人账号" },
+  { id: "oauth-business", label: "Gemini Enterprise" },
+  { id: "gemini-api-key", label: "Gemini API Key" },
+  { id: "agent-platform", label: "Google Agent Platform" },
+];
+
+function AntigravityAuth({ client, online }: { client(): ReturnType<Fleet["clientFor"]>; online?: boolean }) {
+  const [status, setStatus] = useState<AntigravityChatAccount>();
+  const [methodDraft, setMethod] = useState<AntigravityChatAuth["method"]>();
+  const [cloudDraft, setCloud] = useState<{ project: string; location: string }>();
+  const [key, setKey] = useState("");
+  const [code, setCode] = useState("");
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const access = useRef(client);
+  access.current = client;
+  useEffect(() => {
+    if (!online) return;
+    let active = true;
+    const refresh = () => void access.current().call("provider.antigravity.auth", {}).then((next) => {
+      if (active) setStatus(next);
+    }).catch(() => {});
+    refresh();
+    const timer = setInterval(refresh, 1500);
+    return () => { active = false; clearInterval(timer); };
+  }, [online]);
+
+  async function act(run: () => Promise<AntigravityChatAccount>) {
+    setBusy(true);
+    setError(undefined);
+    try { setStatus(await run()); }
+    catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+    finally { setBusy(false); }
+  }
+
+  const method = methodDraft ?? status?.auth.method ?? "oauth-personal";
+  const saved = status?.auth;
+  const cloud = cloudDraft ?? {
+    project: saved && "gcpProject" in saved ? saved.gcpProject ?? "" : "",
+    location: saved && "gcpLocation" in saved ? saved.gcpLocation ?? "" : "",
+  };
+  const phase = status?.flow?.phase;
+  const flow = status?.flow;
+  const inProgress = phase === "starting" || phase === "waiting" || phase === "verifying";
+  const googleLogin = method === "oauth-personal" || method === "oauth-business";
+  const needsCloud = method === "oauth-business" || method === "agent-platform";
+  const invalid = method === "oauth-business" && (!cloud.project.trim() || !cloud.location.trim());
+  const disabled = !online || !status || busy;
+
+  function save(apiKey?: string | null) {
+    void act(async () => {
+      const auth: AntigravityChatAuth = needsCloud
+        ? { method, gcpProject: cloud.project, gcpLocation: cloud.location }
+        : { method };
+      const next = await client().call("provider.antigravity.configure", { auth, apiKey });
+      setMethod(undefined);
+      setCloud(undefined);
+      setKey("");
+      return next;
+    });
+  }
+
+  const phaseLabel = {
+    starting: "正在启动 Google 登录", waiting: "等待 Google 验证码", verifying: "正在验证", signedIn: "Google 登录成功",
+    cancelled: "登录已取消", failed: "登录失败", expired: "登录已超时",
+  };
+
+  return <View style={styles.editor}>
+    <Text accessibilityRole="header" style={styles.title}>Antigravity Chat 登录</Text>
+    <ChoiceList options={antigravityMethods} selected={method}
+      onChange={(id) => setMethod(antigravityMethods.find((item) => item.id === id)?.id)} />
+    {needsCloud && <>
+      <Field label="Google Cloud 项目" value={cloud.project}
+        onChange={(project) => setCloud({ ...cloud, project })} placeholder={method === "agent-platform" ? "留空使用主机 gcloud 项目" : undefined} />
+      <Field label="Google Cloud 区域" value={cloud.location}
+        onChange={(location) => setCloud({ ...cloud, location })} placeholder="例如 global" />
+    </>}
+    {method === "gemini-api-key" && <Field label="Gemini API Key" value={key} secret onChange={setKey}
+      placeholder={status?.savedKey ? "已保存，留空保留" : status?.environmentKey ? "使用主机环境变量" : "输入 API Key"} />}
+    {method === "agent-platform" && <Text style={styles.hint}>使用 Agent 主机上的 Google 应用默认凭据。</Text>}
+    <View style={styles.actions}>
+      <Button disabled={disabled || invalid || inProgress} onPress={() => save(key.trim() || undefined)}>保存 Chat 登录方式</Button>
+      {method === "gemini-api-key" && status?.savedKey &&
+        <Button disabled={disabled || inProgress} onPress={() => save(null)}>移除已保存的 Key</Button>}
+      {googleLogin && <Button disabled={disabled || inProgress || method !== status?.auth.method || Boolean(cloudDraft)} onPress={() => {
+        setCode("");
+        void act(() => client().call("provider.antigravity.login", {}));
+      }}>登录主机 Google 账号</Button>}
+    </View>
+    {phase && <Text style={styles.hint}>{phaseLabel[phase]}</Text>}
+    {flow?.id && inProgress && <>
+      {phase === "waiting" && <>
+        {flow.url && <Button onPress={() => {
+          const open = desktopBridge ? desktopBridge.openExternal(flow.url!) : Linking.openURL(flow.url!);
+          void open.catch(() => setError("无法打开 Google 登录页面"));
+        }}>打开 Google 登录页面</Button>}
+        <Field label="Google 验证码或回调页地址" value={code} onChange={setCode} secret />
+      </>}
+      <View style={styles.actions}>
+        {phase === "waiting" && <Button kind="primary" disabled={disabled || !code.trim()} onPress={() => void act(async () => {
+          const next = await client().call("provider.antigravity.answer", { flowId: flow.id!, answer: code.trim() });
+          setCode("");
+          return next;
+        })}>提交验证码</Button>}
+        <Button disabled={disabled} onPress={() => void act(() => client().call("provider.antigravity.cancel", { flowId: flow.id! }))}>取消 Google 登录</Button>
+      </View>
+    </>}
+    <ErrorText error={error ?? flow?.error} />
   </View>;
 }
 

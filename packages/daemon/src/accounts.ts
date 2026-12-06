@@ -108,7 +108,7 @@ export class Accounts {
     return plugin.login?.profileEnv && accountId ? join(this.home, "accounts", plugin.id, accountId) : undefined;
   }
 
-  environment(plugin: ProviderPlugin, accountId = this.status(plugin).selected): Record<string, string> {
+  environment(plugin: ProviderPlugin, accountId?: string): Record<string, string> {
     const directory = this.profile(plugin, accountId);
     return directory && plugin.login?.profileEnv ? { [plugin.login.profileEnv]: directory } : {};
   }

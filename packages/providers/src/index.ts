@@ -1,6 +1,7 @@
 import { acpSession } from "./acp.js";
 import { codexSession } from "./codex.js";
 import type { Launch } from "./rpc.js";
+import type { NativeMessage } from "./history.js";
 import type { AgentControls, ChatAttachment, ProviderInfo, TimelineItem } from "@agentboard2/protocol";
 
 export interface RunHooks {
@@ -14,6 +15,7 @@ export interface RunHooks {
 export interface AgentSession {
   readonly id: string;
   readonly closed: boolean;
+  readonly history?: NativeMessage[];
   run(prompt: string, hooks: RunHooks, attachments?: ChatAttachment[]): Promise<string>;
   close(): void | Promise<void>;
   cancel?(): void | Promise<void>;
@@ -51,14 +53,17 @@ export const builtInProviders: readonly ProviderPlugin[] = [
   },
   {
     id: "antigravity", name: "Antigravity", command: "agy", args: ["acp"], native: "acp",
-    terminal: { command: "agy" }, accountSupport: "antigravity", installUrl: "https://antigravity.google/",
+    terminal: { command: "agy", resumeArgs: (id) => ["--conversation", id] },
+    accountSupport: "antigravity", installUrl: "https://antigravity.google/",
     open: (launch, sessionId, signal) => acpSession(launch, sessionId, signal, true),
   },
   acp("cursor", "Cursor", "cursor-agent", ["acp"], "https://cursor.com/docs/cli/overview", {
     defaultEnabled: true, login: { command: "cursor-agent", args: ["login"] }, accountSupport: "provider",
     terminal: { command: "cursor-agent", resumeArgs: (id) => ["--resume", id] },
   }),
-  acp("codebuddy", "CodeBuddy", "codebuddy", ["--acp"], "https://www.codebuddy.cn/cli/", { defaultEnabled: true }),
+  acp("codebuddy", "CodeBuddy", "codebuddy", ["--acp"], "https://www.codebuddy.cn/cli/", {
+    defaultEnabled: true, terminal: { command: "codebuddy", resumeArgs: (id) => ["--resume", id] },
+  }),
   acp("claude", "Claude Code", "claude-agent-acp", [], "https://github.com/agentclientprotocol/claude-agent-acp", {
     terminal: { command: "claude", resumeArgs: (id) => ["--resume", id] },
     login: { command: "claude", args: ["auth", "login"], profileEnv: "CLAUDE_CONFIG_DIR" }, accountSupport: "isolated",
@@ -80,4 +85,6 @@ export const builtInProviders: readonly ProviderPlugin[] = [
 ];
 
 export { probeProvider, resolveExecutable } from "./probe.js";
-export type { Launch };
+export { listNativeConversations } from "./history.js";
+export { fileConversations } from "./file-history.js";
+export { launchEnvironment, stopProviderProcess, type Launch } from "./rpc.js";

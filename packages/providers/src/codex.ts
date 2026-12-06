@@ -1,4 +1,5 @@
 import { JsonRpcProcess, record, type Launch } from "./rpc.js";
+import { compactHistory, initializeCodex, type NativeMessage } from "./history.js";
 import type { AgentSession, RunHooks } from "./index.js";
 import type { AgentControls, ChatAttachment } from "@agentboard2/protocol";
 
@@ -8,20 +9,33 @@ function codexInput(attachment: ChatAttachment) {
   return { type: "text", text, text_elements: [] };
 }
 
+function threadHistory(thread: Record<string, unknown>): NativeMessage[] {
+  const transcript: NativeMessage[] = [];
+  for (const turn of Array.isArray(thread.turns) ? thread.turns.map(record) : []) {
+    for (const item of Array.isArray(turn.items) ? turn.items.map(record) : []) {
+      if (item.type === "agentMessage" && typeof item.text === "string") transcript.push({ role: "assistant", text: item.text });
+      if (item.type === "userMessage" && Array.isArray(item.content)) {
+        const text = item.content.map(record).filter((part) => part.type === "text" && typeof part.text === "string")
+          .map((part) => part.text as string).join("\n");
+        transcript.push({ role: "user", text });
+      }
+    }
+  }
+  return compactHistory(transcript);
+}
+
 export async function codexSession(launch: Launch, previousId?: string, signal?: AbortSignal): Promise<AgentSession> {
   const rpc = new JsonRpcProcess(launch, false, signal);
   try {
-    await rpc.request("initialize", {
-      clientInfo: { name: "agentboard2", title: "AgentBoard2", version: "0.0.1" },
-    });
-    rpc.notify("initialized");
+    await initializeCodex(rpc);
     const response = record(await rpc.request(previousId ? "thread/resume" : "thread/start", {
       ...(previousId && { threadId: previousId }),
       cwd: launch.cwd,
       approvalPolicy: launch.approval === "automatic" ? "never" : "on-request",
       ...(previousId ? {} : { sandbox: "workspace-write" }),
     }));
-    const id = record(response.thread).id;
+    const thread = record(response.thread);
+    const id = thread.id;
     if (typeof id !== "string" || !id) throw new Error("Codex thread ID was missing");
     const controls: AgentControls = { options: [], image: true, resume: true, commands: [] };
     let selectedModel = typeof response.model === "string" ? response.model : undefined;
@@ -67,6 +81,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
     }
     return {
       id,
+      ...(launch.captureHistory && previousId && { history: threadHistory(thread) }),
       get closed() { return rpc.closed; },
       controls: () => structuredClone(controls),
       refreshControls,

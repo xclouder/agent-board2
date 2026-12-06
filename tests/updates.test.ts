@@ -1,7 +1,22 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import updaterPackage from "electron-updater";
 import { checkAndroidUpdate } from "../packages/app/src/updates";
 // @ts-expect-error The Electron main process is authored in JavaScript.
-import { findWindowsUpdate } from "../packages/desktop/src/updates.mjs";
+import { desktopUpdates, findWindowsUpdate } from "../packages/desktop/src/updates.mjs";
+
+vi.mock("electron-updater", async () => {
+  const { EventEmitter } = await import("node:events");
+  const updater = new EventEmitter();
+  return { default: { autoUpdater: Object.assign(updater, {
+    setFeedURL: vi.fn(),
+    checkForUpdates: vi.fn(async () => { updater.emit("update-available", { version: "0.0.2" }); }),
+    downloadUpdate: vi.fn(async () => {
+      updater.emit("download-progress", { percent: 57 });
+      updater.emit("update-downloaded", { version: "0.0.2" });
+    }),
+    quitAndInstall: vi.fn(),
+  }) } };
+});
 
 test("Android selects the newest published Android tag with an APK", async () => {
   const routes = new Map<string, unknown>([
@@ -45,4 +60,29 @@ test("both clients check published assets when the GitHub API is rate limited", 
   };
   await expect(findWindowsUpdate(fetcher)).resolves.toBe("v0.0.2");
   await expect(checkAndroidUpdate("0.0.1", fetcher)).resolves.toMatchObject({ kind: "available", version: "0.0.3" });
+});
+
+test.runIf(process.platform === "win32")("Windows downloads a newer stable release and waits for the daemon before installing", async () => {
+  vi.stubGlobal("fetch", async () => Response.json([{
+    tag_name: "v0.0.2", draft: false, prerelease: false,
+    assets: [{ name: "latest.yml" }, { name: "AgentBoard2-0.0.2-x64-setup.exe" }],
+  }]));
+  const beforeInstall = vi.fn().mockRejectedValueOnce(new Error("daemon busy")).mockResolvedValueOnce(undefined);
+  const publish = vi.fn();
+  try {
+    const updates = desktopUpdates({ isPackaged: true, getVersion: () => "0.0.1" }, publish, beforeInstall);
+    await expect(updates.check()).resolves.toMatchObject({ kind: "available", version: "0.0.2" });
+    expect(updaterPackage.autoUpdater.setFeedURL).toHaveBeenCalledWith({
+      provider: "generic", url: "https://github.com/xclouder/agent-board2/releases/download/v0.0.2/",
+    });
+    await expect(updates.download()).resolves.toMatchObject({ kind: "downloaded", version: "0.0.2" });
+    expect(publish).toHaveBeenCalledWith(expect.objectContaining({ kind: "downloading", percent: 57 }));
+    await expect(updates.install()).resolves.toMatchObject({ kind: "downloaded", message: "daemon busy" });
+    expect(updaterPackage.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+    await updates.install();
+    expect(updaterPackage.autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+  } finally {
+    vi.unstubAllGlobals();
+    updaterPackage.autoUpdater.removeAllListeners();
+  }
 });

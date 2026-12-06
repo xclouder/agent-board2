@@ -1,7 +1,7 @@
 import { spawn } from "cross-spawn";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, extname, isAbsolute, resolve } from "node:path";
-import { JsonRpcProcess, record, stopProviderProcess, type Launch } from "./rpc.js";
+import { JsonRpcProcess, launchEnvironment, record, stopProviderProcess, type Launch } from "./rpc.js";
 import type { ProviderInfo } from "@agentboard2/protocol";
 
 export function resolveExecutable(command: string, environment: Record<string, string> = {}, cwd = process.cwd()): string | undefined {
@@ -24,25 +24,32 @@ export function resolveExecutable(command: string, environment: Record<string, s
   return undefined;
 }
 
-function versionFor(command: string, launch: Launch): Promise<string | undefined> {
+function versionFor(command: string, launch: Launch, signal?: AbortSignal): Promise<string | undefined> {
   return new Promise((done) => {
     const child = spawn(command, ["--version"], {
-      cwd: launch.cwd, env: { ...process.env, ...launch.env }, windowsHide: true,
+      cwd: launch.cwd, env: launchEnvironment(launch), windowsHide: true,
     });
     let output = "";
     child.stdout?.on("data", (data) => { output = (output + String(data)).slice(0, 1024); });
-    const timer = setTimeout(() => { stopProviderProcess(child); done(undefined); }, 9000);
-    child.once("error", () => { clearTimeout(timer); done(undefined); });
-    child.once("close", (code) => {
+    const finish = (value?: string) => {
       clearTimeout(timer);
-      done(code === 0 ? output.trim().split(/\r?\n/u)[0]?.slice(0, 128) || undefined : undefined);
+      signal?.removeEventListener("abort", stop);
+      done(value);
+    };
+    const stop = () => { stopProviderProcess(child); finish(); };
+    const timer = setTimeout(stop, 9000);
+    signal?.addEventListener("abort", stop, { once: true });
+    child.once("error", () => finish());
+    child.once("close", (code) => {
+      finish(code === 0 ? output.trim().split(/\r?\n/u)[0]?.slice(0, 128) || undefined : undefined);
     });
   });
 }
 
 export async function probeProvider(
-  launch: Launch, native?: "codex" | "acp", terminalCommand?: string,
+  launch: Launch, native?: "codex" | "acp", terminalCommand?: string, signal?: AbortSignal,
 ): Promise<NonNullable<ProviderInfo["detection"]>> {
+  signal?.throwIfAborted();
   const path = resolveExecutable(launch.command, launch.env, launch.cwd);
   const terminal = terminalCommand && resolveExecutable(terminalCommand, launch.env, launch.cwd);
   if (!path) {
@@ -50,9 +57,10 @@ export async function probeProvider(
       ? { installed: true, path: terminal, chat: false, detail: "已安装 CLI，需要安装或配置 ACP 接口" }
       : { installed: false, chat: false, detail: "主机上未找到可执行文件" };
   }
-  const version = versionFor(path, launch);
+  const version = versionFor(path, launch, signal);
   if (!native) return { installed: true, path, version: await version, chat: true };
-  const rpc = new JsonRpcProcess({ ...launch, command: path }, native === "acp", AbortSignal.timeout(30_000));
+  const deadline = AbortSignal.timeout(30_000);
+  const rpc = new JsonRpcProcess({ ...launch, command: path }, native === "acp", signal ? AbortSignal.any([signal, deadline]) : deadline);
   let chat = false;
   let detail: string | undefined;
   try {

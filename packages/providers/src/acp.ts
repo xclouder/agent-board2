@@ -1,4 +1,5 @@
 import { JsonRpcProcess, record, type Launch } from "./rpc.js";
+import { compactHistory, initializeAcp, type NativeMessage } from "./history.js";
 import type { AgentSession, RunHooks } from "./index.js";
 import type { AgentControls, AgentOption, ChatAttachment } from "@agentboard2/protocol";
 
@@ -32,6 +33,8 @@ export async function acpSession(
   const controls: AgentControls = { options: [], commands: [] };
   const thought = new Map<string, string>();
   const optionMethods = new Map<string, string>();
+  const history: NativeMessage[] = [];
+  let replaying = Boolean(launch.captureHistory && previousId);
   function optionsFrom(result: Record<string, unknown>) {
     if (Array.isArray(result.configOptions)) {
       controls.options = controlsFromOptions(result.configOptions);
@@ -57,6 +60,13 @@ export async function acpSession(
     if (method !== "session/update" || (currentSession && params.sessionId !== currentSession)) return;
     const update = record(params.update);
     const content = record(update.content);
+    if (replaying && params.sessionId === previousId && content.type === "text" && typeof content.text === "string" &&
+        (update.sessionUpdate === "user_message_chunk" || update.sessionUpdate === "agent_message_chunk")) {
+      const role = update.sessionUpdate === "user_message_chunk" ? "user" : "assistant";
+      const last = history.at(-1);
+      if (last?.role === role) last.text += content.text;
+      else history.push({ role, text: content.text });
+    }
     if (update.sessionUpdate === "agent_message_chunk" && content.type === "text" && typeof content.text === "string") {
       if (!hooks) return;
       text += content.text;
@@ -122,22 +132,19 @@ export async function acpSession(
     return { outcome: { outcome: "selected", optionId } };
   };
   try {
-    const init = record(await rpc.request("initialize", {
-      protocolVersion: 1,
-      clientCapabilities: {},
-      clientInfo: { name: "agentboard2", title: "AgentBoard2", version: "0.0.1" },
-    }));
-    if (init.protocolVersion !== 1) throw new Error("Unsupported ACP protocol version");
+    const init = await initializeAcp(rpc, launch.authMethod);
     const params = { cwd: launch.cwd, mcpServers: [] };
     const capabilities = record(init.agentCapabilities);
     controls.image = record(capabilities.promptCapabilities).image === true;
     controls.resume = capabilities.loadSession === true || Boolean(record(capabilities.sessionCapabilities).resume);
     if (previousId) {
       const resume = record(capabilities.sessionCapabilities).resume;
-      if (capabilities.loadSession) optionsFrom(record(await rpc.request("session/load", { sessionId: previousId, ...params })));
-      else if (resume) optionsFrom(record(await rpc.request("session/resume", { sessionId: previousId, ...params })));
+      if (capabilities.loadSession && (replaying || !resume)) {
+        optionsFrom(record(await rpc.request("session/load", { sessionId: previousId, ...params })));
+      } else if (resume) optionsFrom(record(await rpc.request("session/resume", { sessionId: previousId, ...params })));
       else throw new Error("This CLI version cannot restore the prior ACP session");
       currentSession = previousId;
+      replaying = false;
     } else {
       const result = record(await rpc.request("session/new", params));
       if (typeof result.sessionId !== "string" || !result.sessionId) throw new Error("ACP session ID was missing");
@@ -146,6 +153,7 @@ export async function acpSession(
     }
     return {
       id: currentSession,
+      ...(launch.captureHistory && previousId && { history: compactHistory(history) }),
       get closed() { return rpc.closed; },
       controls: () => structuredClone(controls),
       cancel: () => rpc.notify("session/cancel", { sessionId: currentSession }),

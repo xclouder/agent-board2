@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, test } from "vitest";
 import { BoardClient } from "@agentboard2/client";
 import { startDaemon } from "@agentboard2/daemon";
@@ -48,6 +49,152 @@ afterEach(async () => {
   clients.splice(0).forEach((client) => client.close());
   for (const daemon of daemons.splice(0)) await daemon.close();
   for (const path of temp.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
+});
+
+test("Antigravity separates Chat credentials from host CLI settings and shares the OAuth URL only with the starter", async () => {
+  const home = scratch();
+  const daemon = await start({ home });
+  const client = await connect(daemon.connection.direct);
+  const observer = await connect(daemon.connection.direct);
+  await client.call("provider.set", { providerId: "antigravity", config: {
+    command: process.execPath, args: [fixture, "antigravity"], env: { AGY_ADC_AUTH: "true" },
+  } });
+  const begin = await client.call("provider.antigravity.login", {});
+  const flowId = begin.flow!.id!;
+  await expect.poll(async () => (await client.call("provider.antigravity.auth", {})).flow?.phase).toBe("waiting");
+  expect((await client.call("provider.antigravity.auth", {})).flow?.url).toMatch(/^https:\/\/accounts.google.com\//u);
+  expect((await observer.call("provider.antigravity.auth", {})).flow).toEqual({ phase: "waiting" });
+  await expect(observer.call("provider.antigravity.answer", { flowId, answer: "fixture-login-code" })).rejects.toThrow();
+  await expect(client.call("provider.antigravity.answer", { flowId, answer: "https://example.org/?code=wrong" })).rejects.toThrow();
+  await client.call("provider.antigravity.answer", { flowId, answer: "fixture-login-code" });
+  await expect.poll(async () => (await client.call("provider.antigravity.auth", {})).flow?.phase).toBe("signedIn");
+  const status = await client.call("provider.antigravity.configure", {
+    auth: { method: "gemini-api-key" }, apiKey: "fixture-api-key",
+  });
+  expect(status.savedKey).toBe(true);
+  expect(JSON.stringify(status)).not.toContain("fixture-api-key");
+  expect(JSON.stringify(await client.call("board.get", {}))).not.toContain("fixture-api-key");
+  expect(readFileSync(join(home, "board.db-wal")).includes(Buffer.from("fixture-api-key"))).toBe(false);
+  const cwd = scratch();
+  const project = await client.call("project.add", { path: cwd });
+  const conversation = await client.call("chat.create", { projectId: project.id, providerId: "antigravity" });
+  await client.call("chat.controls", { taskId: conversation.id });
+  const launchRecord = () => JSON.parse(readFileSync(join(cwd, ".agentboard-acp-auth.json"), "utf8"));
+  expect(launchRecord()).toMatchObject({ method: "gemini-api-key", testKey: true, inheritedSelector: false });
+  await client.call("provider.antigravity.configure", {
+    auth: { method: "agent-platform", gcpProject: "fixture-cloud", gcpLocation: "global" }, apiKey: null,
+  });
+  await client.call("chat.controls", { taskId: conversation.id });
+  expect(launchRecord()).toMatchObject({
+    method: "agent-platform", testKey: false, inheritedSelector: false, project: "fixture-cloud", location: "global",
+  });
+  await client.call("provider.antigravity.configure", {
+    auth: { method: "oauth-business", gcpProject: "enterprise-fixture", gcpLocation: "us-central1" },
+  });
+  await client.call("chat.controls", { taskId: conversation.id });
+  expect(launchRecord()).toMatchObject({
+    method: "oauth-business", testKey: false, inheritedSelector: false,
+    project: "enterprise-fixture", location: "us-central1",
+  });
+  await client.call("provider.antigravity.configure", { auth: { method: "oauth-personal" } });
+  await client.call("chat.controls", { taskId: conversation.id });
+  expect(launchRecord()).toMatchObject({ method: "oauth-personal", testKey: false, inheritedSelector: false });
+});
+
+test("imports CodeBuddy transcripts only when their recorded workspace matches the project", async () => {
+  const daemon = await start();
+  const client = await connect(daemon.connection.direct);
+  const cwd = scratch();
+  const codebuddyHome = scratch();
+  const bucket = cwd.replace(/[/\\:]+/gu, "-").replace(/-+/gu, "-").replace(/^-|-$/gu, "");
+  const folder = join(codebuddyHome, "projects", bucket);
+  mkdirSync(folder, { recursive: true });
+  const sessionId = "d3dbf4d0-1da2-4844-9ed7-a857f2ed84ae";
+  writeFileSync(join(cwd, `.agentboard-fixture-${sessionId}`), "created");
+  writeFileSync(join(folder, sessionId + ".jsonl"), [
+    { type: "message", sessionId, cwd, role: "user", content: "First CodeBuddy question" },
+    { type: "message", sessionId, cwd, role: "assistant", content: [{ type: "output_text", text: "CodeBuddy answered" }] },
+  ].map((row) => JSON.stringify(row)).join("\n"));
+  const mismatched = "764ff196-0557-4729-bc7b-6c761084467a";
+  writeFileSync(join(folder, mismatched + ".jsonl"), JSON.stringify({
+    type: "message", sessionId: mismatched, cwd: scratch(), role: "user", content: "Other project message",
+  }));
+  await client.call("provider.set", { providerId: "codebuddy", config: {
+    command: process.execPath, args: [fixture, "codebuddy"], env: { CODEBUDDY_CONFIG_DIR: codebuddyHome },
+  } });
+  const project = await client.call("project.add", { path: cwd });
+  const view = await client.call("chat.history", { projectId: project.id, providerId: "codebuddy" });
+  expect(view.map(({ id }) => id)).toEqual([sessionId]);
+  const chat = await client.call("chat.adopt", { projectId: project.id, providerId: "codebuddy", sessionId });
+  expect((await client.call("task.get", { taskId: chat.id })).messages.map(({ text }) => text))
+    .toEqual(["First CodeBuddy question", "CodeBuddy answered"]);
+
+  const large = "88e1faac-be12-4ba0-a04f-b0dc26112f11";
+  writeFileSync(join(cwd, `.agentboard-fixture-${large}`), "created");
+  const first = JSON.stringify({ type: "message", sessionId: large, cwd, role: "user", content: "Head prompt" });
+  const tail = JSON.stringify({ type: "message", sessionId: large, cwd, role: "assistant", content: "Newest CLI response" });
+  const padding = JSON.stringify({ type: "metadata", padding: "x".repeat(720 * 1024) }) + "\n";
+  writeFileSync(join(folder, large + ".jsonl"), `${first}\n${padding.repeat(19)}${tail}\n`);
+  const longChat = await client.call("chat.adopt", { projectId: project.id, providerId: "codebuddy", sessionId: large });
+  expect((await client.call("task.get", { taskId: longChat.id })).messages.at(-1)?.text).toBe("Newest CLI response");
+});
+
+test("a CLI-first tab adopts a native conversation without replacing the board tab", async () => {
+  const home = scratch();
+  const providerModule = pathToFileURL(resolve("packages/providers/dist/index.js")).href;
+  writeFileSync(join(home, "settings.json"), JSON.stringify({ plugins: ["terminal-agent.mjs"] }));
+  writeFileSync(join(home, "terminal-agent.mjs"), `
+    import { builtInProviders } from ${JSON.stringify(providerModule)};
+    export default {
+      ...builtInProviders.find(({ id }) => id === "codex"), id: "terminal-fixture",
+      command: ${JSON.stringify(process.execPath)}, args: ${JSON.stringify([fixture, "codex"])},
+      terminal: { command: ${JSON.stringify(process.execPath)} },
+    };
+  `);
+  const client = await connect((await start({ home })).connection.direct);
+  const cwd = scratch();
+  const project = await client.call("project.add", { path: cwd });
+  const providerId = "terminal-fixture";
+  const chat = await client.call("chat.create", { projectId: project.id, providerId });
+  const started = await client.call("chat.terminal.open", { taskId: chat.id });
+  expect(started.terminal?.active).toBe(true);
+  expect(started.nativeConversationPending).toBe(true);
+  await client.call("chat.terminal.close", { taskId: chat.id });
+  await expect(client.call("task.message", { taskId: chat.id, text: "Should not fork silently" })).rejects.toThrow();
+  const sessionId = "b379bdad-5220-4a2c-9470-7fb3de129b8e";
+  writeFileSync(join(cwd, `.agentboard-fixture-${sessionId}`), "created");
+  writeFileSync(join(cwd, ".agentboard-native-history.json"), JSON.stringify([
+    { id: sessionId, cwd, name: "Started in CLI", updatedAt: 1_778_000_000, prompt: "CLI input", reply: "CLI output" },
+  ]));
+  const adopted = await client.call("chat.adopt", { projectId: project.id, providerId, taskId: chat.id, sessionId });
+  expect(adopted.id).toBe(chat.id);
+  expect(adopted.nativeConversationPending).toBeUndefined();
+  expect((await client.call("task.get", { taskId: chat.id })).messages.map(({ text }) => text)).toEqual(["CLI input", "CLI output"]);
+});
+
+test.each(["codex", "antigravity"])("%s imports project CLI history and continues its native conversation", async (providerId) => {
+  const daemon = await start();
+  const client = await connect(daemon.connection.direct);
+  const cwd = scratch();
+  const other = scratch();
+  const project = await client.call("project.add", { path: cwd });
+  const sessionId = "4db84f5d-fcd7-4cd1-852b-fd8c286b1ae1";
+  writeFileSync(join(cwd, `.agentboard-fixture-${sessionId}`), "created");
+  writeFileSync(join(cwd, ".agentboard-native-history.json"), JSON.stringify([
+    { id: sessionId, cwd, name: "CLI from this project", updatedAt: 1_778_000_000, prompt: "Prior question", reply: "Prior answer" },
+    { id: "another-session", name: "A different project", cwd: other, updatedAt: 1_778_000_001 },
+  ]));
+  await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  expect(await client.call("chat.history", { projectId: project.id, providerId })).toEqual([
+    { id: sessionId, title: "CLI from this project", updatedAt: new Date(1_778_000_000_000).toISOString() },
+  ]);
+  await expect(client.call("chat.adopt", { projectId: project.id, providerId, sessionId: "another-session" })).rejects.toThrow();
+  const chat = await client.call("chat.adopt", { projectId: project.id, providerId, sessionId });
+  expect((await client.call("task.get", { taskId: chat.id })).messages.map(({ text }) => text)).toEqual(["Prior question", "Prior answer"]);
+  expect((await client.call("chat.adopt", { projectId: project.id, providerId, sessionId })).id).toBe(chat.id);
+  await client.call("task.message", { taskId: chat.id, text: "Continue imported CLI" });
+  const continued = await waitTask(client, chat.id, "running");
+  expect(continued.messages.at(-1)?.text).toContain(`fixture session ${sessionId}: Continue imported CLI [restored]`);
 });
 
 test("keeps standalone tabs outside the board and preserves a conversation across cancellation and restart", async () => {

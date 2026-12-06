@@ -190,6 +190,23 @@ try {
   await tap(taskTitle);
   await find(`关闭页签 ${taskTitle}`);
   console.log("Android accepted the result and recovered the connection and task after relaunch");
+  const nativeId = "96f5ed69-a763-4099-bb2c-a41357abd516";
+  await pc.call("provider.set", {
+    providerId: "codex", config: { command: process.execPath, args: [resolve("tests/fixtures/agent.mjs"), "codex"] },
+  });
+  writeFileSync(join(path, `.agentboard-fixture-${nativeId}`), "created");
+  writeFileSync(join(path, ".agentboard-native-history.json"), JSON.stringify([
+    { id: nativeId, name: "Android native conversation", cwd: path, updatedAt: 1_778_000_000,
+      prompt: "From the terminal", reply: "Imported terminal response" },
+  ]));
+  await tap("会话历史");
+  await tap("导入 CLI 会话");
+  await tap("Android native conversation");
+  await find("Imported terminal response");
+  console.log("Android imported the PC's CLI conversation and displayed its transcript");
+  if (process.env.AGENTBOARD2_TEST_ANDROID_HISTORY_SCREENSHOT) {
+    await capture(resolve(process.env.AGENTBOARD2_TEST_ANDROID_HISTORY_SCREENSHOT));
+  }
   if (process.env.AGENTBOARD2_TEST_LIVE_UPDATES === "1") {
     await tap("机器与项目");
     await tap("设置");
