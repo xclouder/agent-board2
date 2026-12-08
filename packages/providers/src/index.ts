@@ -1,17 +1,21 @@
 import { acpSession } from "./acp.js";
 import { codexSession } from "./codex.js";
-export { listCodexModels, readCodexHistory } from "./codex.js";
+export { inspectCodexTextTarget, runCodexTextTask } from "./codex-text-task.js";
+export { inspectAgyTextTarget, runAgyTextTask } from "./agy-text-task.js";
+export { findCodexConversationLog, listCodexModels, readCodexHistory, readCodexConversationPreview } from "./codex.js";
 export { listAcpModels } from "./acp.js";
 export { listAgyModels } from "./agy-models.js";
 import type { Launch } from "./rpc.js";
 import type { NativeMessage } from "./history.js";
-import type { AgentControls, AgentQuestion, ChatAttachment, ProviderApproval, ProviderInfo, TimelineItem } from "@agentboard2/protocol";
+import type { AgentControls, AgentQuestion, ApprovalContext, ChatAttachment, ChatWorkerResponse, PermissionRequest, ProviderApproval, ProviderInfo, TimelineItem } from "@agentboard2/protocol";
 
 export interface RunHooks {
-  text(text: string): void;
+  command?: "compact";
+  text(text: string, parts?: string[]): void;
   started?(nativeTurnId: string): void;
+  interrupted?(): void;
   questions?(questions: AgentQuestion[]): Promise<Record<string, string>>;
-  permission(title: string, options: Array<{ id: string; label: string }>): Promise<string>;
+  permission(title: string, options: PermissionRequest["options"], context?: ApprovalContext): Promise<string>;
   question?(title: string, options: Array<{ id: string; label: string }>, allowText: boolean): Promise<string>;
   timeline?(item: TimelineItem): void;
   controls?(controls: AgentControls): void;
@@ -24,6 +28,10 @@ export interface AgentSession {
   run(prompt: string, hooks: RunHooks, attachments?: ChatAttachment[]): Promise<string>;
   close(): void | Promise<void>;
   cancel?(): void | Promise<void>;
+  stopWorker?(id: string): Promise<void>;
+  hasWorker?(id: string): boolean;
+  workerPrompt?(id: string): PermissionRequest | undefined;
+  respondToWorker?(id: string, promptId: string, response: ChatWorkerResponse): void;
   steer?(text: string, attachments: ChatAttachment[], messageId: string): Promise<string>;
   fork?(lastTurnId?: string): Promise<string>;
   rewind?(beforeTurnId: string): Promise<void>;
@@ -124,6 +132,11 @@ export function chatApprovalModes(providerId: string): { automatic: boolean; acc
 }
 
 export { probeProvider, resolveExecutable } from "./probe.js";
-export { listNativeConversations } from "./history.js";
-export { fileConversations } from "./file-history.js";
+export { createConversationPreview, listNativeConversations, sameConversationLog, type NativeConversationLog, type NativeHistoryRow, type NativeHistorySelection } from "./history.js";
+export { fileConversations, findFileConversationLog, readFileConversationPreview, searchFileConversations } from "./file-history.js";
+export { findAcpConversationLogs, isAcpTranscriptProvider, listCursorTerminalConversations, readAcpConversationPreview, readAcpTranscriptHistory, reconcileAcpTranscriptHistory,
+  searchAcpTranscriptFiles } from "./acp-transcript-files.js";
+export { readCodexSearchLines } from "./codex.js";
+export { cursorTerminalSession } from "./cursor-terminal-session.js";
+export type { NativeSearchLine } from "./history.js";
 export { launchEnvironment, stopProviderProcess, type Launch } from "./rpc.js";

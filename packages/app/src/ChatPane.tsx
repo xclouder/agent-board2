@@ -1,49 +1,118 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Clipboard from "expo-clipboard";
 import { getRandomValues } from "expo-crypto";
-import { Buffer } from "buffer";
-import { useEffect, useRef, useState } from "react";
-import { FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import type { AgentQuestion, ChatAttachment, ConversationPage, Message, ProviderApproval, QueuedMessage, Results, Task } from "@agentboard2/protocol";
+import { DaemonResponseError } from "@agentboard2/client";
+import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, FlatList, Keyboard, KeyboardAvoidingView, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, type NativeScrollEvent } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import type { ChatAttachment, ConversationPage, GitHubLinkRepository, Message, ProviderApproval, QueuedMessage, Results, Task } from "@agentboard2/protocol";
+import { acceptedChatPlan, chatOutlineEntries, chatPartId, isChatClearCommand, isChatPlanDocument, isCodexCompactionCommand, isRunningChatPlanDocument, type ChatPlan, type ChatOutlineEntry } from "@agentboard2/protocol";
+import { AndroidChatActions, AndroidChatSheet } from "./AndroidChatSheet";
+import { AndroidChatImageThumbnail } from "./AndroidChatImageViewer";
+import { AndroidDictationButton, AndroidDictationMeter, useAndroidDictation } from "./AndroidDictation";
+import { DictationSetup } from "./DictationSetup";
+import { DesktopDictationButton, DesktopDictationStatus, useDesktopDictation } from "./DesktopDictation";
 import { AttachmentPreview, ChatMessage } from "./ChatTranscript";
-import { chooseAttachments, emptyDraft, readDraft, writeDraft, type Draft, type StoredDraft } from "./chatDrafts";
-import { ComposerIcon, ComposerIconButton, ContextUsageButton, iconTarget } from "./ComposerIcons";
+import { DesktopChatTranscriptState, type DesktopChatTranscriptPlaceholder } from "./DesktopChatTranscriptState";
+import { ChatPlanDock, ChatWorkerDock, ChatWorkerSheet, useChatWorkers } from "./ChatWorkDock";
+import { desktopChatFollowDistance, desktopChatJumpDistance, distanceFromChatTail, gestureReachesChatTranscript,
+  readerReachedChatTail, type DesktopChatScrollPosition } from "./desktopChatScroll";
+import { ChatTurnDiffCard } from "./ChatTurnDiffCard";
+import { HistoryHandoff } from "./ChatHistoryActions";
+import type { ResumeHistoryRequest } from "./ChatResumeHistory";
+import { useChatReducedMotion } from "./useChatReplyStream";
+import { captureChatReadingAnchor, restoreChatReadingAnchor, useDesktopChatWidthAnchor, type ChatRowAnchor } from "./useDesktopChatWidthAnchor";
+import { chatBookmarkMessage, desktopChatBookmark, desktopChatBookmarkIndex, forgetDesktopChatBookmark, rememberDesktopChatBookmark, useChatDisclosures, useChatFindBar,
+  type DesktopChatBookmark } from "./desktopChatViewMemory";
+import { useDesktopChatUnread } from "./useDesktopChatUnread";
+import { setChatDiffVisible, useChatDiffVisible, useChatMarkNewMessages, useChatScrollOnSend, useChatWorkspaceVisible } from "./chatDisplayPreferences";
+import { DesktopChatWorkspaceFooter, type DesktopChatWorkspaceTarget } from "./DesktopChatWorkspaceFooter";
+import { DesktopChatAntigravityAuth } from "./DesktopChatAntigravityAuth";
+import { chatWidths, setChatWidth, useChatWidth } from "./chatWidthPreference";
+import { buildChatTurnDiff, chatDiffPatch, type ChatTurnDiff } from "./chatTurnDiff";
+import { browserAttachments, chooseAttachments, choosePhotos, emptyDraft, queueRecoveryKey, readDraft, restoreDetachedQueueEdit, stageQueueRecovery, writeDraft,
+  type DetachedQueueEdit, type Draft, type PendingRewind, type RecoveredQueueDraft, type StoredDraft } from "./chatDrafts";
+import { ComposerIcon, ComposerIconButton, iconTarget, ProviderIcon } from "./ComposerIcons";
 import { ComposerPopover } from "./ComposerPopover";
+import { ResumeMenu, ResumeMenuRow } from "./ResumeHistoryControls";
+import { DesktopChatImageGallery, DesktopSingleChatImage } from "./DesktopChatImageGallery";
+import { DesktopChatPrompt } from "./DesktopChatPrompt";
+import { DesktopChatMessageRail } from "./DesktopChatMessageRail";
+import { DesktopChatPlan } from "./DesktopChatPlan";
+import { DesktopChatFilePatch } from "./DesktopChatFilePatch";
+import { toolOutcome } from "./desktopChatToolActivity";
+import { DesktopChatToolRun } from "./DesktopChatToolRun";
+import { useDesktopChatFind } from "./desktopChatFind";
+import { appendChatQuote, DesktopChatSelectionQuote } from "./desktopChatSelection";
+import { copyChatContextText, DesktopChatContextMenu, type ChatContextAction, type NativeChatFileAction, type OpenChatBrowser, type RemoteChatFileAction } from "./DesktopChatContextMenu";
+import { chatFileRequestPath, chatWorkspaceFilePath, type ChatFileTarget } from "./desktopChatFileLink";
+import { desktopBridge } from "./connectionStorage";
+import { downloadChatWorkspaceFile } from "./downloadChatWorkspaceFile";
+import { DesktopChatToast } from "./DesktopChatToast";
+import { createChatFileLookup } from "./desktopChatFileLookup";
+import { copyChatText, reserveClipboardWrite } from "./chatWorkspaceClipboard";
+import { attachedChatImage, chatMessageImages, type ChatGalleryImage } from "./chatImageEntries";
+import { copyMarkdownMathSelection } from "./chatMathSelection";
+import { insertDictationText, type DictationAnchor } from "./dictationText";
 import { ModelPicker } from "./ModelPicker";
+import { ChatWorkingLine, MobileChatTurnStatus } from "./MobileChatTurnStatus";
+import { chatRowMessages, findMobileChatRow, isChatTurn, isDesktopChatWorkRun, isRunningChatTool, markMobileFork, mobileChatRows,
+  restoreRewoundDraft, rewindMessageIds, chatRowFindOrder, type DesktopChatWorkRun, type MobileChatMessage, type MobileChatRow } from "./mobileChatTurns";
 import { PromptField, type PromptFieldHandle } from "./PromptField";
 import { Button, Dialog, ErrorText, Field, palette, Pending, stageStyle } from "./ui";
 import type { Machine, useFleet } from "./useFleet";
+import { AndroidChatQueue } from "./AndroidChatQueue";
+import { DesktopChatQueue, type DesktopChatQueueHandle } from "./DesktopChatQueue";
+import { appendRecoveredQueueDraft, queuedDraftKey } from "./queuedChatDraft";
+import type { QueueEditorMove } from "./useQueuedChatEditor";
+import { AndroidChatPrompt } from "./AndroidChatPrompt";
 
 function requestId() {
   return Array.from(getRandomValues(new Uint8Array(16)), (part) => part.toString(16).padStart(2, "0")).join("");
 }
 
-async function browserAttachments(files: File[]): Promise<ChatAttachment[]> {
-  return Promise.all(files.slice(0, 3).map(async (file): Promise<ChatAttachment> => {
-    const mimeType = file.type as Extract<ChatAttachment, { kind: "image" }>["mimeType"];
-    if (["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mimeType)) {
-      if (file.size > 2_000_000) throw new Error("图片大小不能超过 2 MB");
-      return { kind: "image", name: file.name, mimeType, data: Buffer.from(await file.arrayBuffer()).toString("base64") };
-    }
-    if (file.size > 100_000) throw new Error("文本附件不能超过 100 KB");
-    const text = await file.text();
-    if (text.includes("\u0000")) throw new Error("此文件不是文本附件");
-    return { kind: "text", name: file.name, text };
-  }));
-}
-
 type Fleet = ReturnType<typeof useFleet>;
 type Split = "right" | "down";
+const emptyMessages: Message[] = [];
+const emptyOutline: ChatOutlineEntry[] = [];
+const ignoreQueueRetention = () => {};
+const desktopChatGutter = 16;
 
-export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHistory, open, split, otherChats }: {
-  task: Task; machine: Machine; fleet: Fleet; compact: boolean;
-  chooseCliHistory(task: Task): void; open(id: string): void; split?(direction: Split, id: string): void; otherChats: Task[];
+export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open, split, openSideChat, resumeHistory, phoneNavigation, desktopWorkspace, openSource, openBrowser, openPortPreview,
+  desktopGroupActive = false, visible = true, focusRequest, closeSession, quickCommandAction, retainQueueEditor = ignoreQueueRetention, queueEditorMove }: {
+  task: Task; machine: Machine; fleet: Fleet;
+  chooseCliHistory(task: Task): void; open(id: string): void; split?(direction: Split): void; openSideChat?(id: string): void;
+  resumeHistory?(request: ResumeHistoryRequest): void;
+  desktopGroupActive?: boolean;
+  visible?: boolean;
+  closeSession?: { label: string; run(): void };
+  quickCommandAction?: ChatContextAction;
+  retainQueueEditor?(taskId: string, editing: boolean): void;
+  queueEditorMove?: QueueEditorMove & { arrived(): void };
+  focusRequest?: { complete(): void };
+  phoneNavigation?: { workspace: string; tabs: number; codeWrapChoices: Set<string>; back(): void; openTabs(): void; switchTab(direction: -1 | 1): void };
+  desktopWorkspace?: DesktopChatWorkspaceTarget;
+  openSource?(target: ChatFileTarget): void;
+  openBrowser?: OpenChatBrowser;
+  openPortPreview?(url: string): void;
 }) {
   const key = `${machine.key}/${latest.id}`;
+  const paneId = "agentboard2-chat-pane-" + useId();
   const draftKey = `agentboard2:draft:${machine.key}:${latest.id}`;
   const conversation = fleet.conversations[key];
   const task = conversation?.task ?? latest;
   const online = machine.status === "online";
+  const forkSource = task.forkedFrom && (machine.snapshot?.chats ?? machine.snapshot?.tasks)?.find(
+    (chat) => chat.id === task.forkedFrom?.taskId && chat.projectId === task.projectId);
+  const phoneLayout = Platform.OS === "android";
+  const desktopLayout = Platform.OS === "web";
+  const contextPaneActive = !desktopWorkspace || desktopGroupActive;
+  const nativeFileSequence = useRef(0);
+  useLayoutEffect(() => () => { nativeFileSequence.current++; }, [contextPaneActive, key, visible]);
+  const workspaceVisible = useChatWorkspaceVisible();
+  const markNewMessages = useChatMarkNewMessages();
+  const scrollOnSend = useChatScrollOnSend();
+  const { top: statusInset } = useSafeAreaInsets();
   const modern = (machine.protocolVersion ?? 1) >= 2;
   const terminal = task.terminal?.active;
   const blank = task.providerId === "blank-terminal";
@@ -52,69 +121,681 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
   const controls = task.controls;
   const provider = machine.snapshot?.providers.find(({ id }) => id === task.providerId);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
+  const [queueRecovery, setQueueRecovery] = useState<RecoveredQueueDraft[]>([]);
+  const consumedQueueRecoveries = useRef(new Set<string>());
+  const [detachedQueueEdit, setDetachedQueueEdit] = useState<DetachedQueueEdit>();
+  const [queueRecoveryUncertain, setQueueRecoveryUncertain] = useState(false);
+  const queueMove = useRef(queueEditorMove);
+  queueMove.current = queueEditorMove;
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
+  const [promptFocused, setPromptFocused] = useState(false);
+  const [optionSheetOpen, setOptionSheetOpen] = useState(false);
+  const returnToPrompt = useRef(false);
+  const focusTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [addPage, setAddPage] = useState<"main" | "file" | "skill" | "command">();
+  const [addQuery, setAddQuery] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [historyReadFailure, setHistoryReadFailure] = useState<{ key: string; message: string }>();
+  const [historyReadAttempt, setHistoryReadAttempt] = useState(0);
+  const [readConnection, setReadConnection] = useState<string>();
+  const currentConnection = `${key}/${machine.connectionEpoch ?? ""}`;
   const [edit, setEdit] = useState<QueuedMessage>();
+  const [followUp, setFollowUp] = useState<{ turn?: string }>();
+  const [foldedPrompt, setFoldedPrompt] = useState<string>();
+  const restorePromptFocus = useRef(false);
+  const [queueVoice, setQueueVoice] = useState(false);
   const [preview, setPreview] = useState<ChatAttachment>();
+  const [fileImage, setFileImage] = useState<ChatGalleryImage>();
   const [terminalInput, setTerminalInput] = useState("");
   const [terminalShown, setTerminalShown] = useState(true);
   const [terminalHistory, setTerminalHistory] = useState<Results["chat.terminal.history"]>();
   const [terminalSession, setTerminalSession] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [download, setDownload] = useState<{ id: string; name: string }>();
   const [caret, setCaret] = useState(0);
+  const dictationAnchor = useRef<DictationAnchor>(undefined);
+  const inputSelection = useRef<DictationAnchor>(undefined);
+  const hostDictation = phoneLayout && machine.snapshot?.capabilities?.hostDictation === true;
+  const dictationClient = hostDictation && online ? fleet.connectedClient(machine.key) : undefined;
+  const dictationProject = machine.snapshot?.projects.find(({ id }) => id === task.projectId);
+  const vocabularyScope = dictationProject && machine.snapshot?.capabilities?.dictationVocabulary ?
+    { project: dictationProject, client: fleet.connectedClient(machine.key) } : undefined;
+  const dictation = useAndroidDictation(phoneLayout && canReply && !terminal && !task.permission && (!task.active || modern), dictationClient, hostDictation, (text) => {
+    const source = latestDraft.current;
+    const inserted = insertDictationText(source.text, text, dictationAnchor.current);
+    setDraft({ ...source, text: inserted.text });
+    setCaret(inserted.caret);
+  }, setError, task.projectId);
+  const recording = Boolean(dictation.phase);
+  const [desktopDictationSetup, setDesktopDictationSetup] = useState(false);
+  const [queueEditing, setQueueEditing] = useState(false);
+  const reportQueueEditing = useCallback((_taskId: string, retain: boolean) => { setQueueEditing(retain); }, []);
+  const desktopVoiceClient = desktopLayout && fleet.machines.some(({ key, snapshot }) => key === "local" && snapshot?.capabilities?.hostDictation)
+    ? fleet.connectedClient("local") : undefined;
+  const desktopAnchor = useRef<DictationAnchor>(undefined);
+  const dictationSend = useRef<{ intent: "queue" | "steer"; expectedTurn?: string }>(undefined);
+  const [sendAfterDictation, setSendAfterDictation] = useState<typeof dictationSend.current>();
+  const desktopDictation = useDesktopDictation({
+    enabled: desktopLayout && online && canReply && !terminal && !task.permission,
+    blocked: busy || !loaded, visible, client: desktopVoiceClient, targetId: key, targetLabel: task.title,
+    project: dictationProject,
+    onError: setError, onSetup: () => setDesktopDictationSetup(true),
+    onStart: () => {
+      const selection = prompt.current?.selection();
+      desktopAnchor.current = selection && { ...selection, text: latestDraft.current.text };
+      dictationSend.current = undefined;
+      prompt.current?.focus();
+    },
+    onText: async (text, signal) => {
+      const { flushSync } = require("react-dom") as { flushSync(update: () => void): void };
+      const anchor = desktopAnchor.current;
+      let position: number | undefined;
+      // Commit against the current draft before taking its durable snapshot.
+      flushSync(() => {
+        setDraft((current) => {
+          const inserted = insertDictationText(current.text, text, anchor);
+          position = inserted.caret;
+          return { ...current, text: inserted.text };
+        });
+      });
+      if (position !== undefined) setCaret(position);
+      if (visible && (document.activeElement === document.body || document.getElementById(paneId)?.contains(document.activeElement))) {
+        prompt.current?.focus(position);
+      }
+      await writeDraft(draftKey, { ...latestDraft.current, queueRecovery, rewind: pendingRewind.current }, consumedQueueRecoveries.current);
+      if (signal.aborted) return;
+      const requested = dictationSend.current;
+      dictationSend.current = undefined;
+      if (requested) flushSync(() => setSendAfterDictation(requested));
+    },
+  });
+  const desktopRecording = !!desktopDictation.recording;
+  useLayoutEffect(() => {
+    if (desktopLayout) retainQueueEditor(task.id, queueEditing || desktopRecording || !!sendAfterDictation || busy);
+  }, [desktopLayout, task.id, queueEditing, desktopRecording, sendAfterDictation, busy, retainQueueEditor]);
   const [refs, setRefs] = useState<string[]>([]);
+  const [fileResults, setFileResults] = useState<{ query: string; paths: string[] }>();
   const [dismissed, setDismissed] = useState("");
   const [suggestion, setSuggestion] = useState(0);
   const [recall, setRecall] = useState<number>();
   const [rename, setRename] = useState<string>();
   const [menu, setMenu] = useState(false);
-  const [splitDirection, setSplitDirection] = useState<Split>();
-  const [goalEdit, setGoalEdit] = useState<string>();
-  const [usage, setUsage] = useState(false);
+  const [copyingContext, setCopyingContext] = useState(false);
+  const [contextCopied, setContextCopied] = useState(false);
+  const contextCopyGeneration = useRef(0);
   const [handoff, setHandoff] = useState(false);
+  const appearanceWidth = useChatWidth();
+  const chatMaxWidth = chatWidths.find(({ id }) => id === appearanceWidth)?.max;
+  const desktopComposer = desktopLayout && !terminal && !blank;
+  const handoffSource = useMemo(() => ({ source: "saved" as const, taskId: task.id }), [task.id]);
+  const structuredHandoff = Boolean(machine.snapshot?.capabilities?.chatResumeActions &&
+    (machine.key === "local" || machine.snapshot.resumeSearch?.enabled));
   const [workers, setWorkers] = useState(false);
-  const [rewind, setRewind] = useState<Message>();
-  const [find, setFind] = useState(false);
-  const [query, setQuery] = useState("");
+  const [workerId, setWorkerId] = useState<string>();
+  const [rewind, setRewind] = useState<Omit<PendingRewind, "id"> & { id?: string }>();
+  const pendingRewind = useRef<PendingRewind>(undefined);
+  const rewindCaret = useRef<number>(undefined);
+  const rewinding = useRef(false);
+  const findTab = desktopLayout ? key : undefined;
+  const { find, query, setFind, setQuery } = useChatFindBar(findTab);
   const [matches, setMatches] = useState<Results["chat.find"]>();
   const [anchor, setAnchor] = useState<ConversationPage>();
   const [highlight, setHighlight] = useState<string>();
+  const requestedJump = useRef<{ id: string; search?: string; position: number; current?: () => boolean }>(undefined);
+  const jumpSequence = useRef(0);
+  const findNavigation = useRef(0);
   const [atBottom, setAtBottom] = useState(true);
   const [outline, setOutline] = useState(false);
-  const [loadingHistory, setLoadingHistory] = useState(false);
-  const [textSize, setTextSize] = useState(14);
+  const [historyLoadKey, setHistoryLoadKey] = useState<string>();
+  const [historyFailureKey, setHistoryFailureKey] = useState<string>();
+  const [historyAnchorPending, setHistoryAnchorPending] = useState<string>();
+  const historyNavigation = useRef(0);
+  const [showHistoryLoading, setShowHistoryLoading] = useState(false);
+  const [historySentinel, setHistorySentinel] = useState<HTMLDivElement | null>(null);
+  const activeHistoryLoad = useRef<{ key: string; navigation: number }>(undefined);
+  const historyPosition = useRef<{
+    key: string; before?: number; sequence: number; scroller: HTMLElement; index?: number; messageId?: string;
+    anchor: ChatRowAnchor | NonNullable<ReturnType<typeof captureChatReadingAnchor>>;
+  }>(undefined);
+  const { openTurns, setOpenTurns, diffExpansion, inlineDiffExpansion, codeWrap: desktopCodeWrap } =
+    useChatDisclosures(desktopLayout ? key : undefined, desktopLayout ? conversation?.epoch : undefined);
+  const bookmarkedReveal = useRef<string>(undefined);
+  const [returningBookmark, setReturningBookmark] = useState<{ bookmark: DesktopChatBookmark; sequence: number }>();
+  const [textSize, setTextSize] = useState(phoneLayout ? 17 : 14);
+  const reducedMotion = useChatReducedMotion();
+  const [turnOnOpen] = useState(task.activeChatTurn);
+  const watchedReplies = useMemo(() => task.activeChatTurn && task.activeChatTurn !== turnOnOpen
+    ? new Set<string>() : undefined, [task.activeChatTurn, turnOnOpen]);
+  const diffVisible = useChatDiffVisible();
+  const findInput = useRef<HTMLInputElement>(null);
+  const findOrigin = useRef<HTMLElement>(undefined);
   const follow = useRef(true);
+  const scrollingByTouch = useRef(false);
+  const phoneScrollSettle = useRef<number>(undefined);
+  const transcriptSize = useRef({ content: 0, viewport: 0 });
+  const previousOffset = useRef(0);
+  const desktopScrollIntent = useRef<{ direction: number; until: number; start: DesktopChatScrollPosition }>(undefined);
+  const currentJump = useRef<{ index: number; retries: number; position: number }>(undefined);
+  const rowCount = useRef(0);
+  const latestTranscriptRows = useRef<readonly MobileChatRow[]>([]);
   const controlsRequested = useRef(false);
-  const delivery = useRef<{ draft: Draft; id: string; intent: "queue" | "steer" }>(undefined);
-  const transcript = useRef<FlatList<Message>>(null);
+  const delivery = useRef<NonNullable<StoredDraft["delivery"]> & { draft: Draft }>(undefined);
+  const transcript = useRef<FlatList<MobileChatRow>>(null);
+  const getDesktopScroller = useCallback(() => {
+    const node = transcript.current?.getScrollableNode();
+    return node instanceof HTMLElement ? node : undefined;
+  }, []);
+  const [railSize, setRailSize] = useState({ width: 0, height: 0 });
+  const [savedOutline, setSavedOutline] = useState<Results["chat.outline"]>();
+  useEffect(() => () => {
+    if (phoneScrollSettle.current !== undefined) cancelAnimationFrame(phoneScrollSettle.current);
+  }, []);
   const prompt = useRef<PromptFieldHandle>(null);
+  const desktopQueue = useRef<DesktopChatQueueHandle>(null);
+  useEffect(() => {
+    if (!desktopGroupActive || !focusRequest) return;
+    const frame = requestAnimationFrame(() => {
+      if (!task.permission) prompt.current?.focus();
+      const pane = document.getElementById(paneId);
+      if (pane && !pane.contains(document.activeElement)) pane.focus({ preventScroll: true });
+      focusRequest.complete();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [desktopGroupActive, focusRequest, paneId, task.permission]);
+  useEffect(() => {
+    if (!desktopGroupActive || task.permission || !restorePromptFocus.current) return;
+    restorePromptFocus.current = false;
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === document.body) prompt.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [desktopGroupActive, task.permission?.id]);
+  useEffect(() => {
+    if (rewind || rewindCaret.current === undefined) return;
+    const position = rewindCaret.current;
+    rewindCaret.current = undefined;
+    if (!desktopLayout || !visible || !contextPaneActive) return;
+    const frame = requestAnimationFrame(() => prompt.current?.focus(position));
+    return () => cancelAnimationFrame(frame);
+  }, [rewind, desktopLayout, visible, contextPaneActive]);
   const calls = useRef(fleet);
   calls.current = fleet;
+  const navigation = useRef(phoneNavigation);
+  navigation.current = phoneNavigation;
+  const headerSwipe = useMemo(() => PanResponder.create({
+    onMoveShouldSetPanResponderCapture: (_, gesture) => (navigation.current?.tabs ?? 0) > 1 &&
+      Math.abs(gesture.dx) > 18 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
+    onPanResponderRelease: (_, { dx, vx }) => {
+      if (Math.abs(dx) >= 55 || (Math.abs(dx) >= 22 && Math.abs(vx) > 0.7)) navigation.current?.switchTab(dx > 0 ? -1 : 1);
+    },
+  }), []);
   const client = () => calls.current.clientFor(machine.key);
+  const githubPreviews = desktopLayout && visible && online && machine.snapshot?.capabilities?.chatGitHubLinkPreview === true;
+  const [gitHubSource, setGitHubSource] = useState<{ scope: string; repository: GitHubLinkRepository | null }>();
+  const gitHubScope = `${currentConnection}/${task.cwd}`;
+  useEffect(() => {
+    if (!githubPreviews) return;
+    let current = true;
+    let sequence = 0;
+    async function refresh() {
+      const request = ++sequence;
+      const repository = await Promise.resolve().then(() => calls.current.clientFor(machine.key)
+        .call("chat.githubReference", { taskId: task.id })).catch(() => undefined);
+      if (current && request === sequence && repository !== undefined) {
+        setGitHubSource((previous) => previous?.scope === gitHubScope && previous.repository?.host === repository?.host &&
+          previous.repository?.owner === repository?.owner && previous.repository?.name === repository?.name
+          ? previous : { scope: gitHubScope, repository });
+      }
+    }
+    void refresh();
+    window.addEventListener("focus", refresh);
+    return () => { current = false; window.removeEventListener("focus", refresh); };
+  }, [gitHubScope, githubPreviews, machine.key, task.id, task.active]);
+  const checksFileLinks = desktopLayout && Boolean(machine.snapshot?.capabilities?.workspaceFileLinks);
+  const fileLookup = useMemo(() => checksFileLinks && task.cwd ? createChatFileLookup(task.cwd, async (paths, fresh) => {
+    const peer = calls.current.clientFor(machine.key);
+    return (await peer.call("chat.workspace.fileLinks", { taskId: task.id, paths, fresh: fresh || undefined })).files;
+  }) : undefined, [checksFileLinks, machine.key, task.cwd, task.id]);
+  useEffect(() => {
+    fileLookup?.setAvailable(online && visible);
+    return () => fileLookup?.setAvailable(false);
+  }, [fileLookup, machine.connectionEpoch, online, visible]);
+  const wasWorkingForLinks = useRef(task.active);
+  useEffect(() => {
+    if (wasWorkingForLinks.current && !task.active) fileLookup?.recheck(true);
+    wasWorkingForLinks.current = task.active;
+  }, [fileLookup, task.active]);
   const historyWindow = anchor?.epoch === conversation?.epoch ? anchor : undefined;
   const windowData = historyWindow ?? conversation;
   const terminalChatShown = Boolean(terminal && terminalChat && !terminalShown);
-  const messages = terminalChatShown ? terminalHistory?.messages ?? [] : windowData?.messages ?? [];
+  const hasChatTranscript = !(blank || (terminal || task.nativeConversationPending) && !terminalChatShown);
+  const messages = (terminalChatShown ? terminalHistory?.messages : windowData?.messages) ?? emptyMessages;
+  const canHandOff = modern && !terminal && !blank && (Boolean(conversation?.start) || messages.some(({ role }) => role === "user"));
+  const firstRewindable = task.forkedFrom?.inheritedMessages ?? 0;
+  const forkReplies = useMemo(() => {
+    const byTurn = new Map<string, string>();
+    for (const row of messages) {
+      if (row.role === "assistant" && !row.pending && row.nativeTurnId) byTurn.set(row.nativeTurnId, row.id);
+    }
+    return byTurn;
+  }, [messages]);
+  const pageStart = windowData?.start ?? 0;
+  const historyEnd = historyWindow ? historyWindow.start + historyWindow.messages.length : "live";
+  const historyKey = `${key}:${machine.connectionEpoch}:${windowData?.epoch}:${historyEnd}`;
+  const currentHistoryKey = useRef(historyKey);
+  useLayoutEffect(() => { currentHistoryKey.current = historyKey; }, [historyKey]);
+  const loadingHistory = historyLoadKey === historyKey;
+  const failedToLoadHistory = historyFailureKey === historyKey;
+  const canObserveHistory = desktopLayout && typeof IntersectionObserver !== "undefined";
+  const endsAtLatest = !historyWindow || pageStart + messages.length >= Math.max(historyWindow.total, conversation?.total ?? 0);
+  const rewindTargets = useMemo(() => !terminalChatShown
+    ? rewindMessageIds(messages.slice(Math.max(0, firstRewindable - pageStart)), pageStart <= firstRewindable) : undefined,
+  [messages, terminalChatShown, pageStart, firstRewindable]);
+  const turnWorking = Boolean(task.active && !historyWindow && !terminalChatShown);
+  const storedRunError = modern && !terminalChatShown && !historyWindow && task.error &&
+    messages.some((row) => row.turnEnd?.state === "failed" && row.text === task.error?.slice(0, 16_000));
+  const promptCollapsed = Boolean(task.permission && task.permission.id === foldedPrompt);
+  const currentTurnStart = turnWorking ? messages.findIndex(({ id }) => id === task.activeChatTurn) : -1;
+  const currentTurnRows = currentTurnStart >= 0 ? messages.slice(currentTurnStart) : [];
+  const steerAllowed = controls?.steer === true && currentTurnRows[0]?.command !== "compact";
+  const runningTools = currentTurnRows.filter(({ timeline }) => isRunningChatTool(timeline) ||
+    isRunningChatPlanDocument(timeline) || desktopLayout && timeline?.kind === "file" && toolOutcome(timeline) === "running");
+  const activeCommand = runningTools.some(({ timeline }) => timeline?.toolType === "command");
+  const transcriptRows = useMemo(() => {
+    if (!modern || terminalChatShown) return messages.filter(({ timeline }) => timeline?.kind !== "input");
+    const rows = mobileChatRows(messages, turnWorking, { cwd: task.cwd, startsAtBeginning: pageStart === 0, endsAtLatest,
+      showDiffs: diffVisible, desktopFooters: desktopLayout });
+    return task.forkedFrom && task.forkedFrom.inheritedMessages !== 0 ? markMobileFork(rows, task.forkedFrom) : rows;
+  }, [modern, terminalChatShown, messages, turnWorking, task.forkedFrom, task.cwd, pageStart, endsAtLatest, diffVisible, desktopLayout]);
+  const lastTranscriptRow = transcriptRows.at(-1);
+  const compacting = turnWorking && currentTurnRows[0]?.command !== "compact" &&
+    (currentTurnRows.some(({ timeline }) => timeline?.kind === "compaction" && timeline.status === "running") ||
+      Boolean(lastTranscriptRow && "timeline" in lastTranscriptRow && lastTranscriptRow.timeline?.kind === "compaction"));
+  const trailingTool = lastTranscriptRow && isDesktopChatWorkRun(lastTranscriptRow) && lastTranscriptRow.live
+    ? lastTranscriptRow.work.findLast(({ timeline }) => timeline?.kind === "tool" || timeline?.kind === "file")?.timeline
+    : undefined;
+  const activeFileEdit = desktopLayout && runningTools.some(({ timeline }) => timeline?.kind === "file");
+  const runningCommand = activeCommand || desktopLayout && !activeFileEdit && trailingTool?.toolType === "command";
+  const updatingPlanDocument = runningTools.some(({ timeline }) => isChatPlanDocument(timeline)) ||
+    Boolean(turnWorking && lastTranscriptRow && "timeline" in lastTranscriptRow && isChatPlanDocument(lastTranscriptRow.timeline));
+  const runningFileEdit = desktopLayout && !runningCommand && (trailingTool?.kind === "file" || activeFileEdit);
+  const bookmarkEpoch = conversation?.epoch;
+  const readingMemoryEnabled = desktopComposer && modern && hasChatTranscript && !terminalChatShown;
+  useLayoutEffect(() => {
+    if (!visible) {
+      bookmarkedReveal.current = undefined;
+      setReturningBookmark(undefined);
+      return;
+    }
+    if (!readingMemoryEnabled || bookmarkEpoch === undefined) return;
+    const reveal = `${key}:${bookmarkEpoch}`;
+    if (bookmarkedReveal.current === reveal) return;
+    bookmarkedReveal.current = reveal;
+    const bookmark = desktopChatBookmark(key);
+    if (!bookmark) return;
+    if (bookmark.epoch !== bookmarkEpoch) {
+      forgetDesktopChatBookmark(key);
+      return;
+    }
+    follow.current = false;
+    setAtBottom(false);
+    setReturningBookmark({ bookmark, sequence: ++jumpSequence.current });
+  }, [visible, readingMemoryEnabled, key, bookmarkEpoch]);
+
+  useLayoutEffect(() => {
+    if (!returningBookmark || bookmarkEpoch === undefined || returningBookmark.bookmark.epoch === bookmarkEpoch) return;
+    if (returningBookmark.sequence === jumpSequence.current) {
+      jumpSequence.current++;
+      follow.current = true;
+      requestAnimationFrame(followLatest);
+    }
+    setReturningBookmark(undefined);
+  }, [returningBookmark, bookmarkEpoch]);
+
+  const resolveBookmark = useEffectEvent(async (request: NonNullable<typeof returningBookmark>, current: () => boolean) => {
+    const { bookmark, sequence } = request;
+    if (bookmark.epoch !== bookmarkEpoch || desktopChatBookmarkIndex(transcriptRows, bookmark.rowId, bookmark.messageId) >= 0 ||
+      !online || readConnection !== currentConnection) return;
+    const peer = calls.current.connectedClient(machine.key);
+    if (!peer) return;
+    const ownsRestore = () => current() && sequence === jumpSequence.current && calls.current.connectedClient(machine.key) === peer;
+    const fallback = (forget: boolean) => {
+      if (!ownsRestore()) return;
+      if (forget) forgetDesktopChatBookmark(key);
+      setReturningBookmark(undefined);
+      follow.current = true;
+      requestAnimationFrame(followLatest);
+    };
+    for (let attempt = 0; attempt < 2 && ownsRestore(); attempt++) {
+      try {
+        const page = await peer.call("chat.page", { taskId: task.id, aroundMessageId: bookmark.messageId });
+        if (!ownsRestore()) return;
+        if (page.epoch === bookmark.epoch && page.messages.some(({ id }) => id === bookmark.messageId)) setAnchor(page);
+        else fallback(true);
+        return;
+      } catch (error) {
+        if (error instanceof DaemonResponseError && error.message.includes("这条消息已不在当前记录中")) {
+          fallback(true);
+          return;
+        }
+      }
+    }
+    fallback(false);
+  });
+  useEffect(() => {
+    if (!visible || !readingMemoryEnabled || !returningBookmark) return;
+    let current = true;
+    void resolveBookmark(returningBookmark, () => current);
+    return () => { current = false; };
+  }, [visible, readingMemoryEnabled, returningBookmark, online, readConnection, currentConnection, bookmarkEpoch]);
+
+  useLayoutEffect(() => {
+    if (!visible || !readingMemoryEnabled || !returningBookmark || returningBookmark.sequence !== jumpSequence.current ||
+      returningBookmark.bookmark.epoch !== bookmarkEpoch) return;
+    const { bookmark, sequence } = returningBookmark;
+    const index = desktopChatBookmarkIndex(transcriptRows, bookmark.rowId, bookmark.messageId);
+    const scroller = getDesktopScroller();
+    if (index < 0) {
+      if (historyWindow?.messages.some(({ id }) => id === bookmark.messageId)) {
+        forgetDesktopChatBookmark(key);
+        setReturningBookmark(undefined);
+        setAnchor(undefined);
+        follow.current = true;
+        requestAnimationFrame(followLatest);
+      }
+      return;
+    }
+    if (!scroller?.clientHeight) return;
+    historyPosition.current = { key: historyKey, sequence, scroller, messageId: bookmark.messageId,
+      anchor: { rowId: transcriptRows[index].id, rowOffset: bookmark.rowOffset, content: true } };
+    setHistoryAnchorPending(historyKey);
+    setReturningBookmark(undefined);
+  }, [visible, readingMemoryEnabled, returningBookmark, transcriptRows, historyWindow, historyKey, key, bookmarkEpoch, getDesktopScroller]);
+  const unread = useDesktopChatUnread({
+    key, enabled: desktopComposer && modern && markNewMessages,
+    visible: visible && online && readConnection === currentConnection && !historyWindow,
+    page: conversation, activeTurn: task.active ? task.activeChatTurn : undefined,
+    following: follow,
+  });
+  const firstUnread = unread.marker ? transcriptRows.findIndex((row) => row.id === unread.marker ||
+    chatRowMessages(row).some(({ id, sourceMessageId }) => id === unread.marker || sourceMessageId === unread.marker)) : -1;
+  const preceding = transcriptRows[firstUnread - 1];
+  const unreadIndex = preceding && isChatTurn(preceding) && !preceding.turnDiff ? firstUnread - 1 : firstUnread;
+  const rowBeforeMarker = transcriptRows[unreadIndex - 1];
+  const unreadRevealIndex = unreadIndex >= 0 && isChatTurn(transcriptRows[unreadIndex]) &&
+    rowBeforeMarker && "role" in rowBeforeMarker && rowBeforeMarker.role === "user" ? unreadIndex - 1 : unreadIndex;
+  useLayoutEffect(() => {
+    if (!visible || !unread.reveal || unreadRevealIndex < 0) return;
+    unread.markRevealed();
+    follow.current = false;
+    desktopScrollIntent.current = undefined;
+    const target = { index: unreadRevealIndex, position: 0, retries: 0 };
+    currentJump.current = target;
+    requestAnimationFrame(() => {
+      if (currentJump.current === target && unreadRevealIndex < rowCount.current) {
+        transcript.current?.scrollToIndex({ index: unreadRevealIndex, animated: false, viewPosition: 0 });
+      }
+    });
+  }, [visible, unread.reveal, unreadRevealIndex]);
+  const historyFailure = historyReadFailure?.key === key ? historyReadFailure.message : undefined;
+  let desktopPlaceholder: DesktopChatTranscriptPlaceholder | undefined;
+  if (desktopComposer && hasChatTranscript && !transcriptRows.length && !historyWindow && !task.permission) {
+    if (online && historyFailure) {
+      desktopPlaceholder = { kind: "error", message: historyFailure, retry: () => {
+        if (canReply) prompt.current?.focus();
+        else document.getElementById(paneId)?.focus({ preventScroll: true });
+        setHistoryReadFailure(undefined);
+        setHistoryReadAttempt((attempt) => attempt + 1);
+      } };
+    } else if (online && (!conversation || task.active)) {
+      desktopPlaceholder = { kind: "loading" };
+    } else if (conversation && !task.active && !task.error && canReply && !pageStart) {
+      desktopPlaceholder = { kind: "empty", agent: provider?.name ?? task.providerId ?? "Agent" };
+    }
+  }
+  const coversTranscript = Boolean(desktopPlaceholder);
+  useLayoutEffect(() => {
+    const scroller = coversTranscript ? getDesktopScroller() : undefined;
+    if (!scroller) return;
+    const inert = scroller.inert;
+    scroller.inert = true;
+    return () => { scroller.inert = inert; };
+  }, [coversTranscript, getDesktopScroller, key]);
+  const railEnabled = Platform.OS === "web" && !terminal && !blank && !task.nativeConversationPending && railSize.width >= 512;
+  const outlineSupport = machine.snapshot?.capabilities?.chatMessageOutline;
+  const outlineClient = railEnabled && outlineSupport && online ? fleet.connectedClient(machine.key) : undefined;
+  const epoch = conversation?.epoch;
+  useEffect(() => {
+    setCopyingContext(false);
+    setContextCopied(false);
+    return () => { contextCopyGeneration.current++; };
+  }, [key, epoch, contextPaneActive]);
+  useEffect(() => {
+    if (!contextCopied) return;
+    const timer = setTimeout(() => setContextCopied(false), 1800);
+    return () => clearTimeout(timer);
+  }, [contextCopied]);
+  const total = conversation?.total;
+  useEffect(() => {
+    if (!outlineClient || epoch === undefined) return;
+    let live = true;
+    void outlineClient.call("chat.outline", { taskId: task.id }).then((result) => {
+      if (live) setSavedOutline(result);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [outlineClient, epoch, total, task.id]);
+  const railRows = useMemo(() => {
+    if (!railEnabled) return emptyOutline;
+    const stored = savedOutline?.epoch === epoch ? savedOutline?.rows ?? emptyOutline : emptyOutline;
+    const loaded = chatOutlineEntries(messages, pageStart);
+    const merged = new Map(stored.map((entry) => [entry.id, entry]));
+    for (const entry of loaded) {
+      const earlier = merged.get(entry.id);
+      merged.set(entry.id, entry.reply || !earlier?.reply ? entry : { ...entry, reply: earlier.reply });
+    }
+    return [...merged.values()].sort((left, right) => left.index - right.index);
+  }, [railEnabled, savedOutline, epoch, messages, pageStart]);
+  const railOwners = useMemo(() => {
+    if (!railEnabled) return [];
+    const prompts = new Set(railRows.map(({ id }) => id));
+    let owner = railRows.findLast(({ index }) => index < pageStart)?.id;
+    return transcriptRows.map((row) => {
+      if (prompts.has(row.id)) owner = row.id;
+      return owner;
+    });
+  }, [railEnabled, railRows, pageStart, transcriptRows]);
+  const resetScrollIntent = useCallback(() => { desktopScrollIntent.current = undefined; }, []);
+  const rememberReaderPosition = useDesktopChatWidthAnchor({
+    getScroller: getDesktopScroller, following: follow, layout: `${appearanceWidth}/${railRows.length > 0}`,
+    visible: visible && hasChatTranscript && desktopComposer, cancelScrollIntent: resetScrollIntent,
+  });
+  rowCount.current = transcriptRows.length;
+  useLayoutEffect(() => { latestTranscriptRows.current = transcriptRows; }, [transcriptRows]);
+  const desktopImages = useMemo(() => phoneLayout || terminalChatShown ? [] : transcriptRows.flatMap((row) =>
+    chatRowMessages(row).flatMap((entry) => entry.pending ? [] : chatMessageImages(entry))),
+  [phoneLayout, terminalChatShown, transcriptRows]);
+  const indexedFind = machine.snapshot?.capabilities?.chatFindOccurrences;
+  const orderedFind = machine.snapshot?.capabilities?.chatFindOrdered === true;
+  const proseOnlyFind = !!indexedFind && machine.snapshot?.capabilities?.chatFindProse === true;
+  const findFileEdits = machine.snapshot?.capabilities?.chatFindFileEdits === true;
+  const legacyFindCache = useRef<{ query: string; epoch?: number; total?: number; rows: Results["chat.find"]["matches"] }>(undefined);
+  const latestConversation = useRef(conversation);
+  latestConversation.current = conversation;
+  const searchDeskHistory = useCallback(async (query: string, from: number, to: number, ordinal?: number, signal?: AbortSignal) => {
+    const host = calls.current.clientFor(machine.key);
+    if (indexedFind) return host.call("chat.find.occurrences", { taskId: task.id, query, from, to, ordinal, ordered: orderedFind, fileEdits: findFileEdits || undefined, proseOnly: proseOnlyFind || undefined });
+    const { epoch, total } = latestConversation.current ?? {};
+    let cached = legacyFindCache.current;
+    if (!cached || cached.query !== query || cached.epoch !== epoch || cached.total !== total) {
+      const rows: Results["chat.find"]["matches"] = [];
+      let before: number | undefined;
+      do {
+        signal?.throwIfAborted();
+        const page: Results["chat.find"] = await host.call("chat.find", { taskId: task.id, query, before, includePromptReplies: true });
+        rows.push(...page.matches);
+        if (page.next === before) break;
+        before = page.next;
+      } while (before !== undefined);
+      signal?.throwIfAborted();
+      cached = { query, epoch, total, rows: rows.reverse() };
+      legacyFindCache.current = cached;
+    }
+    const hit = ordinal === undefined ? undefined : cached.rows[ordinal];
+    return {
+      total: cached.rows.length,
+      before: cached.rows.filter(({ index }) => index < from).length,
+      covered: cached.rows.filter(({ index }) => index >= from && index < to).map(({ id, index }) => ({ id, index, count: 1 })),
+      ...(hit && { hit: { id: hit.id, index: hit.index, occurrence: 0 } }),
+    };
+  }, [indexedFind, orderedFind, findFileEdits, proseOnlyFind, machine.key, task.id]);
+  const findIndexes = useMemo(() => new Map(messages.map(({ id }, offset) => [id, pageStart + offset])), [messages, pageStart]);
+  const findOrder = useMemo(() => !find || phoneLayout ? [] : proseOnlyFind ? transcriptRows.flatMap(chatRowFindOrder) :
+    orderedFind ? transcriptRows.flatMap((row) => chatRowMessages(row).map(chatPartId)) : [...findIndexes.keys()],
+  [transcriptRows, orderedFind, proseOnlyFind, findIndexes, find, phoneLayout]);
+  const desktopFind = useDesktopChatFind({
+    open: Platform.OS === "web" && !phoneLayout && find,
+    visible, query, tab: findTab,
+    conversation: modern && epoch === undefined ? undefined : `${task.providerId}/${epoch ?? "legacy"}/${orderedFind}/${findFileEdits}/${proseOnlyFind}`,
+    from: pageStart, to: pageStart + messages.length,
+    order: findOrder,
+    renderedDetailsOnly: proseOnlyFind,
+    layoutRevision: `${chatMaxWidth}/${textSize}`,
+    navigationVersion: () => findNavigation.current,
+    revision: conversation ?? messages, getScroller: getDesktopScroller,
+    getBar: () => findInput.current?.closest<HTMLElement>('[role="search"]') ?? undefined,
+    search: modern && online && !terminalChatShown ? searchDeskHistory : undefined,
+    reveal: ({ id, index, sourceId }, current) => jump(id, index, query.trim(), 0, current, sourceId),
+    onRangeRevealed: (scrolledTranscript) => {
+      jumpSequence.current++;
+      setReturningBookmark(undefined);
+      requestedJump.current = undefined;
+      currentJump.current = undefined;
+      if (scrolledTranscript) {
+        desktopScrollIntent.current = undefined;
+        follow.current = false;
+      }
+    },
+  });
+  useEffect(() => {
+    const pending = requestedJump.current;
+    if (!pending) return;
+    if (pending.current && !pending.current()) {
+      requestedJump.current = undefined;
+      return;
+    }
+    if (!historyWindow && !pending.current) return;
+    const result = transcriptResult(pending.id, pending.search, Boolean(pending.current));
+    if (result.index < 0) return;
+    requestedJump.current = undefined;
+    showTranscriptResult(transcriptRows, result, pending.position, !pending.current);
+  }, [historyWindow, transcriptRows]);
   const queued = conversation?.queued ?? [];
-  const workItems = messages.filter((row) => row.timeline?.kind === "worker" || row.timeline?.kind === "plan").slice(-12);
+  const findResults = matches?.matches ?? (!modern && query.trim() ? messages.flatMap(({ id, text }, index) =>
+    text.toLowerCase().includes(query.toLowerCase()) ? [{ id, excerpt: text, index }] : []) : []);
+  const workerSupport = machine.snapshot?.capabilities?.chatWorkers === true && task.providerId === "codex";
+  const workerClient = workerSupport && online ? fleet.connectedClient(machine.key) : undefined;
+  const observedWorkers = (conversation?.messages ?? messages).flatMap(({ id, timeline }, index) =>
+    timeline?.worker ? [{ worker: timeline.worker, messageId: id, messageIndex: (conversation?.start ?? pageStart) + index }] : []);
+  const workersRevision = observedWorkers.map(({ worker }) => `${worker.id}:${worker.state}:${worker.canStop}:${worker.waiting}`).join(",");
+  const roster = useChatWorkers(workerClient, task.id, workerSupport && !terminal, workersRevision, task.active);
+  const workerDetails = useChatWorkers(workerClient, task.id, workerSupport && !!workerId && !terminal, workersRevision, task.active, workerId);
+  const knownWorkers = new Map(observedWorkers.map((row) => [row.worker.id, row]));
+  for (const row of roster.data?.workers ?? []) knownWorkers.set(row.worker.id, row);
+  const displayedWorkers = [...knownWorkers.values()];
+  const selectedWorker = workerDetails.data?.workers.find(({ worker }) => worker.id === workerId) ??
+    displayedWorkers.find(({ worker }) => worker.id === workerId);
+  const workerRequest = workerDetails.data?.prompt;
+  const workerPaneId = `${paneId}-worker`;
+  const planEntry = (desktopLayout ? conversation?.messages ?? messages : messages).findLast(acceptedChatPlan);
+  const latestPlan = desktopLayout ? conversation?.latestPlan?.plan ?? planEntry?.timeline?.plan : planEntry?.timeline?.plan;
+  const planPredecessors = useMemo(() => {
+    const plans = { ...windowData?.precedingPlans };
+    const previousById = new Map<string, ChatPlan>();
+    if (!desktopLayout) return previousById;
+    for (const row of messages) {
+      const plan = acceptedChatPlan(row);
+      if (!plan) continue;
+      const source = plan.source ?? "legacy";
+      const previous = plans[source] ?? plans.legacy;
+      if (previous) previousById.set(row.id, previous);
+      plans[source] = plan;
+    }
+    return previousById;
+  }, [desktopLayout, messages, windowData?.precedingPlans]);
+  const workItems = messages.filter(({ timeline }) => (timeline?.kind === "worker" && !workerSupport) ||
+    (timeline?.kind === "plan" && !timeline.plan && !isChatPlanDocument(timeline))).slice(-12);
+  const manualReadOnly = controls?.manualApproval === "read-only";
   const approvalModes: Array<{ id: ProviderApproval; label: string }> = [
-    { id: "manual", label: "手动审批" }, { id: "own", label: "Agent 自身设置" }, { id: "full-access", label: "完全访问" },
+    { id: "manual", label: manualReadOnly ? "只读" : "手动审批" },
+    { id: "own", label: "Agent 自身设置" }, { id: "full-access", label: "完全访问" },
   ];
   if (provider?.automaticApproval) approvalModes.push({ id: "automatic", label: "自动审批" });
-  if (provider?.acceptEditsApproval) approvalModes.push({ id: "accept-edits", label: "允许编辑" });
+  if (provider?.acceptEditsApproval && !manualReadOnly) approvalModes.push({ id: "accept-edits", label: "允许编辑" });
+  const approvalDescriptions: Partial<Record<ProviderApproval, string>> = {
+    manual: manualReadOnly ? "以只读模式续接 Cursor CLI 会话。" : "执行需要审批的编辑或命令前先询问。",
+    own: "使用当前 Agent 的审批设置。",
+    automatic: "由 Agent 处理审批请求。", "full-access": "允许 Agent 编辑文件和访问网络。",
+  };
+  const planMode = controls?.options.find(({ choices }) => choices.some(({ id }) => id === "plan") && choices.some(({ id }) => id === "default"));
   const before = draft.text.slice(0, caret);
   const mention = /(?:^|\s)@([^\s]*)$/u.exec(before);
   const slash = /^\/([^\s]*)$/u.exec(before);
   const token = mention?.[0] ?? slash?.[0];
+  const localResume = modern && !terminal;
+  const resumeMatch = localResume && /^\/resume(?:\s+([\s\S]*))?$/iu.exec(draft.text.trim());
+  const resumeQuery = resumeMatch ? resumeMatch[1]?.trim() ?? "" : undefined;
+  const localForkCommands = Boolean(modern && !terminal && controls?.fork && machine.snapshot?.capabilities?.chatForkFromReply);
+  const canForkWhileRunning = localForkCommands && task.providerId === "codex";
+  const forkCommand = localForkCommands ? /^\/(fork|btw|side)(?:\s+([\s\S]*))?$/iu.exec(draft.text.trim()) : null;
+  const clearSupported = modern && !terminal && !blank && machine.snapshot?.capabilities?.chatContextClear === true;
+  const clearChoice = { name: "clear", description: "清除对话上下文", kind: undefined };
+  const localCommands = [
+    ...(clearSupported ? [clearChoice] : []),
+    ...(localResume ? [{ name: "resume", description: "搜索并打开已有会话" }] : []),
+    ...(localForkCommands ? [
+      { name: "fork", description: "从最近完成的回复分叉" },
+      { name: "btw", description: phoneLayout ? "在桌面端使用分屏追问" : "在分屏中追问" },
+      { name: "side", description: phoneLayout ? "在桌面端使用分屏追问" : "打开分屏对话" },
+    ] : []),
+  ];
+  const providerCommands = (controls?.commands ?? []).filter(({ name }) => !localCommands.some((local) => local.name === name.toLowerCase()));
   const suggestions = token === dismissed ? [] : mention
     ? refs.map((path) => ({ label: `@${path}`, path }))
-    : slash ? (controls?.commands ?? []).filter(({ name }) => name.toLowerCase().startsWith(slash[1].toLowerCase()))
+    : slash ? [...localCommands, ...providerCommands].filter(({ name }) => name.toLowerCase().startsWith(slash[1].toLowerCase()))
       .slice(0, 14).map(({ name, description }) => ({ label: `/${name}`, name, description })) : [];
   const hasDraft = Boolean(draft.text.trim() || draft.attachments.length);
+  const draftLimit = draft.attachments.length > 3 ? "一条消息最多发送 3 个附件。请移除多余附件后再发送。"
+    : draft.text.trim().length > 100_000 ? "消息太长，请缩短后再发送。" : undefined;
+  const returnQueueDraft = useCallback((draft: Draft, notice: string, id = requestId(), alreadyStaged = false) => {
+    const recovery = { draft, notice, id };
+    if (desktopLayout && !alreadyStaged) {
+      void stageQueueRecovery(draftKey, recovery).catch(() => setError("无法在设备上保存恢复的排队草稿"));
+    }
+    setQueueRecovery((current) => current.some((item) => item.id === id) ? current : [...current, recovery]);
+  }, [desktopLayout, draftKey]);
+  const compactCommand = task.providerId === "codex" && isCodexCompactionCommand(draft.text);
+  const clearCommand = !terminal && !blank && isChatClearCommand(draft.text);
+  const canChooseFollowUp = !compactCommand && !clearCommand && phoneLayout && modern && task.active && steerAllowed &&
+    online && canReply && loaded && !busy && !task.permission && hasDraft && !draftLimit && !forkCommand && resumeQuery === undefined;
+  useEffect(() => {
+    if (followUp && (!canChooseFollowUp || followUp.turn !== task.activeChatTurn)) setFollowUp(undefined);
+  }, [canChooseFollowUp, followUp, task.activeChatTurn]);
+  const collapsedComposer = phoneLayout && !promptFocused && !draft.text && !draft.attachments.length &&
+    !suggestions.length && !optionSheetOpen && !addPage;
   const history = (conversation?.messages ?? []).filter(({ role, text }) => role === "user" && text);
 
   useEffect(() => {
+    if (!phoneLayout) return;
+    const keyboard = Keyboard.addListener("keyboardDidHide", () => setPromptFocused(false));
+    return () => { keyboard.remove(); clearTimeout(focusTimer.current); };
+  }, [phoneLayout]);
+
+  useEffect(() => {
     let live = true;
+    const movedEdit = queueMove.current?.arrive();
+    if (movedEdit) queueMove.current?.arrived();
     void readDraft(draftKey).then((value) => {
       if (!live || !value) return;
       const saved: StoredDraft = JSON.parse(value);
@@ -124,6 +805,17 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
             (saved.delivery.intent === "queue" || saved.delivery.intent === "steer")) {
           delivery.current = { ...saved.delivery, draft: restored };
         }
+        if (saved.rewind?.id && saved.rewind.entry?.id && typeof saved.rewind.entry.text === "string") {
+          pendingRewind.current = saved.rewind;
+          setRewind(saved.rewind);
+        }
+        if (Array.isArray(saved.queueRecovery)) {
+          const restoredRecovery = saved.queueRecovery.filter((item) => typeof item?.draft?.text === "string" &&
+            Array.isArray(item.draft.attachments) && typeof item.notice === "string");
+          setQueueRecovery((current) => [...restoredRecovery.filter((item) => !item.id || !current.some(({ id }) => id === item.id)), ...current]);
+        }
+        if (desktopLayout && !movedEdit && saved.detachedQueueEdit?.id && typeof saved.detachedQueueEdit.unsaved?.text === "string" &&
+            Array.isArray(saved.detachedQueueEdit.unsaved.attachments)) setDetachedQueueEdit(saved.detachedQueueEdit);
         setDraft(restored);
         setCaret(restored.text.length);
       }
@@ -133,17 +825,86 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
       if (live && size >= 12 && size <= 20) setTextSize(size);
     }).catch(() => {});
     return () => { live = false; };
-  }, [draftKey]);
+  }, [draftKey, desktopLayout]);
 
   useEffect(() => {
     if (!loaded) return;
-    const pending = delivery.current?.draft === draft ? { id: delivery.current.id, intent: delivery.current.intent } : undefined;
-    void writeDraft(draftKey, { ...draft, delivery: pending }).catch(() => setError("无法在设备上保存草稿"));
-  }, [draft, draftKey, loaded]);
+    const sent = delivery.current?.draft === draft ? delivery.current : undefined;
+    const pending = sent && { id: sent.id, intent: sent.intent, command: sent.command };
+    void writeDraft(draftKey, { ...draft, delivery: pending, rewind: pendingRewind.current, queueRecovery }, consumedQueueRecoveries.current)
+      .catch(() => setError("无法在设备上保存草稿"));
+  }, [draft, draftKey, loaded, queueRecovery]);
+
+  const recoverDetachedEdit = useCallback(async (edit: DetachedQueueEdit, confirmed: boolean) => {
+    const draft = confirmed && edit.attempt ? edit.attempt.saved : edit.unsaved;
+    const notice = confirmed ? "已保存排队消息。保存后新增的编辑已放回输入框。" : "未保存的排队消息编辑已放回输入框。";
+    try {
+      if (await restoreDetachedQueueEdit(draftKey, edit.id, { draft, notice, id: edit.id }) && (draft.text || draft.attachments.length)) {
+        returnQueueDraft(draft, notice, edit.id, true);
+      }
+      setDetachedQueueEdit(undefined);
+      setQueueRecoveryUncertain(false);
+    } catch { setError("无法在设备上恢复排队草稿"); }
+  }, [draftKey, returnQueueDraft]);
+
+  const queueHost = desktopLayout && online ? fleet.connectedClient(machine.key) : undefined;
+  const queueEditReceipts = machine.snapshot?.capabilities?.chatQueueEditReceipts;
+  useEffect(() => {
+    if (!loaded || !detachedQueueEdit) return;
+    const edit = detachedQueueEdit;
+    const lease = edit.leaseId && { taskId: task.id, messageId: edit.messageId, leaseId: edit.leaseId };
+    if (!edit.attempt) {
+      if (lease && queueHost) void queueHost.call("chat.queue.editLease", { ...lease, action: "release" }).catch(() => {});
+      void recoverDetachedEdit(edit, false);
+      return;
+    }
+    if (!queueHost) return;
+    let current = true;
+    const attempt = edit.attempt;
+    void (async () => {
+      if (lease) await queueHost.call("chat.queue.editLease", { ...lease, action: "release" });
+      if (lease && queueEditReceipts && attempt.receipts) {
+        const confirmed = await queueHost.call("chat.queue.editStatus", lease);
+        if (current) await recoverDetachedEdit(edit, confirmed);
+      } else {
+        const { queued, messages } = await queueHost.call("chat.page", { taskId: task.id });
+        if (!current) return;
+        const row = queued?.find(({ id }) => id === edit.messageId) ?? messages.find(({ id, role }) => id === edit.messageId && role === "user");
+        if (row && attempt.bodyKey && queuedDraftKey(row) === attempt.bodyKey) await recoverDetachedEdit(edit, true);
+        else setQueueRecoveryUncertain(true);
+      }
+    })().catch(() => { if (current) setQueueRecoveryUncertain(true); });
+    return () => { current = false; };
+  }, [detachedQueueEdit, loaded, queueHost, queueEditReceipts, recoverDetachedEdit, task.id]);
 
   useEffect(() => {
-    if (online) void calls.current.openTask(machine.key, task.id).catch((err: unknown) => setError(String(err)));
-  }, [machine.key, task.id, online, modern]);
+    if (!loaded || busy || !queueRecovery.length) return;
+    const submitted = delivery.current?.draft === draft ? delivery.current : undefined;
+    if (submitted && !conversation?.queued?.some(({ id }) => id === submitted.id) &&
+      !conversation?.messages.some(({ id, role }) => id === submitted.id && role === "user")) return;
+    if (submitted) delivery.current = undefined;
+    for (const item of queueRecovery) consumedQueueRecoveries.current.add(queueRecoveryKey(item));
+    setDraft((current) => queueRecovery.reduce((merged, item) => appendRecoveredQueueDraft(merged, item.draft),
+      submitted?.draft === current ? emptyDraft : current));
+    setError(queueRecovery.at(-1)?.notice);
+    setQueueRecovery((current) => current.filter((item) => !queueRecovery.includes(item)));
+  }, [loaded, busy, draft, conversation, queueRecovery]);
+
+  useEffect(() => {
+    if (!online) return;
+    let current = true;
+    setHistoryReadFailure(undefined);
+    void calls.current.openTask(machine.key, task.id).then(() => {
+      if (current) setReadConnection(currentConnection);
+    }).catch((err: unknown) => {
+      if (current) setHistoryReadFailure({ key, message: err instanceof Error ? err.message : String(err) });
+    });
+    return () => { current = false; };
+  }, [key, machine.key, task.id, online, modern, currentConnection, historyReadAttempt]);
+
+  useEffect(() => {
+    if (conversation) setHistoryReadFailure(undefined);
+  }, [conversation]);
 
   useEffect(() => {
     controlsRequested.current = false;
@@ -168,26 +929,50 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
     return () => { live = false; clearTimeout(timer); };
   }, [machine.key, task.id, task.projectId, online, mentionQuery]);
 
+  useEffect(() => {
+    if (!online || addPage !== "file") { setFileResults(undefined); return; }
+    let live = true;
+    const timer = setTimeout(() => {
+      void calls.current.clientFor(machine.key).call("project.files", { projectId: task.projectId, taskId: task.id, query: addQuery })
+        .then((paths) => { if (live) setFileResults({ query: addQuery, paths: paths.slice(0, 14) }); })
+        .catch((err: unknown) => { if (live) setError(err instanceof Error ? err.message : String(err)); });
+    }, 120);
+    return () => { live = false; clearTimeout(timer); };
+  }, [machine.key, task.id, task.projectId, online, addPage, addQuery]);
+
   useEffect(() => { setSuggestion(0); setDismissed(""); }, [token]);
 
   useEffect(() => {
-    if (!find || !online || !modern || !query.trim()) { setMatches(undefined); return; }
+    if (!phoneLayout || !find || !online || !modern || !query.trim()) { setMatches(undefined); return; }
     let live = true;
     const timer = setTimeout(() => {
-      void calls.current.clientFor(machine.key).call("chat.find", { taskId: task.id, query })
+      void calls.current.clientFor(machine.key).call("chat.find", { taskId: task.id, query, includePromptReplies: true })
         .then((result) => { if (live) setMatches(result); }).catch((err: unknown) => { if (live) setError(String(err)); });
     }, 150);
     return () => { live = false; clearTimeout(timer); };
-  }, [find, query, machine.key, task.id, modern, online]);
+  }, [find, query, machine.key, task.id, modern, online, phoneLayout]);
 
   useEffect(() => {
-    if (Platform.OS !== "web" || (compact && otherChats.length === 0)) return;
+    if (!desktopGroupActive) return;
     const handle = (event: KeyboardEvent) => {
+      const pane = document.getElementById(paneId);
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+          !pane?.getClientRects().length) return;
+      if (event.target instanceof Element && event.target !== document.body &&
+          (!pane.closest("[data-group-id]")?.contains(event.target) ||
+           event.target.closest('[role="dialog"], [data-testid="history-log-editor"], [data-global-chat-actions]'))) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
-        setFind(true);
+        openDesktopFind();
       }
-      if (event.key === "Escape" && find && !event.defaultPrevented) setFind(false);
+      if (event.key === "Escape" && find && !event.defaultPrevented) {
+        event.preventDefault();
+        closeDesktopFind();
+      }
+      if (split && event.shiftKey && event.code === "KeyD" && (event.ctrlKey || event.altKey) && !(event.ctrlKey && event.altKey)) {
+        event.preventDefault();
+        split(event.altKey ? "down" : "right");
+      }
       if (event.ctrlKey && event.shiftKey && event.key === "F11" && terminal && terminalChat) {
         event.preventDefault();
         setTerminalShown((shown) => !shown);
@@ -195,7 +980,27 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
     };
     window.addEventListener("keydown", handle);
     return () => window.removeEventListener("keydown", handle);
-  }, [find, terminal, terminalChat, compact, otherChats.length]);
+  }, [desktopGroupActive, paneId, find, terminal, terminalChat, split]);
+
+  function openDesktopFind() {
+    if (!find && document.activeElement instanceof HTMLElement) findOrigin.current = document.activeElement;
+    setFind(true);
+    requestAnimationFrame(() => { findInput.current?.focus(); findInput.current?.select(); });
+  }
+
+  function closeDesktopFind() {
+    const active = document.activeElement;
+    setFind(false);
+    const origin = findOrigin.current;
+    findOrigin.current = undefined;
+    if (active && active !== document.body && !active.closest('[role="search"]')) return;
+    requestAnimationFrame(() => {
+      const pane = document.getElementById(paneId);
+      if (origin && pane?.contains(origin) && origin.getClientRects().length) origin.focus({ preventScroll: true });
+      else if (!task.permission) prompt.current?.focus();
+      else pane?.focus({ preventScroll: true });
+    });
+  }
 
   useEffect(() => {
     if (!terminalChatShown || !online) return;
@@ -223,28 +1028,143 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
     finally { setBusy(false); }
   }
 
-  function send(intent: "queue" | "steer" = "queue") {
-    if (!online || !canReply || busy || !loaded || task.permission || !hasDraft || task.active && !modern) return;
+  async function respondToPrompt(work: () => Promise<unknown>) {
+    const atEnd = readerAtLatest();
+    let sent = false;
+    await act(async () => { await work(); sent = true; });
+    if (sent) afterOwnSend(atEnd);
+    return sent;
+  }
+
+  function resume(query: string) {
+    if (busy || !loaded) return;
+    if (!resumeHistory) return;
+    if (phoneLayout) Keyboard.dismiss();
+    else prompt.current?.focus();
+    setDraft((current) => ({ ...current, text: "" }));
+    setCaret(0);
+    setSuggestion(0);
+    setRecall(undefined);
+    setError(undefined);
+    resumeHistory({ task, query });
+  }
+
+  function send(intent: "queue" | "steer" = "queue", expectedTurn?: string, textOnly = false) {
+    if (desktopRecording) {
+      const turn = expectedTurn ?? task.activeChatTurn;
+      if (intent !== "steer" || turn) dictationSend.current = { intent, expectedTurn: intent === "steer" ? turn : undefined };
+      else setError("当前回合已结束，转写会留在草稿中");
+      desktopDictation.stop();
+      return;
+    }
+    if (!textOnly && resumeQuery !== undefined) { resume(resumeQuery); return; }
+    if (!online || !canReply || busy || !loaded || task.permission || !hasDraft || draftLimit || task.active && !modern) return;
+    if (!textOnly && forkCommand) {
+      const side = forkCommand[1].toLowerCase() !== "fork";
+      const question = side ? forkCommand[2]?.trim() ?? "" : "";
+      void act(async () => {
+        if (side && !openSideChat) throw new Error(phoneLayout ? "请在桌面端使用分屏追问" : "请在主会话中打开分屏追问");
+        if (!side && forkCommand[2]?.trim()) throw new Error("请单独发送 /fork，再在新会话里输入消息");
+        const response = conversation?.messages.findLast((row) => row.role === "assistant" && !row.pending &&
+          (task.providerId !== "codex" || row.nativeTurnId));
+        if (!response) throw new Error("第一条回复完成后才可分叉");
+        if (task.active && !canForkWhileRunning) throw new Error("请等待当前回复完成后再分叉");
+        if (!side && draft.attachments.length) throw new Error("请先移除附件再分叉");
+        const next = await client().call("chat.fork", { taskId: task.id, messageId: response.nativeTurnId ? response.id : undefined });
+        let sideError: unknown;
+        if (question || side && draft.attachments.length) {
+          const messageId = requestId();
+          const childKey = `agentboard2:draft:${machine.key}:${next.id}`;
+          const first: Draft = { text: question, attachments: draft.attachments };
+          await writeDraft(childKey, { ...first, delivery: { id: messageId, intent: "queue" } });
+          try {
+            await client().call("chat.send", { taskId: next.id, messageId, draft: first });
+            await writeDraft(childKey, emptyDraft);
+          } catch (error) { sideError = error; }
+        }
+        if (latestDraft.current === draft) {
+          try { await writeDraft(draftKey, { ...emptyDraft, queueRecovery }); }
+          catch (error) { sideError ??= error; }
+          setDraft((current) => current === draft ? emptyDraft : current);
+          delivery.current = undefined;
+          setRecall(undefined);
+          if (phoneLayout) Keyboard.dismiss();
+        }
+        if (side) openSideChat?.(next.id);
+        else open(next.id);
+        if (sideError !== undefined) throw sideError;
+      });
+      return;
+    }
+    const command = delivery.current?.draft === draft ? delivery.current.command
+      : textOnly ? undefined : clearCommand ? "clear" : compactCommand ? "compact" : undefined;
+    if (command) {
+      if (draft.attachments.length) {
+        setError("使用聊天会话命令前，请先移除附件");
+        return;
+      }
+      const supported = command === "clear" ? clearSupported : machine.snapshot?.capabilities?.chatCompaction;
+      if (!supported) {
+        setError(command === "clear" ? "此主机的 daemon 需要更新后才能清除上下文" : "此主机的 daemon 需要更新后才能压缩上下文");
+        return;
+      }
+      intent = "queue";
+      expectedTurn = undefined;
+    }
+    const atEnd = readerAtLatest();
     void act(async () => {
       if (modern) {
-        if (delivery.current?.draft !== draft) delivery.current = { draft, id: requestId(), intent };
-        const pending = { id: delivery.current.id, intent: delivery.current.intent };
-        await writeDraft(draftKey, { ...draft, delivery: pending });
-        await client().call("chat.send", { taskId: task.id, messageId: pending.id, draft, intent: pending.intent });
+        if (delivery.current?.draft !== draft) delivery.current = { draft, id: requestId(), intent, command };
+        else delivery.current.intent = intent;
+        const pending = { id: delivery.current.id, intent: delivery.current.intent, command: delivery.current.command };
+        await writeDraft(draftKey, { ...draft, delivery: pending, rewind: pendingRewind.current, queueRecovery });
+        await client().call("chat.send", { taskId: task.id, messageId: pending.id, draft, intent: pending.intent, expectedTurn, command: pending.command });
       } else await client().call("task.message", { taskId: task.id, text: draft.text.trim() || "请查看附件", attachments: draft.attachments });
+      afterOwnSend(atEnd);
+      if (phoneLayout && latestDraft.current === draft) Keyboard.dismiss();
       setDraft((current) => current === draft ? emptyDraft : current);
       setRecall(undefined);
       delivery.current = undefined;
     });
   }
 
+  useEffect(() => {
+    if (!sendAfterDictation || desktopRecording || busy) return;
+    setSendAfterDictation(undefined);
+    send(sendAfterDictation.intent, sendAfterDictation.expectedTurn, true);
+  }, [sendAfterDictation, desktopRecording, busy]);
+
   function append(attachments: ChatAttachment[]) {
-    setDraft((current) => ({ ...current, attachments: [...current.attachments, ...attachments].slice(0, 3) }));
+    setDraft((current) => current.attachments.length >= 3 ? current
+      : { ...current, attachments: [...current.attachments, ...attachments].slice(0, 3) });
+  }
+
+  function focusPhonePrompt(position?: number, afterModal = false) {
+    setPromptFocused(true);
+    clearTimeout(focusTimer.current);
+    if (afterModal) focusTimer.current = setTimeout(() => prompt.current?.focus(position), 280);
+    else requestAnimationFrame(() => prompt.current?.focus(position));
+  }
+
+  function setOptionSheet(open: boolean) {
+    if (open) returnToPrompt.current = promptFocused;
+    setOptionSheetOpen(open);
+    if (!open && returnToPrompt.current) focusPhonePrompt(undefined, true);
+  }
+
+  function pickAttachment(photos = false) {
+    setAddPage(undefined);
+    if (phoneLayout) Keyboard.dismiss();
+    void act(async () => append(photos ? await choosePhotos(3 - draft.attachments.length) : await chooseAttachments()));
   }
 
   function chooseSuggestion(index: number) {
     const item = suggestions[index];
     if (!item || !token) return;
+    if (localResume && "name" in item && item.name === "resume") {
+      resume(draft.text.replace(/^\s*\/\S*/u, "").trim());
+      return;
+    }
     const start = caret - token.trimStart().length;
     if ("path" in item && draft.attachments.length >= 3) { setError("最多添加 3 个附件"); return; }
     const replacement = "path" in item ? "" : `/${item.name} `;
@@ -257,7 +1177,11 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
     prompt.current?.focus(start + replacement.length);
   }
 
-  const stop = () => { if (online && task.active && !busy) void act(() => client().call("task.cancel", { taskId: task.id })); };
+  const stop = () => {
+    if (online && task.active && !task.turnStopping && !busy) {
+      void act(() => client().call("task.cancel", { taskId: task.id, expectedTurn: task.activeChatTurn }));
+    }
+  };
   function keys(value: string, modifiers: { shift: boolean; command: boolean }): boolean {
     if (value === "Escape") {
       if (suggestions.length && token) { setDismissed(token); return true; }
@@ -273,8 +1197,11 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
     }
     if (value === "Enter" && (modifiers.command || !modifiers.shift)) {
       if (modifiers.command && modifiers.shift && queued[0]) {
-        void act(() => client().call("chat.queue.send", { taskId: task.id, messageId: queued[0].id }));
-      } else send(modifiers.command && task.active && controls?.steer ? "steer" : "queue");
+        if (desktopLayout && modern) desktopQueue.current?.sendHead();
+        else if (online && !busy && !task.turnStopping && !task.permission) {
+          void act(() => client().call("chat.queue.send", { taskId: task.id, messageId: queued[0].id }));
+        }
+      } else send(modifiers.command && task.active && steerAllowed ? "steer" : "queue");
       return true;
     }
     if ((value === "ArrowUp" || value === "ArrowDown") && (recall !== undefined || !hasDraft && value === "ArrowUp") && history.length) {
@@ -292,73 +1219,694 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
     const quoted = text.split("\n").map((line) => `> ${line}`).join("\n") + "\n\n";
     setDraft((current) => ({ ...current, text: quoted + current.text }));
     setCaret(quoted.length);
-    prompt.current?.focus(quoted.length);
+    if (phoneLayout) focusPhonePrompt(quoted.length, true);
+    else prompt.current?.focus(quoted.length);
+  }
+
+  const canQuoteSelection = desktopLayout && !phoneLayout && canReply && loaded && !terminal && !task.permission &&
+    (!task.active || modern);
+  function quoteSelection(text: string) {
+    if (!canQuoteSelection) return;
+    const current = latestDraft.current;
+    const next = { ...current, text: appendChatQuote(current.text, text) };
+    latestDraft.current = next;
+    setDraft(next);
+    setCaret(next.text.length);
+    setRecall(undefined);
+    window.getSelection()?.removeAllRanges();
+    prompt.current?.focus(next.text.length);
   }
 
   function jumpLatest() {
+    forgetDesktopChatBookmark(key);
+    setReturningBookmark(undefined);
+    historyNavigation.current++;
+    findNavigation.current++;
+    cancelPhoneScrollSettle();
+    scrollingByTouch.current = false;
+    requestedJump.current = undefined;
+    jumpSequence.current++;
+    currentJump.current = undefined;
+    desktopScrollIntent.current = undefined;
     setAnchor(undefined);
     setHighlight(undefined);
     follow.current = true;
     setAtBottom(true);
-    requestAnimationFrame(() => transcript.current?.scrollToEnd({ animated: false }));
+    requestAnimationFrame(followLatest);
   }
 
-  function jump(id: string, index?: number) {
-    const loadedIndex = messages.findIndex((row) => row.id === id);
+  function readerAtLatest() {
+    const scroller = getDesktopScroller();
+    return !historyWindow && (follow.current || !!scroller && distanceFromChatTail(scroller) <= desktopChatJumpDistance);
+  }
+
+  function afterOwnSend(readerWasAtEnd: boolean) {
+    if (!desktopComposer) return;
+    unread.dismiss();
+    if (scrollOnSend || readerWasAtEnd) jumpLatest();
+    else if (historyWindow) setAnchor(undefined);
+  }
+
+  useEffect(() => {
+    if (!desktopLayout || phoneLayout || !hasChatTranscript) return;
+    const element = getDesktopScroller();
+    if (!element) return;
+    const before = element.style.overflowAnchor;
+    const oldTabIndex = element.getAttribute("tabindex");
+    const oldRole = element.getAttribute("role");
+    const oldLabel = element.getAttribute("aria-label");
+    element.tabIndex = 0;
+    element.setAttribute("role", "region");
+    element.setAttribute("aria-label", "对话记录");
+    if (!terminalChatShown) element.dataset.chatTranscriptScroll = "";
+    element.style.overflowAnchor = "none";
+    const markReader = (direction: number) => markDesktopReader(element, direction);
+    const wheel = (event: WheelEvent) => {
+      if (event.deltaY && !event.ctrlKey && gestureReachesChatTranscript(event.target, element, event.deltaY, event.deltaX)) {
+        markReader(Math.sign(event.deltaY));
+      }
+    };
+    let lastTouch: Touch | undefined;
+    const touchStart = (event: TouchEvent) => { lastTouch = event.touches.length === 1 ? event.touches[0] : undefined; };
+    const touchMove = (event: TouchEvent) => {
+      const previous = lastTouch;
+      touchStart(event);
+      if (!previous || !lastTouch) return;
+      const dy = previous.clientY - lastTouch.clientY;
+      const dx = previous.clientX - lastTouch.clientX;
+      if (dy && gestureReachesChatTranscript(event.target, element, dy, dx)) markReader(Math.sign(dy));
+    };
+    const keyboard = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+        event.shiftKey && event.key !== " " || !(event.target instanceof Element) ||
+        event.target.closest("input,textarea,select,[contenteditable]") ||
+        event.key === " " && event.target.closest("button,[role='button']")) return;
+      const up = ["ArrowUp", "PageUp", "Home"].includes(event.key) || event.key === " " && event.shiftKey;
+      const down = ["ArrowDown", "PageDown", "End"].includes(event.key) || event.key === " " && !event.shiftKey;
+      const direction = up ? -1 : down ? 1 : 0;
+      if (direction && gestureReachesChatTranscript(event.target, element, direction)) markReader(direction);
+    };
+    let scrollbar = false;
+    const pointerDown = (event: PointerEvent) => {
+      const bounds = element.getBoundingClientRect();
+      scrollbar = event.button === 0 && event.target === element &&
+        event.clientX > bounds.right - Math.max(8, element.offsetWidth - element.clientWidth - element.clientLeft);
+      if (scrollbar) markReader(0);
+    };
+    const pointerMove = (event: PointerEvent) => { if (scrollbar && event.buttons) markReader(0); };
+    const pointerUp = () => { scrollbar = false; };
+    const copyMath = (event: ClipboardEvent) => copyMarkdownMathSelection(event, element);
+    element.addEventListener("wheel", wheel, { passive: true });
+    element.addEventListener("touchstart", touchStart, { passive: true });
+    element.addEventListener("touchmove", touchMove, { passive: true });
+    element.addEventListener("keydown", keyboard);
+    element.addEventListener("pointerdown", pointerDown);
+    element.addEventListener("copy", copyMath);
+    window.addEventListener("pointermove", pointerMove, { passive: true });
+    window.addEventListener("pointerup", pointerUp);
+    window.addEventListener("pointercancel", pointerUp);
+    return () => {
+      element.removeEventListener("wheel", wheel);
+      element.removeEventListener("touchstart", touchStart);
+      element.removeEventListener("touchmove", touchMove);
+      element.removeEventListener("keydown", keyboard);
+      element.removeEventListener("pointerdown", pointerDown);
+      element.removeEventListener("copy", copyMath);
+      window.removeEventListener("pointermove", pointerMove);
+      window.removeEventListener("pointerup", pointerUp);
+      window.removeEventListener("pointercancel", pointerUp);
+      if (oldTabIndex === null) element.removeAttribute("tabindex");
+      else element.setAttribute("tabindex", oldTabIndex);
+      if (oldRole === null) element.removeAttribute("role");
+      else element.setAttribute("role", oldRole);
+      if (oldLabel === null) element.removeAttribute("aria-label");
+      else element.setAttribute("aria-label", oldLabel);
+      delete element.dataset.chatTranscriptScroll;
+      element.style.overflowAnchor = before;
+    };
+  }, [desktopLayout, getDesktopScroller, hasChatTranscript, phoneLayout, historyWindow, terminalChatShown]);
+
+  function markDesktopReader(element: HTMLElement, direction: number) {
+    setReturningBookmark(undefined);
+    const { scrollTop, scrollHeight, clientHeight } = element;
+    findNavigation.current++;
+    jumpSequence.current++;
+    requestedJump.current = undefined;
+    currentJump.current = undefined;
+    desktopScrollIntent.current = { direction, until: performance.now() + 350, start: { scrollTop, scrollHeight, clientHeight } };
+    if (direction <= 0 && scrollTop > 0) follow.current = false;
+    if (direction > 0 && !historyWindow && distanceFromChatTail(element) <= desktopChatFollowDistance) {
+      follow.current = true;
+      forgetDesktopChatBookmark(key);
+      setAtBottom(true);
+    }
+  }
+
+  function scrollThroughRail(delta: number) {
+    const element = getDesktopScroller();
+    if (!element || !delta) return;
+    markDesktopReader(element, Math.sign(delta));
+    element.scrollTop += delta;
+  }
+
+  function alignTranscriptMessage(row: HTMLElement, onlyIfAbove = false) {
+    const scroller = getDesktopScroller();
+    if (!scroller || !scroller.contains(row)) return;
+    const offset = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    if (onlyIfAbove && offset >= 0) return;
+    setReturningBookmark(undefined);
+    historyNavigation.current++;
+    jumpSequence.current++;
+    findNavigation.current++;
+    requestedJump.current = undefined;
+    currentJump.current = undefined;
+    desktopScrollIntent.current = undefined;
     follow.current = false;
-    setHighlight(id);
-    if (loadedIndex >= 0) transcript.current?.scrollToIndex({ index: loadedIndex, animated: false, viewPosition: 0.25 });
-    else if (index !== undefined) void act(async () => {
-      setAnchor(await client().call("chat.page", { taskId: task.id, before: index + 1 }));
-      setAtBottom(false);
-      requestAnimationFrame(() => transcript.current?.scrollToEnd({ animated: false }));
+    scroller.scrollTop += offset;
+    setAtBottom(distanceFromChatTail(scroller) <= desktopChatJumpDistance);
+  }
+
+  function followLatest() {
+    if (!follow.current || scrollingByTouch.current) return;
+    if (phoneLayout) {
+      const { content, viewport } = transcriptSize.current;
+      if (viewport > 0) transcript.current?.scrollToOffset({ offset: Math.max(0, content - viewport), animated: false });
+    } else if (desktopLayout) {
+      // Streaming text and input chrome can resize before FlatList has updated its row measurements.
+      const scroller = getDesktopScroller();
+      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    } else transcript.current?.scrollToEnd({ animated: false });
+  }
+
+  function cancelPhoneScrollSettle() {
+    if (phoneScrollSettle.current !== undefined) cancelAnimationFrame(phoneScrollSettle.current);
+    phoneScrollSettle.current = undefined;
+  }
+
+  function phoneAtTail({ contentOffset, contentSize, layoutMeasurement }: NativeScrollEvent) {
+    return contentSize.height - contentOffset.y - layoutMeasurement.height < 16;
+  }
+
+  function finishPhoneScroll(atTail: boolean) {
+    if (!scrollingByTouch.current) return;
+    cancelPhoneScrollSettle();
+    scrollingByTouch.current = false;
+    follow.current = atTail && !historyWindow;
+    setAtBottom(atTail);
+    if (follow.current) followLatest();
+  }
+
+  function showTranscriptResult(rows: readonly MobileChatRow[], result: { id: string; index: number }, position = 0.25, mark = true) {
+    const target = { index: result.index, retries: 0, position };
+    currentJump.current = target;
+    if (mark) setHighlight(result.id);
+    const row = rows[result.index];
+    if (mark && isChatTurn(row)) setOpenTurns((current) => new Set(current).add(row.id));
+    requestAnimationFrame(() => {
+      if (currentJump.current === target && target.index < rowCount.current) {
+        transcript.current?.scrollToIndex({ index: target.index, animated: false, viewPosition: target.position });
+      }
     });
   }
 
-  function loadOlder() {
-    if (!modern || !online || !windowData?.start || loadingHistory) return;
-    setLoadingHistory(true);
-    const loading = historyWindow
-      ? client().call("chat.page", { taskId: task.id, before: historyWindow.start }).then((older) => {
-        if (older.epoch === historyWindow.epoch) setAnchor({
-          ...historyWindow, start: older.start, messages: [...older.messages, ...historyWindow.messages],
-        });
-      })
-      : calls.current.loadHistory(machine.key, task.id, windowData.start);
-    void loading.catch((err: unknown) => setError(String(err))).finally(() => setLoadingHistory(false));
+  function transcriptResult(id: string, search?: string, exactFind = false) {
+    if (exactFind) {
+      const matches = (entry: MobileChatMessage) => (orderedFind ? chatPartId(entry) : entry.sourceMessageId ?? entry.id) === id;
+      const index = transcriptRows.findIndex((row) => row.id === id ||
+        (isChatTurn(row) && row.desktopDetails?.some((detail) => detail.id === id)) || chatRowMessages(row).some(matches));
+      if (index >= 0) return { id, index };
+    }
+    return findMobileChatRow(transcriptRows, id, search);
   }
+
+  async function jump(id: string, index?: number, search?: string, position = 0.25, current?: () => boolean, sourceId = id) {
+    if (!current) findNavigation.current++;
+    setReturningBookmark(undefined);
+    historyNavigation.current++;
+    const sequence = ++jumpSequence.current;
+    requestedJump.current = undefined;
+    const result = transcriptResult(id, search, Boolean(current));
+    cancelPhoneScrollSettle();
+    scrollingByTouch.current = false;
+    currentJump.current = undefined;
+    desktopScrollIntent.current = undefined;
+    follow.current = false;
+    if (result.index >= 0) {
+      showTranscriptResult(transcriptRows, result, position, !current);
+      return true;
+    }
+    if (index === undefined) return false;
+    if (current && historyWindow && index >= (conversation?.total ?? Infinity)) {
+      requestedJump.current = { id, search, position, current };
+      setAnchor(undefined);
+      return true;
+    }
+    try {
+      const page = await client().call("chat.page", position === 0 && outlineSupport
+        ? { taskId: task.id, around: index, aroundMessageId: sourceId } : { taskId: task.id, before: index + 1 });
+      if (jumpSequence.current !== sequence || (current && !current())) return false;
+      if (!page.messages.some((message) => message.id === sourceId)) throw new Error("这条消息已不在当前记录中");
+      requestedJump.current = { id, search, position, current };
+      setAnchor(page);
+      setAtBottom(false);
+      return true;
+    } catch (error) {
+      if (jumpSequence.current === sequence && (!current || current())) setError(error instanceof Error ? error.message : String(error));
+      return false;
+    }
+  }
+
+  function loadOlder(manual = false) {
+    const navigation = historyNavigation.current;
+    if (!modern || !online || !visible || !pageStart ||
+      activeHistoryLoad.current?.key === historyKey && activeHistoryLoad.current.navigation === navigation) return;
+    if (manual) follow.current = false;
+    const request = { key: historyKey, navigation };
+    activeHistoryLoad.current = request;
+    setHistoryLoadKey(historyKey);
+    setHistoryFailureKey(undefined);
+    const sameHistory = () => currentHistoryKey.current === historyKey && historyNavigation.current === navigation;
+    const canPrepend = (older: ConversationPage) => older.epoch === windowData?.epoch &&
+      older.start < pageStart && older.start + older.messages.length >= pageStart;
+    const preservePosition = (older: ConversationPage) => {
+      if (!sameHistory()) return false;
+      if (!canPrepend(older) || follow.current || !desktopLayout) return;
+      const scroller = getDesktopScroller();
+      if (!scroller?.clientHeight) return;
+      const anchor = captureChatReadingAnchor(scroller);
+      if (anchor) {
+        historyPosition.current = { key: historyKey, before: pageStart, sequence: jumpSequence.current, scroller, anchor };
+        setHistoryAnchorPending(historyKey);
+      }
+    };
+    const loading = historyWindow
+      ? client().call("chat.page", { taskId: task.id, before: pageStart }).then((older) => {
+        preservePosition(older);
+        if (sameHistory() && canPrepend(older)) setAnchor((current) => current === historyWindow ? {
+          ...historyWindow, start: older.start, precedingPlans: older.precedingPlans,
+          messages: [...older.messages.slice(0, pageStart - older.start), ...historyWindow.messages],
+        } : current);
+        return older;
+      })
+      : calls.current.loadHistory(machine.key, task.id, pageStart, preservePosition);
+    void loading.then((older) => {
+      if (!canPrepend(older) && sameHistory() && activeHistoryLoad.current === request) {
+        setHistoryFailureKey(historyKey);
+      }
+    }, () => {
+      if (sameHistory() && activeHistoryLoad.current === request) setHistoryFailureKey(historyKey);
+    }).finally(() => {
+      if (activeHistoryLoad.current !== request) return;
+      activeHistoryLoad.current = undefined;
+      setHistoryLoadKey(undefined);
+    });
+  }
+  const autoLoadOlder = useEffectEvent(() => {
+    const scroller = getDesktopScroller();
+    if (!follow.current || scroller && scroller.scrollHeight <= scroller.clientHeight + 4) loadOlder();
+  });
+  useEffect(() => {
+    if (!canObserveHistory || !historySentinel || !pageStart || !visible || !online || loadingHistory || failedToLoadHistory ||
+      historyAnchorPending === historyKey || returningBookmark) return;
+    const scroller = getDesktopScroller();
+    if (!scroller) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.at(-1)?.isIntersecting) autoLoadOlder();
+    }, { root: scroller, rootMargin: "600px 0px 0px 0px" });
+    observer.observe(historySentinel);
+    return () => observer.disconnect();
+  }, [canObserveHistory, historySentinel, pageStart, historyKey, visible, online, loadingHistory, failedToLoadHistory, historyAnchorPending, returningBookmark, getDesktopScroller]);
+  useEffect(() => {
+    if (!loadingHistory) return;
+    const timer = setTimeout(() => setShowHistoryLoading(true), 200);
+    return () => { clearTimeout(timer); setShowHistoryLoading(false); };
+  }, [loadingHistory]);
+  useLayoutEffect(() => {
+    const saved = historyPosition.current;
+    if (!saved || historyAnchorPending !== saved.key) return;
+    const finish = () => {
+      if (historyPosition.current !== saved) return;
+      historyPosition.current = undefined;
+      setHistoryAnchorPending(undefined);
+    };
+    if (saved.key !== historyKey || saved.sequence !== jumpSequence.current || !visible) {
+      finish();
+      return;
+    }
+    if (saved.before !== undefined && pageStart >= saved.before) return;
+    const prependedIndex = transcriptRows.findIndex((row) => row.id === saved.anchor.rowId);
+    const deadline = performance.now() + 300;
+    let frames = 0;
+    let frame = 0;
+    const restore = () => {
+      if (historyPosition.current !== saved || saved.sequence !== jumpSequence.current || follow.current) {
+        finish();
+        return;
+      }
+      const rows = latestTranscriptRows.current;
+      const index = saved.messageId ? desktopChatBookmarkIndex(rows, saved.anchor.rowId, saved.messageId) : prependedIndex;
+      const { scroller } = saved;
+      const anchor = saved.messageId && index >= 0 ? { ...saved.anchor, rowId: rows[index].id } : saved.anchor;
+      if (restoreChatReadingAnchor(scroller, anchor)) desktopScrollIntent.current = undefined;
+      else if (index >= 0 && frames % 4 === 0) {
+        saved.index = index;
+        transcript.current?.scrollToIndex({ index, animated: false, viewPosition: 0, viewOffset: anchor.rowOffset });
+      }
+      if (performance.now() >= deadline) finish();
+      else {
+        frames++;
+        frame = requestAnimationFrame(restore);
+      }
+    };
+    restore();
+    return () => cancelAnimationFrame(frame);
+  }, [historyKey, historyAnchorPending, pageStart, visible]);
 
   const fork = (messageId?: string) => void act(async () => {
     const next = await client().call("chat.fork", { taskId: task.id, messageId });
     open(next.id);
   });
+  const pendingRewindMessage = task.pendingRewindMessageId;
+  const recoveringRewind = !!rewind?.id && (pendingRewind.current?.id === rewind.id || pendingRewindMessage === rewind.entry.id);
+  const rewindDraftOnly = recoveringRewind && !pendingRewindMessage && (rewind.recoveryOnly ||
+    rewind.epoch !== undefined && conversation?.epoch !== undefined && rewind.epoch !== conversation.epoch);
+  const openRewindRecovery = () => {
+    const saved = pendingRewind.current;
+    if (saved && !pendingRewindMessage) {
+      setRewind(saved);
+    } else if (pendingRewindMessage) {
+      void act(async () => {
+        const page = await client().call("chat.page", { taskId: task.id, aroundMessageId: pendingRewindMessage });
+        const entry = page.messages.find(({ id }) => id === pendingRewindMessage);
+        if (!entry || page.task.pendingRewindMessageId !== pendingRewindMessage) throw new Error("待确认的回退已更新");
+        setRewind({ entry: { id: entry.id, text: entry.text, attachments: entry.attachments },
+          epoch: page.epoch, total: page.total, id: requestId(), recoveryOnly: true });
+      });
+    }
+  };
+  const rewindUnavailable = !online || !loaded ? "请等待聊天完成连接"
+    : rewinding.current ? "请等待对话回溯到更早的消息"
+      : busy || task.active ? "聊天空闲时可用"
+        : queued.length ? "请先处理待发消息" : undefined;
+  const canRewind = online && loaded && !busy && !rewindDraftOnly && (recoveringRewind || !task.active && !queued.length);
+  const closeRewind = () => { if (!rewinding.current) setRewind(undefined); };
+  const restoreRewind = async (entry: PendingRewind["entry"]) => {
+    const restored = restoreRewoundDraft(latestDraft.current, entry);
+    await writeDraft(draftKey, { ...restored, queueRecovery });
+    pendingRewind.current = undefined;
+    setDraft(restored);
+    setCaret(restored.text.length);
+    if (desktopLayout) rewindCaret.current = restored.text.length;
+  };
+  const runRewind = (work: () => Promise<void>) => {
+    rewinding.current = true;
+    void act(work).finally(() => { rewinding.current = false; });
+  };
+  const recoverRewindDraft = () => {
+    if (!rewind || rewinding.current || busy) return;
+    runRewind(async () => {
+      await restoreRewind(rewind.entry);
+      setRewind(undefined);
+    });
+  };
+  const confirmRewind = () => {
+    if (!rewind || rewinding.current || !canRewind) return;
+    runRewind(async () => {
+      const peer = client();
+      if (rewind.id) {
+        const request = { ...rewind, id: rewind.id };
+        if (!machine.snapshot?.capabilities?.chatRewindReceipts) {
+          const page = await peer.call("chat.page", { taskId: task.id });
+          if (request.epoch !== undefined && page.epoch !== request.epoch || request.total !== undefined && page.total !== request.total) {
+            throw new Error("会话记录已更新，请重新选择要回退的消息");
+          }
+        }
+        await writeDraft(draftKey, { ...latestDraft.current, rewind: request, queueRecovery });
+        pendingRewind.current = request;
+      }
+      await peer.call("chat.rewind", { taskId: task.id, messageId: rewind.entry.id, expectedEpoch: rewind.epoch,
+        expectedTotal: rewind.total, requestId: rewind.id, recoveryOnly: rewind.recoveryOnly });
+      await restoreRewind(rewind.entry);
+      setRewind(undefined);
+      jumpLatest();
+    });
+  };
   const openFile = (path: string) => {
     if (modern && online) void act(async () => {
-      setPreview(await client().call("chat.file", { taskId: task.id, path }));
+      const file = await client().call("chat.file", { taskId: task.id, path });
+      if (!phoneLayout && file.kind === "image") setFileImage(attachedChatImage(file, task.id, 0));
+      else setPreview(file);
     });
     else void Clipboard.setStringAsync(path).catch(() => {});
   };
-  return <KeyboardAvoidingView behavior={Platform.OS === "android" ? "height" : undefined} style={{ flex: 1, minHeight: 0 }}>
-    <View style={styles.header}>
+  const nativeFileHost = desktopLayout && online && machine.key === "local" && machine.snapshot?.capabilities?.workspaceNativePaths
+    ? machine.snapshot.host.id : undefined;
+  const nativeFileAction: NativeChatFileAction | undefined = nativeFileHost && desktopBridge?.workspaceNativeFile
+    ? (action, target) => void openNativeWorkspaceFile(nativeFileHost, action, target) : undefined;
+  const saveRemoteFile = desktopBridge?.workspaceDownload;
+  const remoteFileAction: RemoteChatFileAction | undefined =
+    desktopLayout && online && machine.key !== "local" && machine.snapshot?.capabilities?.workspaceDownload && saveRemoteFile
+      ? (action, target) => {
+        const attempt = ++nativeFileSequence.current;
+        const current = () => visible && contextPaneActive && attempt === nativeFileSequence.current;
+        const location = chatWorkspaceFilePath(target.path, task.cwd);
+        if (!location) { setError("请选择当前工作区内的路径"); return; }
+        setError(undefined);
+        setDownload(undefined);
+        void downloadChatWorkspaceFile(client(), saveRemoteFile, { taskId: task.id, path: location.path }, action === "download-open", current)
+          .then((saved) => { if (current() && action === "download") setDownload(saved); })
+          .catch((cause: unknown) => {
+            if (current()) setError((cause instanceof Error ? cause.message : String(cause))
+              .replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, ""));
+          });
+      } : undefined;
+
+  async function openNativeWorkspaceFile(hostId: string, action: Parameters<NativeChatFileAction>[0], target: ChatFileTarget) {
+    const attempt = ++nativeFileSequence.current;
+    const current = () => visible && contextPaneActive && attempt === nativeFileSequence.current;
+    function inChat() {
+      if (!current()) return;
+      setWorkerId(undefined);
+      if (openSource) openSource(target);
+      else openFile(chatFileRequestPath(target));
+    }
+    try {
+      setError(undefined);
+      const location = chatWorkspaceFilePath(target.path, task.cwd, true);
+      if (!location) throw new Error("请选择当前工作区内的路径");
+      const handled = await desktopBridge?.workspaceNativeFile?.({ hostId, taskId: task.id, path: location.path, action });
+      if (!handled && action === "prefer-editor") inChat();
+    } catch (failure) {
+      if (action === "prefer-editor") { inChat(); return; }
+      const message = failure instanceof Error ? failure.message : String(failure);
+      if (current()) setError(message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, ""));
+    }
+  }
+  function copyProviderSessionId() {
+    return act(async () => {
+      const info = await client().call("chat.session.info", { taskId: task.id });
+      if (!info.id) throw new Error("Agent 尚未启动");
+      copyChatContextText(info.id);
+      setMenu(false);
+    });
+  }
+  async function copyContext() {
+    if (!online || copyingContext) return;
+    const attempt = ++contextCopyGeneration.current;
+    const clipboardIntent = reserveClipboardWrite();
+    setCopyingContext(true);
+    setContextCopied(false);
+    setError(undefined);
+    try {
+      const { text } = await client().call("chat.context.copy", { taskId: task.id, epoch });
+      if (attempt !== contextCopyGeneration.current) return;
+      if (!text) throw new Error("没有可复制的会话上下文");
+      if (await copyChatText(text, clipboardIntent) && attempt === contextCopyGeneration.current) setContextCopied(true);
+    } catch (error) {
+      if (attempt === contextCopyGeneration.current) setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (attempt === contextCopyGeneration.current) setCopyingContext(false);
+    }
+  }
+  const paneContextActions: ChatContextAction[][] = [
+    [{ label: "在对话中查找", icon: "search", shortcut: "Ctrl+F", run: openDesktopFind },
+      ...(quickCommandAction ? [quickCommandAction] : []),
+      ...(canHandOff ? [{ label: "交接给智能体", icon: "handoff" as const, disabled: !online || busy, run: () => setHandoff(true) }] : []),
+      ...(machine.snapshot?.capabilities?.chatContextCopy ? [{ label: "复制上下文", icon: "copy" as const,
+        disabled: !online || copyingContext, run: () => void copyContext() }] : [])],
+    split ? [{ label: "向右拆分", icon: "splitRight", shortcut: "Ctrl+Shift+D", run: () => split("right") },
+      { label: "向下拆分", icon: "splitDown", shortcut: "Alt+Shift+D", run: () => split("down") }] : [],
+    [...(modern && task.providerId ? [{ label: "复制 Agent 会话 ID", icon: "copy" as const, disabled: !online || busy,
+      run: () => void copyProviderSessionId() }] : []),
+    { label: "复制 AgentBoard2 会话 ID", icon: "copy", run: () => copyChatContextText(task.id) }],
+    closeSession ? [{ ...closeSession, icon: "close", destructive: true }] : [],
+  ];
+  const renderTurnDiff = (diff: ChatTurnDiff | undefined) => diffVisible && diff && <ChatTurnDiffCard diff={diff} cwd={task.cwd} desktop={desktopLayout}
+    expansion={diffExpansion} openFile={openFile} hide={() => setChatDiffVisible(false)} />;
+  const renderForkMarker = (fork: NonNullable<Task["forkedFrom"]>) => {
+    const sourceTitle = forkSource?.title ?? fork.title;
+    const label = `打开原会话 ${sourceTitle}`;
+    const openSource = () => { if (online && forkSource) open(forkSource.id); };
+    return <View style={styles.forkMarker}>
+      <View style={styles.forkLine} />
+      {online && forkSource ? phoneLayout
+        ? <Text style={styles.forkLabel}>分支来自 <Text style={styles.forkLink} accessibilityRole="link"
+          accessibilityLabel={label} onPress={openSource}>{sourceTitle}</Text></Text>
+        : <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={openSource}
+          style={({ pressed }) => [styles.forkButton, pressed && styles.forkButtonActive]}>
+          <ComposerIcon name="branch" size={13} />
+          <Text style={styles.forkCaption}>分支来自</Text>
+          <Text numberOfLines={1} style={styles.forkTitle}>{forkSource.forkedFrom && "分支 · "}{sourceTitle}</Text>
+          <View style={styles.forkChevron}><ComposerIcon name="chevron" size={12} /></View>
+        </Pressable>
+        : <Text style={styles.forkLabel}>分支来自 {online && machine.snapshot && !forkSource ? "另一个会话" : sourceTitle}</Text>}
+      <View style={styles.forkLine} />
+    </View>;
+  };
+  const suppressFindDetails = desktopFind.suppressDetails;
+  const setDisclosureOpen = useCallback((id: string, open: boolean) => {
+    if (!open) suppressFindDetails(id);
+    setOpenTurns((current) => {
+      if (current.has(id) === open) return current;
+      const next = new Set(current);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, [setOpenTurns, suppressFindDetails]);
+  const findItemId = (entry: MobileChatMessage) => orderedFind ? chatPartId(entry) : entry.sourceMessageId ?? entry.id;
+  const findOpens = (id: string, entries: readonly MobileChatMessage[]) =>
+    !!desktopFind.revealId && !desktopFind.collapsedDetails?.has(id) && entries.some((entry) => findItemId(entry) === desktopFind.revealId);
+  const renderMessage = (entry: MobileChatMessage, insideToolRun?: boolean) => {
+    const forkReply = entry.nativeTurnId && forkReplies.get(entry.nativeTurnId);
+    const messageId = entry.sourceMessageId ?? entry.id;
+    const findId = findItemId(entry);
+    const searchMatch = !proseOnlyFind && desktopFind.activeId === findId;
+    const searchQuery = insideToolRun && searchMatch ? query.trim() : undefined;
+    const disclosure = `tool:${entry.id}`;
+    const temporaryOpen = desktopFind.revealId === findId && !desktopFind.collapsedDetails?.has(disclosure);
+    const message = <ChatMessage entry={entry} highlighted={highlight === entry.id} searchMatch={searchMatch} searchQuery={searchQuery}
+    revealSearchMatch={temporaryOpen} findFileEdits={findFileEdits} findRenderedDetails={proseOnlyFind}
+    insideToolRun={insideToolRun}
+    eventOpen={desktopLayout && !terminalChatShown && entry.timeline ? openTurns.has(disclosure) || temporaryOpen : undefined}
+    userMessageOpen={desktopLayout && !terminalChatShown && entry.role === "user" ? openTurns.has(`user:${entry.id}`) : undefined}
+    setDisclosureOpen={setDisclosureOpen}
+    quote={quote} openFile={openFile}
+    openWorker={workerSupport ? setWorkerId : undefined}
+    renderPlan={insideToolRun ? (entry) => {
+      const plan = acceptedChatPlan(entry);
+      const disclosure = `plan:${entry.id}`;
+      return plan && <DesktopChatPlan plan={plan} title={entry.timeline?.title ?? "计划"} previous={planPredecessors.get(entry.id)}
+        open={openTurns.has(disclosure) || findOpens(disclosure, [entry])}
+        setOpen={(open) => setDisclosureOpen(disclosure, open)} searchQuery={searchQuery} />;
+    } : undefined}
+    renderFileEdits={(entry) => {
+      if (insideToolRun) return entry.timeline?.fileChanges?.files.map((edit, index) => {
+        const patch = chatDiffPatch(entry.id, index, index, edit);
+        const disclosure = `file-edit:${patch.key}`;
+        const open = openTurns.has(disclosure);
+        return <DesktopChatFilePatch key={patch.key} patch={patch} cwd={task.cwd} openFile={openFile} open={open}
+          setOpen={(next) => setDisclosureOpen(disclosure, next)} searchable={findFileEdits}
+          searchQuery={findFileEdits ? searchQuery : undefined} revealSearchMatch={findOpens(disclosure, [entry])} />;
+      });
+      const diff = buildChatTurnDiff([entry], task.cwd, false);
+      return diff && <ChatTurnDiffCard diff={diff} cwd={task.cwd} expansion={inlineDiffExpansion} openFile={openFile} reveal />;
+    }}
+    phoneLayout={phoneLayout} desktopTranscript={!phoneLayout && !terminalChatShown} fontSize={textSize} reducedMotion={reducedMotion}
+    alignDesktopRow={desktopLayout && modern && !terminalChatShown ? alignTranscriptMessage : undefined}
+    desktopResponseFooter={entry.desktopResponseFooter}
+    runningTool={runningTools.some(({ id }) => id === entry.id)}
+    nativeChat={!terminalChatShown ? { key: `${key}/${entry.markdownKey ?? entry.id}`,
+      wrapChoices: phoneLayout ? phoneNavigation?.codeWrapChoices : desktopCodeWrap, streaming: entry.pending, desktop: !phoneLayout,
+      watchedReplies } : undefined}
+    forkDisabled={!online || busy || task.active && !canForkWhileRunning}
+    fork={modern && controls?.fork && forkReply && entry.role === "assistant" &&
+      !entry.pending && (phoneLayout || !entry.sourceMessageId && forkReply === entry.id)
+      ? () => { if (online && !busy && (!task.active || canForkWhileRunning)) fork(forkReply); } : undefined}
+    rewindDisabledReason={phoneLayout ? undefined : rewindUnavailable}
+    rewind={modern && (!phoneLayout || !task.active) && controls?.rewind && entry.nativeTurnId && entry.role === "user" &&
+      rewindTargets?.has(entry.id) ? () => {
+      if (!phoneLayout && rewindUnavailable) return;
+      if (phoneLayout) Keyboard.dismiss();
+      setError(undefined);
+      if (pendingRewind.current || pendingRewindMessage) openRewindRecovery();
+      else setRewind({ entry: { id: entry.id, text: entry.text, attachments: entry.attachments }, epoch: conversation?.epoch,
+        total: conversation?.total, id: requestId() });
+    } : undefined} />;
+    return <>{Platform.OS === "web" && !phoneLayout
+      ? <div data-chat-find-message={findId} data-chat-find-index={findIndexes.get(messageId)}
+        data-chat-find-source={findId === messageId ? undefined : messageId} style={{ display: "contents" }}>{message}</div>
+      : message}{renderTurnDiff(entry.turnDiff)}</>;
+  };
+  const renderWorkRun = (run: DesktopChatWorkRun) => {
+    const manuallyOpen = openTurns.has(run.id);
+    const temporary = !manuallyOpen && findOpens(run.id, run.work);
+    const first = run.work[0];
+    const sourceId = first?.sourceMessageId ?? first?.id;
+    const searchIndex = proseOnlyFind && sourceId ? findIndexes.get(sourceId) : undefined;
+    return <>
+      <DesktopChatToolRun run={run} open={manuallyOpen || temporary} temporary={temporary} searchIndex={searchIndex}
+        searchSource={searchIndex !== undefined ? sourceId : undefined}
+        setOpen={setDisclosureOpen} highlight={highlight} blocked={Boolean(task.permission || task.turnStopping)}
+        onReadHistory={() => { follow.current = false; }} renderEntry={renderMessage} />
+      {renderTurnDiff(run.turnDiff)}
+    </>;
+  };
+  const content = <KeyboardAvoidingView nativeID={paneId} tabIndex={desktopLayout ? -1 : undefined}
+    {...(desktopLayout && { dataSet: { desktopChatPane: contextPaneActive ? "active" : "inactive" } })}
+    behavior={phoneLayout ? "padding" : undefined} keyboardVerticalOffset={phoneLayout ? statusInset : 0}
+    style={{ flex: 1, minHeight: 0 }}>
+    {phoneNavigation ? <View style={styles.phoneHeader} {...headerSwipe.panHandlers}>
+      <ComposerIconButton icon="back" phone label="返回项目列表" onPress={() => { Keyboard.dismiss(); phoneNavigation.back(); }} />
+      <Pressable accessibilityRole="button" accessibilityLabel={task.title} style={styles.phoneHeading}
+        onPress={() => { Keyboard.dismiss(); setMenu(true); }}>
+        <View style={styles.phoneTitleRow}>
+          {provider && <ProviderIcon id={provider.id} label={provider.name} size={16} />}
+          <Text numberOfLines={1} style={styles.phoneTitle}>{task.title}</Text>
+        </View>
+        <Text numberOfLines={1} style={styles.hint}>{online ? phoneNavigation.workspace : `${phoneNavigation.workspace} · 离线`}</Text>
+      </Pressable>
+      <View pointerEvents="none" style={{ flex: 1 }} />
+      <ComposerIconButton icon="more" phone label="会话菜单" onPress={() => { Keyboard.dismiss(); setMenu(true); }} />
+      <Pressable accessibilityRole="button" accessibilityLabel={`会话页签，${phoneNavigation.tabs} 条`} style={styles.phoneTabsHit}
+        onPress={phoneNavigation.openTabs}>
+        <View style={styles.phoneTabsCount}><Text style={styles.phoneTabsText}>{phoneNavigation.tabs}</Text></View>
+      </Pressable>
+    </View> : desktopLayout ? <View style={styles.paneActions} testID="desktop-chat-pane-actions">
+      <ComposerIconButton compact icon="search" label="查找消息" onPress={find ? closeDesktopFind : openDesktopFind} />
+      {!railRows.length && <ComposerIconButton compact icon="queue" label="消息导航" onPress={() => setOutline(!outline)} />}
+      <ComposerIconButton compact icon="more" label="会话菜单" onPress={() => setMenu(true)} />
+      {canHandOff && <ComposerIconButton compact icon="handoff" label="交接给智能体" disabled={!online || busy}
+        onPress={() => setHandoff(true)} />}
+      {split && <ComposerIconButton compact icon="splitRight" label="向右分屏" onPress={() => split("right")} />}
+      <span title="聊天设置" style={{ display: "flex" }}>
+        {visible && <ComposerPopover label="聊天设置" width={158} height={130} preferBelow restoreFocus hasPopup="menu" triggerStyle={styles.paneMenuTrigger}
+          trigger={<ComposerIcon name="settings" size={14} />}>
+          {(close) => <ResumeMenu focusSelected>
+            <Text style={styles.paneMenuHeading}>宽度</Text>
+            {chatWidths.map(({ id, label }) => <ResumeMenuRow key={id} label={label} checked={appearanceWidth === id} radio
+              onPress={() => { setChatWidth(id); close(); }} />)}
+          </ResumeMenu>}
+        </ComposerPopover>}
+      </span>
+    </View> : <View style={styles.header}>
       <View style={{ flex: 1, minWidth: 60 }}>
         <Text numberOfLines={1} style={styles.label}>{task.title}</Text>
         <Text numberOfLines={1} style={styles.hint}>{blank ? "空白终端" : provider?.name ?? task.providerId ?? "Agent"}
           {task.kind !== "chat" ? ` · ${stageStyle[task.stage].title}` : ""}</Text>
       </View>
-      <Button label="查找消息" kind="ghost" onPress={() => setFind(!find)}>查找</Button>
-      <Button label="消息导航" kind="ghost" onPress={() => setOutline(!outline)}>目录</Button>
+      <Button label="查找消息" kind="ghost" onPress={() => phoneLayout ? setFind(!find) : find ? closeDesktopFind() : openDesktopFind()}>查找</Button>
+      {!railRows.length && <Button label="消息导航" kind="ghost" onPress={() => setOutline(!outline)}>目录</Button>}
       <Button label="会话菜单" kind="ghost" onPress={() => setMenu(true)}>···</Button>
-    </View>
-    {find && <View style={styles.overlay}>
+    </View>}
+    {phoneLayout && find && <View style={styles.overlay}>
       <Field label="搜索当前会话" value={query} onChange={setQuery} placeholder="输入要查找的内容" />
       <ScrollView style={{ maxHeight: 145 }} keyboardShouldPersistTaps="handled">
-        {(matches?.matches ?? (!modern && query.trim()
-          ? messages.filter((row) => row.text.toLowerCase().includes(query.toLowerCase()))
-            .map(({ text, id }, index) => ({ excerpt: text, id, index })) : [])).map((match) =>
-          <Pressable key={match.id} onPress={() => { jump(match.id, modern ? match.index : undefined); setFind(false); }}
+        {findResults.map((match) =>
+          <Pressable key={match.id} onPress={() => { jump(match.id, modern ? match.index : undefined, query); setFind(false); }}
             style={styles.row}><Text numberOfLines={2} style={styles.label}>{match.excerpt}</Text></Pressable>)}
         {matches?.next !== undefined && <Button kind="ghost" disabled={busy} onPress={() => void act(async () => {
-          const more = await client().call("chat.find", { taskId: task.id, query, before: matches.next });
+          const more = await client().call("chat.find", { taskId: task.id, query, before: matches.next, includePromptReplies: true });
           setMatches({ matches: [...matches.matches, ...more.matches], next: more.next });
         })}>更多结果</Button>}
       </ScrollView>
@@ -367,23 +1915,161 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
       {messages.filter((row) => row.role === "user").map((row) => <Pressable key={row.id} style={styles.row}
         onPress={() => { jump(row.id); setOutline(false); }}><Text numberOfLines={1} style={styles.label}>{row.text}</Text></Pressable>)}
     </ScrollView></View>}
-    {(terminal && !terminalChatShown) || blank || (task.nativeConversationPending && !terminalChatShown)
+    <DesktopChatContextMenu enabled={desktopLayout && !terminal && !blank && !task.nativeConversationPending}
+      active={contextPaneActive}
+      cwd={task.cwd} openFile={openFile} openLinkedFile={openSource} nativeFileAction={nativeFileAction} remoteFileAction={remoteFileAction}
+      fileLookup={fileLookup} openBrowser={openBrowser && ((url, placement) => { setError(undefined); openBrowser(url, placement); })}
+      remoteBrowserSource={machine.key !== "local"} openPortPreview={openPortPreview} onLinkError={setError}
+      loadLinkPreview={visible && online && machine.snapshot?.capabilities?.chatLinkPreview
+        ? async (url) => client().call("chat.linkPreview", { url }) : undefined}
+      loadGitHubPreview={githubPreviews ? async (url) => client().call("chat.githubLinkPreview", { taskId: task.id, url }) : undefined}
+      githubReference={gitHubSource?.scope === gitHubScope ? gitHubSource.repository ?? undefined : undefined}
+      quote={canQuoteSelection ? quoteSelection : undefined}
+      paneActions={paneContextActions}>
+    <View tabIndex={desktopLayout ? -1 : undefined} testID={desktopLayout ? "chat-transcript-region" : undefined} style={styles.transcriptRegion} onLayout={Platform.OS === "web" ? ({ nativeEvent }) => {
+      const { height, width } = nativeEvent.layout;
+      setRailSize((old) => old.width === width && old.height === height ? old : { width, height });
+    } : undefined}>
+    {desktopLayout && <style>{`
+      @media (hover: hover) {
+        [data-chat-message-actions="hover"] { opacity: 0; pointer-events: none; }
+        [data-chat-message-row]:hover [data-chat-message-actions="hover"],
+        [data-chat-message-row]:focus-within [data-chat-message-actions="hover"] { opacity: 1; pointer-events: auto; }
+      }
+      [data-chat-user-folded] { mask-image: linear-gradient(black calc(100% - 28px), transparent); }
+      [data-chat-time-tooltip] { display: none; }
+      [data-chat-message-time]:hover [data-chat-time-tooltip],
+      [data-chat-message-time]:focus-within [data-chat-time-tooltip] { display: block; }
+      [data-chat-rewind-action] { background: transparent; }
+      [data-chat-rewind-action]:hover { background: ${palette.canvas}; }
+      [data-chat-rewind-hint] { display: none; }
+      [data-chat-rewind-action]:hover [data-chat-rewind-hint],
+      [data-chat-rewind-action]:focus-visible [data-chat-rewind-hint] { display: block; }
+      [data-chat-message-time] time:focus-visible { outline: 2px solid ${palette.accent}; outline-offset: 2px; }
+      [data-chat-transcript-scroll] {
+        scrollbar-width: thin; scrollbar-gutter: stable both-edges; scrollbar-color: ${palette.muted}66 transparent;
+      }
+      [data-chat-transcript-scroll]:focus-visible { outline: 1px solid ${palette.accent}; outline-offset: -1px; }
+      [data-chat-unread-line] {
+        display: flex; align-items: center; gap: 12px; color: ${palette.accent}; pointer-events: none;
+        font-size: 11px; font-weight: 600; letter-spacing: .05em; margin-bottom: 8px;
+      }
+      [data-chat-unread-line]::after { content: ""; display: block; flex: 1; height: 1px; background: ${palette.accent}66; }
+      [data-chat-unread-announcement] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+      [data-chat-jump-latest] {
+        position: absolute; bottom: 12px; left: 50%; translate: -50% 0; z-index: 1;
+        display: grid; place-items: center; width: 32px; height: 32px; padding: 0;
+        border: 1px solid ${palette.edge}; border-radius: 50%; background-color: ${palette.paper}d9;
+        box-shadow: 0 2px 5px #1820361a; backdrop-filter: blur(8px); cursor: pointer;
+        transition: opacity 150ms ease-out, translate 150ms ease-out, background-color 150ms ease-out;
+      }
+      [data-chat-jump-latest]:hover { background-color: ${palette.paper}; }
+      [data-chat-jump-latest]:focus-visible { outline: 2px solid ${palette.accent}; outline-offset: 2px; }
+      [data-chat-jump-latest][data-shown="false"] { opacity: 0; translate: -50% 4px; pointer-events: none; }
+      @media (prefers-reduced-motion: reduce) { [data-chat-jump-latest] { transition: none; } }
+    `}</style>}
+    {desktopLayout && visible && download && saveRemoteFile && <DesktopChatToast icon="download"
+      title={`已下载 ${download.name}`} closeLabel="关闭下载提示" close={() => setDownload(undefined)}>
+      <Button onPress={() => void act(() => saveRemoteFile({ action: "open", id: download.id }))}>打开</Button>
+    </DesktopChatToast>}
+    {!hasChatTranscript
       ? <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.transcript}>
         <Text selectable style={styles.code}>{task.terminal?.transcript}</Text>
       </ScrollView>
-      : <FlatList ref={transcript} style={{ flex: 1 }} contentContainerStyle={styles.transcript}
-        data={messages} keyExtractor={(item) => item.id}
+      : <FlatList ref={transcript} style={{ flex: 1 }} contentContainerStyle={[styles.transcript,
+        phoneLayout ? styles.phoneTranscript : !terminalChatShown && styles.desktopTranscript,
+        railRows.length > 0 && styles.transcriptWithRail]}
+        ListEmptyComponent={phoneLayout && provider && !task.active ? <View style={styles.phoneEmpty}>
+          <ProviderIcon id={provider.id} label={provider.name} size={28} />
+          <Text style={styles.phoneTitle}>与 {provider.name} 开始对话</Text>
+        </View> : undefined}
+        keyboardShouldPersistTaps="handled"
+        data={transcriptRows} keyExtractor={(item) => ("markdownKey" in item && item.markdownKey) || item.id}
         initialNumToRender={15} maxToRenderPerBatch={20} windowSize={9}
         onScrollToIndexFailed={({ index, averageItemLength }) => {
+          const reading = historyPosition.current;
+          if (reading?.index === index && reading.sequence === jumpSequence.current) {
+            transcript.current?.scrollToOffset({ offset: Math.max(0, index * averageItemLength - reading.anchor.rowOffset), animated: false });
+            return;
+          }
+          const target = currentJump.current;
+          if (!phoneLayout && target?.index !== index) return;
           transcript.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
+          if (phoneLayout || target?.index !== index || target.retries >= 2) return;
+          target.retries += 1;
+          setTimeout(() => {
+            if (currentJump.current === target && index < rowCount.current) {
+              transcript.current?.scrollToIndex({ index, animated: false, viewPosition: target.position });
+            }
+          }, 90);
         }}
-        onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
-          const nearEnd = contentSize.height - contentOffset.y - layoutMeasurement.height < 105;
-          follow.current = nearEnd && !historyWindow;
-          setAtBottom(nearEnd);
+        onLayout={({ nativeEvent }) => {
+          transcriptSize.current.viewport = nativeEvent.layout.height;
+          const scroller = desktopLayout && !phoneLayout ? getDesktopScroller() : undefined;
+          if (scroller && !follow.current) setAtBottom(distanceFromChatTail(scroller) <= desktopChatJumpDistance);
+          requestAnimationFrame(followLatest);
+        }}
+        onScrollBeginDrag={phoneLayout ? () => {
+          cancelPhoneScrollSettle();
+          scrollingByTouch.current = true;
+          follow.current = false;
+          if (previousOffset.current < 60 && !failedToLoadHistory && !terminalChatShown) loadOlder();
+        } : undefined}
+        onScrollEndDrag={phoneLayout ? ({ nativeEvent }) => {
+          if (!scrollingByTouch.current) return;
+          const atTail = phoneAtTail(nativeEvent);
+          cancelPhoneScrollSettle();
+          phoneScrollSettle.current = requestAnimationFrame(() => finishPhoneScroll(atTail));
+        } : undefined}
+        onMomentumScrollBegin={phoneLayout ? () => {
+          cancelPhoneScrollSettle();
+          scrollingByTouch.current = true;
+          follow.current = false;
+        } : undefined}
+        onMomentumScrollEnd={phoneLayout ? ({ nativeEvent }) => finishPhoneScroll(phoneAtTail(nativeEvent)) : undefined}
+        onScroll={({ nativeEvent }) => {
+          const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
+          const nearEnd = contentSize.height - contentOffset.y - layoutMeasurement.height < 16;
+          previousOffset.current = contentOffset.y;
+          if (phoneLayout) {
+            setAtBottom(nearEnd || follow.current);
+            if (scrollingByTouch.current && contentOffset.y < 60 && !failedToLoadHistory && !terminalChatShown) loadOlder();
+            return;
+          }
+          const intent = desktopScrollIntent.current;
+          const scroller = getDesktopScroller();
+          const position = scroller ?? {
+            scrollTop: contentOffset.y, scrollHeight: contentSize.height, clientHeight: layoutMeasurement.height,
+          };
+          if (historyWindow) follow.current = false;
+          else if (intent && intent.direction >= 0 && intent.until >= performance.now() &&
+            readerReachedChatTail(intent.start, position)) {
+            desktopScrollIntent.current = undefined;
+            follow.current = true;
+            forgetDesktopChatBookmark(key);
+          }
+          setAtBottom(follow.current || distanceFromChatTail(position) <= desktopChatJumpDistance);
+          rememberReaderPosition();
+          const restoringOffset = historyAnchorPending === historyKey && historyPosition.current?.sequence === jumpSequence.current;
+          if (visible && readingMemoryEnabled && bookmarkEpoch !== undefined &&
+            returningBookmark?.sequence !== jumpSequence.current && !restoringOffset) {
+            if (!follow.current && scroller) rememberDesktopChatBookmark(key, bookmarkEpoch, scroller);
+          }
+          if (!follow.current && position.scrollTop <= 600 && !terminalChatShown && !failedToLoadHistory &&
+            historyAnchorPending !== historyKey && !returningBookmark) loadOlder();
         }} scrollEventThrottle={32}
-        onContentSizeChange={() => { if (follow.current) transcript.current?.scrollToEnd({ animated: false }); }}
-        maintainVisibleContentPosition={Platform.OS === "web" ? undefined : { minIndexForVisible: 1 }}
+        onContentSizeChange={(_width, height) => {
+          transcriptSize.current.content = height;
+          if (!follow.current) {
+            const scroller = desktopLayout && !phoneLayout ? getDesktopScroller() : undefined;
+            setAtBottom(scroller ? distanceFromChatTail(scroller) <= desktopChatJumpDistance
+              : height - previousOffset.current - transcriptSize.current.viewport < 16);
+          }
+          requestAnimationFrame(followLatest);
+        }}
+        maintainVisibleContentPosition={phoneLayout ? { minIndexForVisible: 1 }
+          : historyAnchorPending === historyKey ? { minIndexForVisible: 0 } : undefined}
+        ListHeaderComponentStyle={desktopLayout && !terminalChatShown ? styles.desktopHistoryHeader : undefined}
         ListHeaderComponent={terminalChatShown && !messages.length
           ? <View style={styles.dock}><Text style={styles.hint}>{terminalHistory?.candidates.length
             ? "选择当前终端的对话" : "等待 Agent 保存终端会话"}</Text>
@@ -391,18 +2077,98 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
               onPress={() => setTerminalSession(candidate.id)}>{candidate.title}</Button>)}
             <Button kind="ghost" onPress={() => setTerminalShown(true)}>显示终端</Button>
           </View>
-          : !terminalChatShown && windowData?.start ? <Button kind="ghost" disabled={loadingHistory || !online} onPress={loadOlder}>
-            {loadingHistory ? "正在读取…" : "加载更早的消息"}
-          </Button> : null}
-        ListFooterComponent={task.active && !task.permission ? <Pending /> : null}
-        renderItem={({ item }) => <ChatMessage entry={item} highlighted={highlight === item.id} quote={quote} openFile={openFile}
-          fontSize={textSize} fork={modern && !task.active && controls?.fork && item.nativeTurnId ? () => fork(item.id) : undefined}
-          rewind={modern && !task.active && controls?.rewind && item.nativeTurnId && item.role === "user" ? () => setRewind(item) : undefined} />} />}
-    {(!atBottom || historyWindow) && <View style={{ alignSelf: "center", marginVertical: 4 }}>
+          : !terminalChatShown && pageStart ? (desktopLayout ? <div ref={setHistorySentinel} data-chat-older-history=""
+            style={{ position: "relative", minHeight: 1, textAlign: "center" }}>
+            {failedToLoadHistory ? <View style={[styles.olderHistoryStatus, styles.desktopHistoryStatus]}>
+              <Text accessibilityRole="alert" style={styles.hint}>无法加载更早的消息</Text>
+              <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true)}>重试</Button>
+            </View> : !canObserveHistory ? <Button kind="ghost" disabled={loadingHistory || !online} onPress={() => loadOlder(true)}>
+              {loadingHistory ? "正在加载…" : "加载更早的消息"}
+            </Button> : loadingHistory && showHistoryLoading ? <span role="status" style={{ color: palette.muted, fontSize: 12, position: "absolute", insetInline: 0, pointerEvents: "none" }}>
+              正在加载更早的消息…
+            </span> : null}
+          </div> : <View style={styles.olderHistoryStatus}>
+            {failedToLoadHistory ? <>
+              <Text accessibilityRole="alert" style={styles.hint}>无法加载更早的消息</Text>
+              <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true)}>重试</Button>
+            </> : loadingHistory && showHistoryLoading ? <ActivityIndicator size="small" color={palette.muted}
+              accessibilityLabel="正在加载更早的消息" /> : null}
+          </View>) : null}
+        ListFooterComponent={phoneLayout && promptCollapsed && task.permission
+          ? <View style={styles.waiting}><ComposerIcon name={task.permission.kind === "question" ? "question" : "shield"} size={15} />
+            <Text style={styles.waitingText}>{task.permission.kind === "question" ? "等待你的回答" : "等待审批"}</Text></View>
+          : task.active && !task.permission ? modern && !terminalChatShown
+            ? turnWorking && (phoneLayout || desktopLayout)
+              ? <ChatWorkingLine command={runningCommand} editing={runningFileEdit} planning={updatingPlanDocument} compacting={compacting} stopping={task.turnStopping} desktop={desktopLayout} maxWidth={chatMaxWidth} /> : null
+            : <Pending /> : null}
+        renderItem={({ item, index }) => {
+          const turn = isChatTurn(item);
+          const manuallyOpen = turn && openTurns.has(item.id);
+          const temporary = turn && !manuallyOpen && findOpens(item.id, item.details);
+          const turnOpen = manuallyOpen || temporary;
+          const row = turn ? <><MobileChatTurnStatus turn={item} desktop={!phoneLayout} expanded={turnOpen} highlight={highlight}
+          renderEntry={renderMessage} renderWorkRun={desktopLayout ? renderWorkRun : undefined}
+          toggle={() => setDisclosureOpen(item.id, !turnOpen)} />{renderTurnDiff(item.turnDiff)}</> : isDesktopChatWorkRun(item) ? renderWorkRun(item)
+            : "fork" in item ? renderForkMarker(item.fork) : renderMessage(item);
+          return desktopLayout ? <div data-chat-row={item.id} data-chat-rail-owner={railOwners[index]}
+            data-chat-find-temporary={temporary ? "" : undefined} data-chat-position-message={readingMemoryEnabled ? chatBookmarkMessage(item) : undefined}
+            style={terminalChatShown ? undefined : { width: "100%", maxWidth: chatMaxWidth, paddingInline: 5, boxSizing: "border-box", marginInline: "auto" }}>
+            {unreadIndex === index && <div role="separator" aria-label="新消息" data-chat-unread-line>新消息</div>}
+            {row}
+          </div> : row;
+        }} />}
+    {desktopPlaceholder && <DesktopChatTranscriptState state={desktopPlaceholder} />}
+    {desktopComposer && <div aria-live="polite" data-chat-unread-announcement>{unreadIndex >= 0 ? "你离开期间有新消息" : null}</div>}
+    {railRows.length > 0 && <DesktopChatMessageRail rows={railRows}
+      truncated={savedOutline?.epoch === epoch && Boolean(savedOutline?.omitted)} viewport={railSize.height} getScroller={getDesktopScroller}
+      pick={({ id, index }) => jump(id, index, undefined, 0)} wheel={scrollThroughRail} />}
+    {desktopLayout && !phoneLayout && hasChatTranscript && <button type="button" aria-label="返回最新" title="返回最新"
+      data-chat-jump-latest data-shown={!atBottom || Boolean(historyWindow)} inert={atBottom && !historyWindow}
+      aria-hidden={atBottom && !historyWindow || undefined} onMouseDown={(event) => event.preventDefault()} onClick={(event) => {
+        if (event.currentTarget === document.activeElement) getDesktopScroller()?.focus({ preventScroll: true });
+        jumpLatest();
+      }}>
+      <ComposerIcon name="arrowDown" size={16} />
+    </button>}
+    </View>
+    </DesktopChatContextMenu>
+    {contextCopied && <View pointerEvents="none" style={styles.contextCopied}>
+      <Text accessibilityLiveRegion="polite" style={styles.label}>已复制上下文</Text>
+    </View>}
+    {desktopLayout && !phoneLayout && <DesktopChatSelectionQuote enabled={canQuoteSelection && desktopGroupActive}
+      getScroller={getDesktopScroller} onAdd={quoteSelection} />}
+    {!phoneLayout && find && <View accessibilityRole="search" style={styles.desktopFindBar}>
+      <style>{desktopFind.highlightCSS}</style>
+      <input ref={findInput} value={query} aria-label="搜索当前会话" placeholder="在对话中查找"
+        maxLength={180}
+        style={{ flex: 1, minWidth: 0, padding: "4px 6px", color: palette.ink, backgroundColor: "transparent", border: 0, outline: 0, fontSize: 13 }}
+        onChange={(event) => setQuery(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); desktopFind.move(event.shiftKey ? -1 : 1); }
+        }} />
+      <Text accessibilityLiveRegion="polite" style={styles.hint}>{query.trim() && !desktopFind.waiting && (desktopFind.total
+        ? `${Math.min(desktopFind.total, (desktopFind.ordinal ?? -1) + 1)}/${desktopFind.total}` : "无结果")}</Text>
+      <View style={styles.desktopFindDivider} />
+      <Pressable accessibilityRole="button" accessibilityLabel="上一个匹配项" disabled={!desktopFind.total}
+        onPress={() => desktopFind.move(-1)} style={[styles.desktopFindButton, { transform: [{ rotate: "180deg" }] }]}><ComposerIcon name="chevron" size={15} /></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="下一个匹配项" disabled={!desktopFind.total}
+        onPress={() => desktopFind.move(1)} style={styles.desktopFindButton}><ComposerIcon name="chevron" size={15} /></Pressable>
+      <View style={styles.desktopFindDivider} />
+      <Pressable accessibilityRole="button" accessibilityLabel="关闭查找" onPress={closeDesktopFind} style={styles.desktopFindButton}>
+        <ComposerIcon name="close" size={15} />
+      </Pressable>
+    </View>}
+    {phoneLayout && (!atBottom || historyWindow) && <View style={{ alignSelf: "center", marginVertical: 4 }}>
       <Button onPress={jumpLatest}>↓ 返回最新</Button></View>}
-    <View style={styles.composer}>
+    <View style={[styles.composer, phoneLayout && styles.phoneComposer, desktopComposer && styles.desktopComposer,
+      desktopComposer && chatMaxWidth !== undefined && { maxWidth: chatMaxWidth + 2 * desktopChatGutter }]}>
       {!online && <Text style={styles.hint}>机器离线，显示最近同步的对话。</Text>}
-      <ErrorText error={error ?? task.error} />
+      <ErrorText error={error ?? (desktopPlaceholder?.kind === "error" ? undefined : historyFailure) ??
+        (storedRunError ? undefined : task.error) ?? draftLimit} />
+      {queueRecovery.length > 0 && delivery.current?.draft === draft &&
+        <Text style={styles.hint}>排队编辑已暂存，将在当前草稿的发送结果确认后放回输入框。</Text>}
+      {(pendingRewind.current || pendingRewindMessage) && !rewind && <Button kind="ghost"
+        disabled={!online || busy} onPress={openRewindRecovery}>处理上次回退</Button>}
       {terminal && <>
         <Field label="终端输入" value={terminalInput} onChange={setTerminalInput} />
         <View style={styles.actions}>
@@ -413,7 +2179,31 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
           <Button disabled={!online} onPress={() => void act(() => client().call("chat.terminal.input", { taskId: task.id, text: "\x03" }))}>Ctrl+C</Button>
         </View>
       </>}
-      {!terminal && queued.length > 0 && <View style={styles.dock}>
+      {!terminal && phoneLayout && modern && <AndroidChatQueue taskId={task.id} projectId={task.projectId}
+        client={online ? fleet.connectedClient(machine.key) : undefined} rows={queued}
+        active={task.active === true} activeTurn={task.activeChatTurn} stopping={task.turnStopping}
+        paused={conversation?.queuePaused} prompt={!!task.permission}
+        canSteer={steerAllowed} advanced={machine.snapshot?.capabilities?.chatQueueActions} busy={busy}
+        receipts={machine.snapshot?.capabilities?.chatQueueEditReceipts} returnDraft={returnQueueDraft}
+        hostDictation={hostDictation} hostName={machine.name} voiceBusy={recording} onVoiceBusy={setQueueVoice} />}
+      {!terminal && desktopLayout && modern && <DesktopChatQueue ref={desktopQueue} taskId={task.id} rows={queued}
+        client={queueHost} draftKey={draftKey} blockEdit={!loaded || !!detachedQueueEdit} retain={reportQueueEditing}
+        visible={visible} voiceClient={desktopVoiceClient} project={dictationProject} openDictationSetup={() => setDesktopDictationSetup(true)}
+        move={queueEditorMove}
+        active={task.active === true} activeTurn={task.activeChatTurn} paused={conversation?.queuePaused}
+        stopping={task.turnStopping} prompt={!!task.permission} canSteer={steerAllowed}
+        advanced={machine.snapshot?.capabilities?.chatQueueActions} busy={busy}
+        receipts={machine.snapshot?.capabilities?.chatQueueEditReceipts} returnDraft={returnQueueDraft}
+        captureSendReveal={() => {
+          const atEnd = readerAtLatest();
+          return () => afterOwnSend(atEnd);
+        }}
+        focusComposer={() => prompt.current?.focus()} />}
+      {detachedQueueEdit?.attempt && <View style={styles.actions}>
+        <Text style={styles.hint}>{queueRecoveryUncertain ? "无法确认排队消息是否已保存。" : "等待主机确认排队消息是否已保存。"}</Text>
+        {queueRecoveryUncertain && <Button kind="ghost" onPress={() => void recoverDetachedEdit(detachedQueueEdit, false)}>放回输入框</Button>}
+      </View>}
+      {!terminal && !((phoneLayout || desktopLayout) && modern) && queued.length > 0 && <View style={styles.dock}>
         <View style={styles.actions}><Text style={[styles.label, { flex: 1 }]}>排队消息 · {queued.length}
           {conversation?.queuePaused ? " · 已暂停" : ""}</Text>
           {conversation?.queuePaused && <Button kind="ghost" disabled={busy || !online}
@@ -428,7 +2218,7 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
             <Button kind="ghost" label="下移排队消息" disabled={index + 1 === queued.length || busy || !online}
               onPress={() => void act(() => client().call("chat.queue.move", { taskId: task.id, messageId: row.id, direction: "down" }))}>↓</Button>
             <Button kind="ghost" disabled={!online || busy} onPress={() => setEdit(row)}>编辑</Button>
-            <Button kind="ghost" disabled={!online || busy || (task.active && !controls?.steer)}
+            <Button kind="ghost" disabled={!online || busy || (task.active && (!steerAllowed || row.command === "compact"))}
               onPress={() => void act(() => client().call("chat.queue.send", { taskId: task.id, messageId: row.id }))}>
               {task.active ? "插话" : "现在发送"}</Button>
             <Button kind="ghost" label="删除排队消息" disabled={!online || busy}
@@ -436,6 +2226,10 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
           </View>)}
         </ScrollView>
       </View>}
+      {!terminal && !desktopLayout && latestPlan?.steps.length ? <ChatPlanDock plan={latestPlan}
+        jump={planEntry ? () => jump(planEntry.id) : undefined} /> : null}
+      {!terminal && workerSupport && <ChatWorkerDock workers={displayedWorkers} open={setWorkerId} />}
+      {!terminal && desktopLayout && latestPlan?.steps.length ? <ChatPlanDock plan={latestPlan} desktop /> : null}
       {!terminal && workItems.length > 0 && <View style={styles.dock}>
         <Button kind="ghost" onPress={() => setWorkers(!workers)}>{workers ? "▾" : "▸"} 后台任务与计划 · {workItems.length}</Button>
         {workers && <ScrollView style={{ maxHeight: 125 }}>{workItems.map((item) =>
@@ -443,26 +2237,21 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
             <Text numberOfLines={1} style={styles.label}>{item.timeline?.title} · {item.timeline?.status ?? "进行中"}</Text>
           </Pressable>)}</ScrollView>}
       </View>}
-      {!terminal && !task.permission && controls?.goal && <View style={[styles.actions, styles.dock]}>
-        <Text numberOfLines={2} style={[styles.label, { flex: 1 }]}>{controls.goal.objective}</Text>
-        <Button kind="ghost" onPress={() => setGoalEdit(controls.goal?.objective ?? "")}>编辑目标</Button>
-        <Button kind="ghost" disabled={busy || !online} onPress={() => void act(() => client().call("chat.goal", {
-          taskId: task.id, action: controls.goal?.status === "active" ? "pause" : "resume",
-        }))}>{controls.goal.status === "active" ? "暂停" : "继续"}</Button>
-      </View>}
-      {task.permission && !terminal && <QuestionCard key={task.permission.id} task={task} disabled={!online || busy}
-        submit={(answers) => void act(async () => {
-          const permission = task.permission!;
-          if (permission.questions && modern) await client().call("chat.question", { taskId: task.id, permissionId: permission.id, answers });
-          else {
-            const answer = answers[permission.id];
-            const choice = permission.options.some(({ id }) => id === answer);
-            await client().call("task.permission", { taskId: task.id, permissionId: permission.id,
-              optionId: choice ? answer : "answer", ...(!choice && { answer }) });
-          }
-        })} />}
-      {!terminal && canReply && !task.permission && (!task.active || modern) && <View style={styles.promptBox}>
-        {suggestions.length > 0 && <ScrollView style={{ maxHeight: 145 }} keyboardShouldPersistTaps="handled">
+      {task.permission && !terminal && (phoneLayout ? <AndroidChatPrompt key={task.permission.id} request={task.permission}
+        folded={promptCollapsed} disabled={!online || busy}
+        toggle={() => setFoldedPrompt(promptCollapsed ? undefined : task.permission?.id)} stop={stop}
+        submit={(optionId, answer) => act(() => client().call("task.permission", { taskId: task.id, permissionId: task.permission!.id, optionId, answer }))} />
+        : <DesktopChatPrompt key={task.permission.id} request={task.permission} paneId={paneId} activePane={desktopGroupActive}
+          focusRequested={Boolean(focusRequest)}
+          disabled={!online || busy} stop={stop} openFile={openFile}
+          memoryKey={`${key}/${task.permission.id}`}
+          restoreInputFocus={() => { restorePromptFocus.current = true; }}
+          choose={(optionId, answer) => respondToPrompt(() => client().call("task.permission", { taskId: task.id, permissionId: task.permission!.id, optionId, answer }))}
+          answer={(answers) => respondToPrompt(() => client().call("chat.question", { taskId: task.id, permissionId: task.permission!.id, answers }))} />)}
+      {!terminal && canReply && !task.permission && (!task.active || modern) && <View
+        testID={desktopComposer ? "desktop-chat-composer" : undefined} style={[styles.promptBox, phoneLayout && styles.phonePromptBox]}>
+        {visible && desktopRecording && <DesktopDictationStatus dictation={desktopDictation} aboveComposer />}
+        {!recording && suggestions.length > 0 && <ScrollView style={{ maxHeight: 145 }} keyboardShouldPersistTaps="handled">
           {suggestions.map((row, index) => <Pressable key={row.label} accessibilityRole="button"
             style={[styles.row, suggestion === index && { backgroundColor: palette.accentSoft }]}
             onPress={() => chooseSuggestion(index)}>
@@ -470,19 +2259,41 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
             {"description" in row && row.description && <Text style={styles.hint}>{row.description}</Text>}
           </Pressable>)}
         </ScrollView>}
-        {draft.attachments.length > 0 && <View style={styles.actions}>{draft.attachments.map((attachment, index) =>
-          <View key={`${attachment.name}/${index}`} style={styles.attachment}>
-            <Button kind="ghost" onPress={() => setPreview(attachment)}>{attachment.name.slice(0, 24)}</Button>
-            <Button kind="ghost" label={`移除附件 ${attachment.name}`}
-              onPress={() => setDraft((current) => ({ ...current, attachments: current.attachments.filter((_, offset) => offset !== index) }))}>×</Button>
-          </View>)}</View>}
-        <PromptField ref={prompt} label={task.stage === "review" ? "审核反馈" : "继续对话"} value={draft.text}
-          change={(text) => { setDraft((current) => ({ ...current, text })); setRecall(undefined); }}
-          caret={setCaret} keys={keys} receive={(files) => void act(async () => append(await browserAttachments(files)))} />
-        <View style={styles.composerToolbar}>
-          <ComposerIconButton icon="plus" label="添加附件" disabled={!loaded || busy || draft.attachments.length >= 3}
-            onPress={() => void act(async () => append(await chooseAttachments()))} />
-          {modern && <ComposerPopover label="访问权限" width={212} height={244} align="start" triggerStyle={iconTarget}
+        {!recording && draft.attachments.length > 0 && <View style={styles.actions}>{draft.attachments.map((attachment, index) => {
+          const remove = () => setDraft((current) => ({ ...current, attachments: current.attachments.filter((_, offset) => offset !== index) }));
+          const attachmentKey = `${attachment.name}/${index}`;
+          return phoneLayout && attachment.kind === "image" ? <AndroidChatImageThumbnail key={attachmentKey} image={attachment} remove={remove} /> :
+            <View key={attachmentKey} style={styles.attachment}>
+            <Button kind="ghost" onPress={() => { if (phoneLayout) Keyboard.dismiss(); setPreview(attachment); }}>{attachment.name.slice(0, 24)}</Button>
+            <Button kind="ghost" label={`移除附件 ${attachment.name}`} onPress={remove}>×</Button>
+          </View>;
+        })}</View>}
+        {!recording && !collapsedComposer && <View>
+          <PromptField ref={prompt} phoneLayout={phoneLayout} focusChanged={setPromptFocused}
+            label={task.stage === "review" ? "审核反馈" : "继续对话"} value={draft.text}
+            change={(text) => { unread.dismiss(); setDraft((current) => ({ ...current, text })); setRecall(undefined); }}
+            caret={setCaret} selectionChanged={(start, end) => { inputSelection.current = { start, end, text: draft.text }; }}
+            keys={keys} receive={(files) => void act(async () => append(await browserAttachments(files)))} />
+        </View>}
+        {recording && <Text numberOfLines={3} style={[styles.phonePlaceholderText, styles.dictationPreview,
+          (dictation.preview || draft.text) && { color: palette.ink }]}>{dictation.preview || draft.text || "随心输入"}</Text>}
+        <View style={[styles.composerToolbar, phoneLayout && styles.phoneToolbar, desktopComposer && styles.desktopComposerToolbar]}>
+          {dictation.phase ? <>
+            <ComposerIconButton icon="close" phone label="取消录音" onPress={dictation.cancel} />
+            <AndroidDictationMeter phase={dictation.phase} level={dictation.level} seconds={dictation.seconds}
+              hostName={hostDictation ? machine.name : undefined} />
+          </> : <>
+          <ComposerIconButton icon="plus" phone={phoneLayout} label={phoneLayout ? "添加到消息" : "添加附件"}
+            disabled={!loaded || busy || !phoneLayout && draft.attachments.length >= 3}
+            onPress={() => {
+              if (phoneLayout) { Keyboard.dismiss(); setAddPage("main"); }
+              else pickAttachment();
+            }} />
+          {collapsedComposer && <Pressable accessibilityRole="button" accessibilityLabel={task.stage === "review" ? "审核反馈" : "继续对话"}
+            style={styles.phonePlaceholder} onPress={() => focusPhonePrompt()}>
+            <Text style={styles.phonePlaceholderText}>随心输入</Text>
+          </Pressable>}
+          {visible && !phoneLayout && !collapsedComposer && modern && <ComposerPopover label="访问权限" width={212} height={244} align="start" triggerStyle={iconTarget}
             trigger={<ComposerIcon name="shield" />} disabled={!online || busy || task.active}>
             {(close) => <ScrollView style={styles.accessMenu} keyboardShouldPersistTaps="handled">
               {approvalModes.map(({ id, label }) => {
@@ -507,52 +2318,111 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
               <ErrorText error={error} />
             </ScrollView>}
           </ComposerPopover>}
-          <View style={styles.toolbarSpace} />
-          {provider && <ModelPicker provider={provider} providers={machine.snapshot?.providers ?? []}
+          {!phoneLayout && <View style={styles.toolbarSpace} />}
+          {visible && !collapsedComposer && provider && <ModelPicker provider={provider} providers={machine.snapshot?.providers ?? []}
             options={controls?.options ?? []} selectedModel={task.selectedOptions?.model}
             client={online ? fleet.connectedClient(machine.key) : undefined}
             canList={machine.snapshot?.capabilities?.providerModels} canSwitch={machine.snapshot?.capabilities?.chatProviderSwitch}
             disabled={!online || busy || task.active}
+            onOpenChange={setOptionSheet}
+            approval={phoneLayout && modern ? {
+              current: task.chatApproval ?? provider.approval ?? "own",
+              choices: [...approvalModes.map(({ id, label }) => ({ id, label, description: approvalDescriptions[id] })),
+                ...(task.chatApproval ? [{ id: "default", label: "恢复 Provider 默认" }] : [])],
+              select: async (id) => {
+                const mode = approvalModes.find((item) => item.id === id);
+                await client().call("chat.approval", { taskId: task.id, approval: mode?.id ?? null });
+              },
+            } : undefined}
             select={async (option, value) => { await client().call("chat.option", { taskId: task.id, option, value }); }}
             changeProvider={async (providerId, model) => {
               await client().call("chat.switchProvider", { taskId: task.id, providerId, model });
             }} />}
-          {(controls?.context || controls?.usage?.length) ? <ContextUsageButton
-            percent={controls.context ? Math.max(0, Math.min(100, Math.round(controls.context.used / (controls.context.total || 1) * 100))) : undefined}
-            onPress={() => setUsage(true)} /> : null}
-          {task.active && hasDraft && <ComposerIconButton icon="stop" label="停止" disabled={!online || busy} onPress={stop} />}
-          {task.active && !hasDraft
-            ? <ComposerIconButton icon="stop" label="停止" primary disabled={!online || busy} onPress={stop} />
-            : <ComposerIconButton icon="send" primary disabled={!online || !loaded || busy || !hasDraft}
-              label={task.active ? "加入队列" : task.stage === "review" ? "退回继续执行" : "发送消息"} onPress={() => send()} />}
+          {phoneLayout && !collapsedComposer && <View style={styles.toolbarSpace} />}
+          </>}
+          {phoneLayout && <AndroidDictationButton key="dictation" phase={dictation.phase} disabled={!loaded || busy || queueVoice}
+            start={() => { dictationAnchor.current = promptFocused ? inputSelection.current : undefined; void dictation.start(); }} stop={dictation.stop} />}
+          {visible && desktopLayout && desktopVoiceClient && <DesktopDictationButton dictation={desktopDictation} />}
+          {!recording && !phoneLayout && task.active && hasDraft && <ComposerIconButton icon="stop" label="停止" disabled={!online || busy || task.turnStopping} onPress={stop} />}
+          {!recording && (task.active && !hasDraft && !desktopRecording
+            ? <ComposerIconButton icon={phoneLayout ? "stopFilled" : "stop"} phone={phoneLayout} label="停止" primary={!phoneLayout} disabled={!online || busy || task.turnStopping} onPress={stop} />
+            : (!phoneLayout || hasDraft) && <ComposerIconButton icon="send" phone={phoneLayout} primary
+              disabled={!loaded || busy || !hasDraft && !desktopRecording || resumeQuery === undefined && (!online || !!draftLimit)}
+              label={resumeQuery !== undefined ? "打开会话历史" : forkCommand ? forkCommand[1].toLowerCase() === "fork" ? "分叉对话" : "分屏追问"
+                : task.active && !phoneLayout ? "加入队列" : task.stage === "review" ? "退回继续执行" : "发送消息"}
+              onPress={() => send()} onLongPress={canChooseFollowUp ? () => setFollowUp({ turn: task.activeChatTurn }) : undefined} />)}
         </View>
       </View>}
+      {visible && desktopWorkspace && workspaceVisible && !terminal && canReply && <DesktopChatWorkspaceFooter
+        task={task} machineKey={machine.key} host={machine.name} workspace={desktopWorkspace}
+        client={online ? fleet.connectedClient(machine.key) : undefined} details={Boolean(machine.snapshot?.capabilities?.workspaceComposer)}
+        legacyIdentity={Boolean(machine.snapshot?.capabilities?.workspaceGitActions)}
+        branchSwitch={Boolean(machine.snapshot?.capabilities?.workspaceBranchSwitch)}
+        account={task.providerId === "antigravity" && machine.snapshot?.capabilities?.workspaceComposer
+          ? <DesktopChatAntigravityAuth client={online ? fleet.connectedClient(machine.key) : undefined} /> : undefined} />}
       {!terminal && canReply && task.stage === "review" && !task.active && !task.permission &&
         <View style={styles.reviewActions}><Button disabled={!online || busy}
           onPress={() => void act(() => client().call("task.finish", { taskId: task.id }))}>验收完成</Button></View>}
       {!modern && task.active && !terminal && !task.permission && <Button disabled={!online || busy} onPress={stop}>停止</Button>}
     </View>
-    {goalEdit !== undefined && <Dialog title="会话目标" close={() => setGoalEdit(undefined)}>
-      <Field label="目标" value={goalEdit} onChange={setGoalEdit} multiline />
-      <View style={styles.actions}>
-        {controls?.goal && <Button disabled={busy || !online} onPress={() => void act(async () => {
-          await client().call("chat.goal", { taskId: task.id, action: "clear" });
-          setGoalEdit(undefined);
-        })}>移除目标</Button>}
-        <Button kind="primary" disabled={busy || !online || !goalEdit.trim()} onPress={() => void act(async () => {
-          await client().call("chat.goal", { taskId: task.id, action: "set", objective: goalEdit });
-          setGoalEdit(undefined);
-        })}>保存目标</Button>
-      </View>
-      <ErrorText error={error} />
-    </Dialog>}
-    {usage && <Dialog title="上下文和账号用量" close={() => setUsage(false)}>
-      {controls?.context && <Text style={styles.label}>上下文 · {controls.context.used.toLocaleString()} / {controls.context.total.toLocaleString()} tokens</Text>}
-      {controls?.usage?.map((item) => <Text key={item.label} style={styles.label}>{item.label} · {item.usedPercent}% 已用
-        {item.resetsAt ? ` · ${new Date(item.resetsAt * 1000).toLocaleString()} 重置` : ""}</Text>)}
-      <Button disabled={!online || busy || task.active} onPress={() => void act(() => client().call("chat.controls", { taskId: task.id }))}>刷新用量</Button>
-    </Dialog>}
-    {handoff && <Dialog title="交接给 Agent" close={() => setHandoff(false)}>
+    {followUp && canChooseFollowUp && followUp.turn === task.activeChatTurn && <AndroidChatActions close={() => setFollowUp(undefined)} actions={[
+      { icon: "queue", label: "加入队列", hint: "当前回合结束后发送", checked: true, run: () => send("queue") },
+      { icon: "steer", label: "插话", hint: "发给正在执行的 Agent", run: () => send("steer", followUp.turn) },
+    ]} />}
+    {dictation.setupOpen && <DictationSetup client={dictationClient} close={dictation.closeSetup} />}
+    {visible && desktopDictationSetup && <DictationSetup client={desktopVoiceClient} scope={vocabularyScope} close={() => setDesktopDictationSetup(false)} />}
+    {addPage && <AndroidChatSheet title={{ main: "添加到消息", file: "工作区文件", skill: "技能", command: "命令" }[addPage]}
+      close={() => setAddPage(undefined)}>
+      <ScrollView style={styles.addSheet} contentContainerStyle={styles.addContent} keyboardShouldPersistTaps="handled">
+        {addPage === "main" ? <>
+          <View style={styles.addGroup}>
+            <AddRow icon="photo" title="照片" disabled={draft.attachments.length >= 3} onPress={() => pickAttachment(true)} />
+            <AddRow icon="file" title="文件" disabled={draft.attachments.length >= 3} onPress={() => pickAttachment()} />
+          </View>
+          <View style={styles.addGroup}>
+            <AddRow icon="at" title="工作区文件" disabled={!online || draft.attachments.length >= 3}
+              onPress={() => { setAddQuery(""); setAddPage("file"); }} />
+            <AddRow icon="command" title="技能" disabled={!controls?.commands.some(({ kind }) => kind === "skill")}
+              onPress={() => { setAddQuery(""); setAddPage("skill"); }} />
+            <AddRow icon="command" title="命令" disabled={!clearSupported && !providerCommands.some(({ kind }) => kind !== "skill")}
+              onPress={() => { setAddQuery(""); setAddPage("command"); }} />
+          </View>
+          {planMode && <View style={styles.addGroup}>
+            <View style={styles.addRow}>
+              <Text style={[styles.addLabel, { flex: 1 }]}>先制定计划</Text>
+              <Switch accessibilityLabel="先制定计划" disabled={!online || busy || task.active} value={planMode.current === "plan"}
+                onValueChange={(plan) => void act(() => client().call("chat.option", { taskId: task.id, option: planMode.id, value: plan ? "plan" : "default" }))} />
+            </View>
+          </View>}
+        </> : <>
+          <Field label={addPage === "file" ? "搜索工作区文件" : addPage === "skill" ? "搜索技能" : "搜索命令"}
+            value={addQuery} onChange={setAddQuery} />
+          {addPage === "file" ? <View style={styles.addGroup}>
+            {fileResults?.query === addQuery && fileResults.paths.map((path) => <AddRow key={path} icon="file" title={path}
+              onPress={() => { append([{ kind: "reference", name: path, path }]); setAddPage(undefined); }} />)}
+            {fileResults?.query === addQuery ? !fileResults.paths.length && <Text style={styles.hint}>没有匹配的文件</Text>
+              : !error && <Text style={styles.hint}>正在查找…</Text>}
+          </View> : <View style={styles.addGroup}>
+            {[...(clearSupported ? [clearChoice] : []), ...providerCommands].filter(({ name, kind }) => (addPage === "skill" ? kind === "skill" : kind !== "skill") &&
+              name.toLowerCase().includes(addQuery.trim().toLowerCase())).map(({ name }) =>
+              <AddRow key={name} icon="command" title={`/${name}`} onPress={() => {
+                const prefix = `/${name} `;
+                setDraft((current) => ({ ...current, text: prefix + current.text }));
+                setAddPage(undefined);
+                focusPhonePrompt(prefix.length, true);
+              }} />)}
+          </View>}
+        </>}
+        <ErrorText error={error} />
+      </ScrollView>
+    </AndroidChatSheet>}
+    {visible && <>
+    {handoff && desktopLayout && structuredHandoff && <HistoryHandoff client={online ? fleet.connectedClient(machine.key) : undefined}
+      session={handoffSource} title={task.title} sourceName={provider?.name ?? task.providerId ?? "Agent"}
+      providers={machine.snapshot?.providers.filter((item) => item.enabled && item.surface !== "cli" && item.detection?.chat !== false) ?? []}
+      canListModels={machine.snapshot?.capabilities?.providerModels}
+      close={() => setHandoff(false)} open={(next) => { setHandoff(false); open(next.id); }} />}
+    {handoff && (!desktopLayout || !structuredHandoff) && <Dialog title="交接给 Agent" close={() => setHandoff(false)}>
       <Text style={styles.hint}>所选 Agent 将在当前工作区开新会话并收到最近对话。</Text>
       <ScrollView style={{ maxHeight: 285 }}>{machine.snapshot?.providers.filter((item) => item.enabled &&
         item.surface !== "cli" && (!item.detection || item.detection.chat)).map((item) => <Button key={item.id} disabled={busy || !online}
@@ -564,6 +2434,7 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
       <ErrorText error={error} />
     </Dialog>}
     {preview && <AttachmentPreview attachment={preview} close={() => setPreview(undefined)} />}
+    {fileImage && <DesktopSingleChatImage entry={fileImage} close={() => setFileImage(undefined)} />}
     {edit && <Dialog title="编辑排队消息" close={() => setEdit(undefined)}>
       <Field label="排队消息" multiline value={edit.text} onChange={(text) => setEdit({ ...edit, text })} />
       <View style={styles.actions}>
@@ -583,30 +2454,22 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
     </Dialog>}
     {menu && <Dialog title="会话操作" close={() => setMenu(false)}>
       <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ gap: 6 }}>
+        {phoneNavigation && <>
+          <Button onPress={() => { setMenu(false); if (phoneLayout) setFind(!find); else if (find) closeDesktopFind(); else openDesktopFind(); }}>查找消息</Button>
+          <Button onPress={() => { setMenu(false); setOutline(!outline); }}>消息导航</Button>
+          {hostDictation && <Button onPress={() => { setMenu(false); dictation.openSetup(); }}>设置语音输入</Button>}
+        </>}
         <Button label="重命名会话" onPress={() => { setMenu(false); setRename(task.title); }}>重命名</Button>
-        {modern && controls?.goal !== undefined && canReply && !terminal && <Button disabled={!online || busy}
-          onPress={() => { setMenu(false); setGoalEdit(controls.goal?.objective ?? ""); }}>会话目标</Button>}
-        {modern && <Button disabled={!online || busy} onPress={() => void act(async () => {
-          const info = await client().call("chat.session.info", { taskId: task.id });
-          if (!info.id) throw new Error("Agent 尚未启动");
-          await Clipboard.setStringAsync(info.id);
-          setMenu(false);
-        })}>复制 Agent 会话 ID</Button>}
+        {modern && <Button disabled={!online || busy} onPress={() => void copyProviderSessionId()}>复制 Agent 会话 ID</Button>}
         <Button onPress={() => void act(async () => {
           await Clipboard.setStringAsync(messages.filter((row) => row.text).map((row) => row.text).join("\n\n"));
           setMenu(false);
         })}>复制可见的对话内容</Button>
-        {(!terminal || terminalChat) && <Button disabled={!online || busy || task.active} onPress={() => {
+        {(terminal ? terminalChat : task.nativeConversationPending) && <Button disabled={!online || busy || task.active} onPress={() => {
           setMenu(false);
-          void act(async () => {
-            if (terminal) setTerminalShown(!terminalShown);
-            else if (task.nativeConversationPending) chooseCliHistory(task);
-            else if (modern && controls?.fork && provider?.terminal) {
-              const target = await client().call("chat.continue", { taskId: task.id, surface: "terminal" });
-              open(target.id);
-            } else await client().call("chat.terminal.open", { taskId: task.id });
-          });
-        }}>{terminal ? terminalShown ? "显示会话记录" : "显示终端" : task.nativeConversationPending ? "继续聊天" : "在终端中继续"}</Button>}
+          if (terminal) setTerminalShown(!terminalShown);
+          else chooseCliHistory(task);
+        }}>{terminal ? terminalShown ? "显示会话记录" : "显示终端" : "继续聊天"}</Button>}
         {terminalChat && !terminal && !task.nativeConversationPending && task.terminal && controls?.fork &&
           <Button disabled={!online || busy || task.active} onPress={() => void act(async () => {
             const next = await client().call("chat.continue", { taskId: task.id, surface: "chat" });
@@ -617,13 +2480,13 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
           await client().call("chat.terminal.close", { taskId: task.id });
           setMenu(false);
         })}>退出终端</Button>}
-        {modern && !terminal && <Button disabled={!online || busy || !messages.some((row) => row.role === "user")}
+        {!desktopLayout && modern && !terminal && <Button disabled={!online || busy || !messages.some((row) => row.role === "user")}
           onPress={() => { setMenu(false); setHandoff(true); }}>交接给 Agent</Button>}
         {modern && controls?.fork && !terminal && <Button disabled={!online || task.active || busy}
           onPress={() => { setMenu(false); fork(); }}>分叉到新对话</Button>}
-        {split && otherChats.length > 0 && <View style={styles.actions}>
-          <Button onPress={() => { setMenu(false); setSplitDirection("right"); }}>向右分屏</Button>
-          <Button onPress={() => { setMenu(false); setSplitDirection("down"); }}>向下分屏</Button>
+        {split && <View style={styles.actions}>
+          <Button onPress={() => { setMenu(false); split("right"); }}>向右分屏</Button>
+          <Button onPress={() => { setMenu(false); split("down"); }}>向下分屏</Button>
         </View>}
         <View style={styles.actions}><Text style={[styles.hint, { flex: 1 }]}>消息字号</Text>
           {[-1, 1].map((delta) => <Button key={delta} onPress={() => {
@@ -635,14 +2498,6 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
         <ErrorText error={error} />
       </ScrollView>
     </Dialog>}
-    {splitDirection && <Dialog title="打开分屏会话" close={() => setSplitDirection(undefined)}>
-      <ScrollView style={{ maxHeight: 340 }}>
-        {otherChats.map((row) => <Button key={row.id} onPress={() => {
-          split?.(splitDirection, row.id);
-          setSplitDirection(undefined);
-        }}>{row.title}</Button>)}
-      </ScrollView>
-    </Dialog>}
     {rename !== undefined && <Dialog title="重命名会话" close={() => setRename(undefined)}>
       <Field label="会话名称" value={rename} onChange={setRename} />
       <Button kind="primary" disabled={!rename.trim() || !online || busy} onPress={() => void act(async () => {
@@ -650,72 +2505,177 @@ export function ChatPane({ task: latest, machine, fleet, compact, chooseCliHisto
         setRename(undefined);
       })}>保存</Button>
     </Dialog>}
-    {rewind && <Dialog title="回退对话" close={() => setRewind(undefined)}>
-      <Text style={styles.label}>将从这条消息开始回退会话。工作区已有的文件改动会保留。</Text>
-      <Text numberOfLines={3} style={styles.hint}>{rewind.text}</Text>
-      <ErrorText error={error} />
-      <Button kind="primary" disabled={!online || busy} onPress={() => void act(async () => {
-        await client().call("chat.rewind", { taskId: task.id, messageId: rewind.id });
-        setDraft({ text: rewind.text, attachments: rewind.attachments ?? [] });
-        setRewind(undefined);
-        jumpLatest();
-      })}>确认回退</Button>
-    </Dialog>}
+    {selectedWorker && <ChatWorkerSheet paneId={workerPaneId} worker={selectedWorker.worker} workers={workerDetails.data?.workers ?? displayedWorkers}
+      close={() => setWorkerId(undefined)} switchTo={setWorkerId} error={workerDetails.error ?? error}
+      loading={!workerDetails.data && !workerDetails.error && !!workerClient}
+      jump={() => { setWorkerId(undefined); jump(selectedWorker.messageId, selectedWorker.messageIndex); }}
+      stop={(!workerRequest || phoneLayout) && online && !busy && selectedWorker.worker.canStop ? () => void act(() => client().call("chat.worker.stop", {
+        taskId: task.id, workerId: selectedWorker.worker.id,
+      })) : undefined}
+      prompt={workerRequest && !phoneLayout && <DesktopChatPrompt key={workerRequest.id} request={workerRequest}
+        paneId={workerPaneId} activePane={desktopGroupActive} inWorkerSheet memoryKey={`${key}/${selectedWorker.worker.id}/${workerRequest.id}`}
+        disabled={!online || busy}
+        stop={() => { if (online && !busy) void act(() => client().call("chat.worker.stop", { taskId: task.id, workerId: selectedWorker.worker.id })); }}
+        openFile={(path) => { setWorkerId(undefined); openFile(path); }}
+        choose={(optionId) => respondToPrompt(() => client().call("chat.worker.respond", {
+          taskId: task.id, workerId: selectedWorker.worker.id, promptId: workerRequest.id, response: { kind: "option", optionId },
+        }))}
+        answer={(answers) => respondToPrompt(() => client().call("chat.worker.respond", {
+          taskId: task.id, workerId: selectedWorker.worker.id, promptId: workerRequest.id, response: { kind: "answers", answers },
+        }))} />}>
+      <DesktopChatContextMenu enabled={desktopLayout} cwd={task.cwd} fileLookup={fileLookup} nativeFileAction={nativeFileAction} remoteFileAction={remoteFileAction}
+        remoteBrowserSource={machine.key !== "local"} openPortPreview={openPortPreview} onLinkError={setError}
+        openBrowser={openBrowser ? (url, placement) => { setWorkerId(undefined); openBrowser(url, placement); } : undefined}
+        openLinkedFile={openSource ? (target) => { setWorkerId(undefined); openSource(target); } : undefined}
+        openFile={(path) => { setWorkerId(undefined); openFile(path); }}>
+      {(workerDetails.data?.messages ?? messages.filter(({ timeline }) => timeline?.workerId === workerId)).map((row) => {
+        const role = row.timeline?.workerRole;
+        const entry = role ? { ...row, role, text: row.timeline?.text ?? "", timeline: undefined, pending: row.timeline?.status === "running" } : row;
+        const openWorkerFile = (path: string) => { setWorkerId(undefined); openFile(path); };
+        return <ChatMessage key={row.id} entry={entry} openFile={openWorkerFile} quote={(text) => { setWorkerId(undefined); quote(text); }}
+          fontSize={textSize} phoneLayout={phoneLayout} desktopTranscript={!phoneLayout}
+          runningTool={isRunningChatTool(row.timeline)}
+          waitingForPermission={!!workerRequest?.timelineItemId && workerRequest.timelineItemId === row.timeline?.id}
+          nativeChat={{ key: `${key}/worker/${row.id}`, desktop: !phoneLayout, streaming: entry.pending }}
+          renderFileEdits={(event) => {
+            const diff = buildChatTurnDiff([event], task.cwd, false);
+            return diff && <ChatTurnDiffCard diff={diff} cwd={task.cwd} expansion={inlineDiffExpansion} openFile={openWorkerFile} reveal />;
+          }} />;
+      })}
+      </DesktopChatContextMenu>
+    </ChatWorkerSheet>}
+    {rewind && (phoneLayout ? <AndroidChatSheet close={closeRewind} background="#f3f3f3">
+      <View style={styles.rewindSheet}>
+        <Text accessibilityRole="header" style={styles.rewindTitle}>{rewindDraftOnly ? "恢复回退草稿" : recoveringRewind ? "确认上次回退" : "回退到这条消息？"}</Text>
+        <Text style={styles.rewindDescription}>{rewindDraftOnly ? "会话记录已更新，可以把原消息恢复到草稿。" : recoveringRewind ? "可以重试确认，也可以把保留的原消息恢复到草稿。"
+          : "这条消息和之后的对话将被移除。此消息会回到输入框，你可以编辑后重新发送。磁盘上的文件改动会保留。"}</Text>
+        <ErrorText error={error || (queued.length ? "请先处理待发消息。" : undefined)} />
+        {recoveringRewind && <Button kind="ghost" disabled={busy} onPress={recoverRewindDraft}>恢复原消息到草稿</Button>}
+        <View style={styles.rewindActions}>
+          <Pressable accessibilityRole="button" onPress={closeRewind} disabled={rewinding.current} style={styles.rewindButton}>
+            <Text style={styles.rewindCancel}>取消</Text>
+          </Pressable>
+          {!rewindDraftOnly && <Pressable accessibilityRole="button" onPress={confirmRewind} disabled={!canRewind}
+            style={[styles.rewindButton, styles.rewindConfirm, !canRewind && styles.rewindDisabled]}>
+            <Text style={styles.rewindConfirmText}>{busy ? "正在回退…" : "回退"}</Text>
+          </Pressable>}
+        </View>
+      </View>
+    </AndroidChatSheet> : <Dialog title={rewindDraftOnly ? "恢复回退草稿" : recoveringRewind ? "确认上次回退" : "回溯到此处？"} close={closeRewind} confirmation>
+      <Text style={styles.desktopRewindDescription}>{rewindDraftOnly ? "会话记录已更新，可以把原消息恢复到草稿。" : recoveringRewind ? "可以重试确认，也可以把保留的原消息恢复到草稿。"
+        : "要丢弃此消息及其之后的所有内容吗？该消息会返回到输入框，以便你编辑并重新发送，磁盘上的文件更改会保留。"}</Text>
+      <ErrorText error={error || (queued.length ? "请先处理待发消息。" : undefined)} />
+      <View style={styles.desktopRewindActions}>
+        <Pressable accessibilityRole="button" onPress={closeRewind} disabled={busy}
+          style={[styles.desktopRewindButton, busy && styles.rewindDisabled]}>
+          <Text style={styles.rewindCancel}>取消</Text>
+        </Pressable>
+        {recoveringRewind && <Button kind="ghost" disabled={busy} onPress={recoverRewindDraft}>恢复原消息到草稿</Button>}
+        {!rewindDraftOnly && <Pressable accessibilityRole="button" disabled={!canRewind} onPress={confirmRewind}
+          style={[styles.desktopRewindButton, styles.desktopRewindConfirm, !canRewind && styles.rewindDisabled]}>
+          <Text style={styles.rewindConfirmText}>{busy ? "正在回溯…" : "回溯"}</Text>
+        </Pressable>}
+      </View>
+    </Dialog>)}
+    </>}
   </KeyboardAvoidingView>;
+  return phoneLayout || terminalChatShown ? content : <DesktopChatImageGallery visible={visible} images={desktopImages}
+    loadFile={async (path) => {
+      if (!machine.snapshot?.capabilities?.chatImages) throw new Error("当前主机不支持正文图片预览");
+      return client().call("chat.image", { taskId: task.id, path });
+    }}>{content}</DesktopChatImageGallery>;
 }
 
-function QuestionCard({ task, disabled, submit }: {
-  task: Task; disabled: boolean; submit(answers: Record<string, string>): void;
+function AddRow({ icon, title, disabled, onPress }: {
+  icon: "photo" | "file" | "at" | "command" | "plus"; title: string; disabled?: boolean; onPress(): void;
 }) {
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [step, setStep] = useState(0);
-  const permission = task.permission!;
-  const questions: AgentQuestion[] = permission.questions ?? [{
-    id: permission.id, title: permission.title, options: permission.options, allowText: permission.allowText,
-  }];
-  const question = questions[step];
-  const choose = (answer: string) => {
-    const next = { ...answers, [question.id]: answer };
-    setAnswers(next);
-    if (permission.kind !== "question" && questions.length === 1) submit(next);
-    else if (step < questions.length - 1) setStep(step + 1);
-  };
-  return <View style={styles.dock}>
-    <Text style={styles.hint}>{permission.kind === "question" ? "Agent 提问" : "权限审批"}
-      {questions.length > 1 ? ` · ${step + 1}/${questions.length}` : ""}</Text>
-    <Text selectable style={styles.label}>{question.title}</Text>
-    <ScrollView style={{ maxHeight: 200 }} keyboardShouldPersistTaps="handled">
-      {question.options.map((option) => <View key={option.id} style={styles.row}>
-        <Button disabled={disabled} kind={answers[question.id] === option.id ? "primary" : "secondary"}
-          onPress={() => choose(option.id)}>{option.label}</Button>
-        {option.description && <Text style={styles.hint}>{option.description}</Text>}
-      </View>)}
-      {question.allowText && <Field label="回复 Agent 提问" value={answers[question.id] ?? ""}
-        onChange={(answer) => setAnswers({ ...answers, [question.id]: answer })} />}
-    </ScrollView>
-    {permission.kind === "question" && <View style={styles.actions}>
-      {step > 0 && <Button onPress={() => setStep(step - 1)}>上一题</Button>}
-      {step < questions.length - 1
-        ? <Button disabled={disabled || !answers[question.id]?.trim()} onPress={() => setStep(step + 1)}>下一题</Button>
-        : <Button kind="primary" disabled={disabled || questions.some(({ id }) => !answers[id]?.trim())}
-          onPress={() => submit(answers)}>提交回答</Button>}
-    </View>}
-  </View>;
+  return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress}
+    style={({ pressed }) => [styles.addRow, pressed && styles.addPressed, disabled && { opacity: 0.42 }]}>
+    <ComposerIcon name={icon} size={17} />
+    <Text style={[styles.addLabel, { flex: 1 }]}>{title}</Text>
+  </Pressable>;
 }
 
 const styles = StyleSheet.create({
+  olderHistoryStatus: { minHeight: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6 },
+  desktopHistoryHeader: { zIndex: 1 },
+  desktopHistoryStatus: { position: "absolute", left: 0, right: 0 },
+  forkMarker: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10, minHeight: 40 },
+  forkLine: { flex: 1, minWidth: 12, height: StyleSheet.hairlineWidth, backgroundColor: palette.edge },
+  forkLabel: { flexShrink: 1, color: palette.muted, fontSize: 12, textAlign: "center" },
+  forkLink: { color: palette.accent, textDecorationLine: "underline" },
+  forkButton: { maxWidth: "80%", flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4,
+    paddingHorizontal: 10, borderWidth: 1, borderColor: palette.edge, borderRadius: 999, backgroundColor: palette.canvas },
+  forkButtonActive: { borderColor: palette.accent },
+  forkCaption: { flexShrink: 0, color: palette.muted, fontSize: 12 },
+  forkTitle: { flexShrink: 1, minWidth: 0, color: palette.ink, fontSize: 12, fontWeight: "600" },
+  forkChevron: { transform: [{ rotate: "-90deg" }] },
+  rewindSheet: { paddingHorizontal: 16, paddingBottom: 8, gap: 9 },
+  rewindTitle: { paddingHorizontal: 14, fontSize: 16, color: "#171717", fontWeight: "600" },
+  rewindDescription: { paddingHorizontal: 14, color: "#555", fontSize: 13, lineHeight: 19 },
+  rewindActions: { flexDirection: "row", gap: 8, marginTop: 5 },
+  rewindButton: { minHeight: 40, flex: 1, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: "#fff" },
+  rewindCancel: { color: "#4b4b4b", fontSize: 14, fontWeight: "600" },
+  rewindConfirm: { backgroundColor: "#d70923" },
+  rewindConfirmText: { color: "#fff", fontSize: 14, fontWeight: "600" },
+  rewindDisabled: { opacity: 0.55 },
   header: { flexDirection: "row", alignItems: "center", gap: 4, padding: 8, borderBottomWidth: 1, borderColor: palette.edge },
+  paneActions: { height: 27, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", paddingRight: 3 },
+  paneMenuTrigger: { height: 26, minHeight: 26, width: 26, justifyContent: "center", borderRadius: 5 },
+  paneMenuHeading: { paddingVertical: 5, paddingHorizontal: 8, color: palette.muted, fontSize: 11 },
+  phoneHeader: { height: 52, paddingHorizontal: 12, flexDirection: "row", alignItems: "center", gap: 6 },
+  phoneHeading: { position: "absolute", left: 88, right: 88, top: 0, bottom: 0, justifyContent: "center", alignItems: "center", gap: 1 },
+  phoneTitleRow: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "100%" },
+  phoneTitle: { color: "#171717", flexShrink: 1, fontSize: 16, fontWeight: "600" },
+  phoneTabsHit: { width: 36, height: 36, borderRadius: 18, backgroundColor: "#f3f3f3", alignItems: "center", justifyContent: "center" },
+  phoneTabsCount: { minWidth: 20, height: 19, paddingHorizontal: 3, borderWidth: 1.5, borderColor: "#171717",
+    borderRadius: 5, alignItems: "center", justifyContent: "center" },
+  phoneTabsText: { fontSize: 11, fontWeight: "700", color: palette.ink, includeFontPadding: false },
   transcript: { paddingHorizontal: 14, paddingVertical: 10, gap: 10 },
+  transcriptRegion: { flex: 1, minHeight: 0, position: "relative" },
+  contextCopied: { position: "absolute", right: 22, bottom: 145, zIndex: 3, backgroundColor: palette.paper,
+    borderColor: palette.edge, borderWidth: 1, borderRadius: 8, paddingVertical: 8, paddingHorizontal: 12 },
+  desktopTranscript: { paddingHorizontal: desktopChatGutter, paddingTop: 12, paddingBottom: 20, gap: 14 },
+  transcriptWithRail: { paddingHorizontal: 36 },
+  desktopFindBar: { position: "absolute", top: 8, right: 16, zIndex: 2, width: 340, maxWidth: "92%", paddingHorizontal: 4, paddingVertical: 3,
+    borderRadius: 8, borderWidth: 1, borderColor: palette.edge, backgroundColor: palette.paper, flexDirection: "row",
+    alignItems: "center", gap: 3, boxShadow: "0 4px 16px #1820361a" },
+  desktopFindButton: { width: 25, height: 25, alignItems: "center", justifyContent: "center" },
+  desktopFindDivider: { width: 1, height: 16, backgroundColor: palette.edge },
+  desktopRewindDescription: { color: palette.muted, fontSize: 13, lineHeight: 19 },
+  desktopRewindActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 14 },
+  desktopRewindButton: { minHeight: 32, paddingHorizontal: 12, alignItems: "center", justifyContent: "center",
+    backgroundColor: palette.paper, borderColor: palette.edge, borderWidth: 1, borderRadius: 8 },
+  desktopRewindConfirm: { backgroundColor: "#d70923", borderColor: "#d70923" },
+  phoneTranscript: { paddingHorizontal: 16, paddingVertical: 16, gap: 12, flexGrow: 1 },
+  phoneEmpty: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12 },
+  waiting: { padding: 7, flexDirection: "row", alignItems: "center", gap: 10 },
+  waitingText: { color: "#ad4208", fontSize: 13 },
   overlay: { paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1, borderColor: palette.edge },
   composer: { padding: 8, gap: 6, backgroundColor: palette.paper, borderTopWidth: 1, borderColor: palette.edge },
+  desktopComposer: { width: "100%", alignSelf: "center", paddingHorizontal: desktopChatGutter, paddingBottom: 16, borderTopWidth: 0 },
+  phoneComposer: { paddingHorizontal: 12, borderTopWidth: 0 },
   promptBox: { borderWidth: 1, borderColor: palette.edge, borderRadius: 14, padding: 6, gap: 2 },
+  phonePromptBox: { borderRadius: 24, borderColor: "rgba(10, 10, 10, 0.11)", padding: 8, gap: 6 },
+  phonePlaceholder: { flex: 1, justifyContent: "center", alignSelf: "stretch", paddingHorizontal: 8 },
+  phonePlaceholderText: { fontSize: 16, lineHeight: 22, includeFontPadding: false, color: palette.muted },
+  dictationPreview: { minHeight: 30, paddingHorizontal: 6, paddingVertical: 2 },
+  phoneToolbar: { minHeight: 38, gap: 6 },
   composerToolbar: { flexDirection: "row", alignItems: "center", gap: 2 },
+  desktopComposerToolbar: { flexWrap: "wrap" },
   toolbarSpace: { flex: 1, minWidth: 2 },
   reviewActions: { alignItems: "flex-end" },
   accessMenu: { padding: 5, maxHeight: 230, flexGrow: 0, flexShrink: 1 },
   accessRow: { minHeight: 32, paddingHorizontal: 8, alignItems: "center", justifyContent: "space-between",
     flexDirection: "row", borderRadius: 6 },
   accessActive: { backgroundColor: palette.accentSoft },
+  addSheet: { flexGrow: 0, flexShrink: 1 },
+  addContent: { padding: 12, gap: 12 },
+  addGroup: { backgroundColor: palette.canvas, borderRadius: 14, paddingHorizontal: 10, overflow: "hidden" },
+  addRow: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.edge },
+  addPressed: { backgroundColor: palette.accentSoft },
+  addLabel: { color: palette.ink, fontSize: 16 },
   attachment: { flexDirection: "row", borderRadius: 6, backgroundColor: palette.canvas },
   dock: { borderWidth: 1, borderColor: palette.edge, borderRadius: 9, padding: 6, gap: 5 },
   row: { padding: 5, borderBottomWidth: 1, borderColor: palette.edge },

@@ -12,6 +12,7 @@ export interface Machine {
   snapshot?: Snapshot;
   error?: string;
   protocolVersion?: number;
+  connectionEpoch?: number;
   updateRequired?: UpgradeSide;
 }
 
@@ -24,7 +25,7 @@ function decodePairs(saved: string | null): RelayPairing[] {
   });
 }
 
-type LoadedConversation = Conversation & { start?: number; total?: number; epoch?: number };
+type LoadedConversation = Conversation & Partial<Pick<ConversationPage, "start" | "total" | "epoch" | "precedingPlans">>;
 
 export function mergeConversationPage(existing: LoadedConversation | undefined, page: ConversationPage, older = false): LoadedConversation {
   if (!existing || existing.epoch !== page.epoch || existing.start === undefined || existing.total === undefined) {
@@ -34,10 +35,10 @@ export function mergeConversationPage(existing: LoadedConversation | undefined, 
   if (older) {
     const end = page.start + page.messages.length;
     if (page.start >= existing.start || end < existing.start) return existing;
-    return { ...existing, start: page.start, messages: [...page.messages.slice(0, existing.start - page.start), ...existing.messages] };
+    return { ...existing, start: page.start, precedingPlans: page.precedingPlans, messages: [...page.messages.slice(0, existing.start - page.start), ...existing.messages] };
   }
   if (page.start < existing.start || page.start > existing.total) return page;
-  return { ...page, start: existing.start, messages: [...settled.slice(0, page.start - existing.start), ...page.messages] };
+  return { ...page, start: existing.start, precedingPlans: page.start === existing.start ? page.precedingPlans : existing.precedingPlans, messages: [...settled.slice(0, page.start - existing.start), ...page.messages] };
 }
 
 export function useFleet() {
@@ -47,6 +48,8 @@ export function useFleet() {
   const [machines, setMachines] = useState<Machine[]>([]);
   const [conversations, setConversations] = useState<Record<string, LoadedConversation>>({});
   const clients = useRef(new Map<string, BoardClient>());
+  const pushedRevisions = useRef(new Map<string, number>());
+  const connectionEpoch = useRef(0);
   const agents = useRef(new Map<string, { signature: string; stop(): void }>());
 
   useEffect(() => {
@@ -99,17 +102,22 @@ export function useFleet() {
         try {
           const connection = await source.connection();
           if (stopped) return;
+          const recordPush = (taskId: string) => {
+            const key = `${source.key}/${taskId}`;
+            pushedRevisions.current.set(key, (pushedRevisions.current.get(key) ?? 0) + 1);
+            return key;
+          };
           const next = new BoardClient(connection, {
             board: (snapshot) => update({ snapshot, name: snapshot.host.name }),
             conversation: (conversation) => {
-              if (!stopped) setConversations((previous) => ({
-                ...previous, [`${source.key}/${conversation.task.id}`]: conversation,
-              }));
+              if (stopped || client !== next) return;
+              const key = recordPush(conversation.task.id);
+              setConversations((previous) => ({ ...previous, [key]: conversation }));
             },
             chatPage: (page) => {
               if (stopped || client !== next) return;
+              const key = recordPush(page.task.id);
               setConversations((previous) => {
-                const key = `${source.key}/${page.task.id}`;
                 return { ...previous, [key]: mergeConversationPage(previous[key], page) };
               });
             },
@@ -120,7 +128,8 @@ export function useFleet() {
           if (stopped || client !== next) return;
           attempt = 0;
           clients.current.set(source.key, next);
-          update({ status: "online", snapshot, name: snapshot.host.name, error: undefined, protocolVersion: snapshot.rpc?.version ?? 1, updateRequired: undefined });
+          update({ status: "online", snapshot, name: snapshot.host.name, error: undefined,
+            protocolVersion: snapshot.rpc?.version ?? 1, updateRequired: undefined, connectionEpoch: ++connectionEpoch.current });
         } catch (error) {
           retry(error instanceof Error ? error.message : String(error), error instanceof ProtocolUpgradeError ? error.side : undefined);
         }
@@ -159,6 +168,12 @@ export function useFleet() {
     await writeStoredPairs(next);
     setPairs(next);
     setStorageError(undefined);
+    for (const { connection } of pairs) {
+      const replacement = next.find((pair) => pair.connection.serverId === connection.serverId);
+      if (!replacement || JSON.stringify(replacement.connection) !== JSON.stringify(connection)) {
+        void desktopBridge?.revokePortPreviews?.(connection.serverId).catch(() => {});
+      }
+    }
   }
 
   async function addPair(pair: RelayPairing) {
@@ -175,22 +190,41 @@ export function useFleet() {
     return client;
   }
 
+  async function openPortPreview(key: string, taskId: string, url: string) {
+    const match = pairs.find((pair) => pair.connection.serverId === key);
+    if (!match || !desktopBridge?.openPortPreview) throw new Error("该主机不支持系统浏览器预览转发");
+    return desktopBridge.openPortPreview({ connection: match.connection, taskId, url });
+  }
+
   async function openTask(key: string, taskId: string): Promise<void> {
     const client = clientFor(key);
     const conversationKey = `${key}/${taskId}`;
-    if ((visible.find((machine) => machine.key === key)?.protocolVersion ?? 1) >= 2) {
-      const page = await client.call("chat.page", { taskId });
-      setConversations((previous) => clients.current.get(key) === client
-        ? { ...previous, [conversationKey]: mergeConversationPage(previous[conversationKey], page) } : previous);
-    } else {
-      const conversation = await client.call("task.get", { taskId });
-      setConversations((previous) => clients.current.get(key) === client ? { ...previous, [conversationKey]: conversation } : previous);
+    const initialRevision = pushedRevisions.current.get(conversationKey);
+    const receivedPush = () => pushedRevisions.current.get(conversationKey) !== initialRevision;
+    try {
+      if ((visible.find((machine) => machine.key === key)?.protocolVersion ?? 1) >= 2) {
+        const page = await client.call("chat.page", { taskId });
+        const newerPush = receivedPush();
+        setConversations((previous) => {
+          if (clients.current.get(key) !== client) return previous;
+          // A delayed opening page may fill earlier history, but the pushed page owns the live turn.
+          const merged = mergeConversationPage(previous[conversationKey], page, newerPush);
+          return previous[conversationKey] === merged ? previous : { ...previous, [conversationKey]: merged };
+        });
+      } else {
+        const conversation = await client.call("task.get", { taskId });
+        if (!receivedPush()) setConversations((previous) => clients.current.get(key) === client
+          ? { ...previous, [conversationKey]: conversation } : previous);
+      }
+    } catch (error) {
+      if (clients.current.get(key) === client && !receivedPush()) throw error;
     }
   }
 
-  async function loadHistory(key: string, taskId: string, before: number): Promise<ConversationPage> {
+  async function loadHistory(key: string, taskId: string, before: number, beforePrepend?: (page: ConversationPage) => boolean | void): Promise<ConversationPage> {
     const client = clientFor(key);
     const page = await client.call("chat.page", { taskId, before });
+    if (clients.current.get(key) !== client || beforePrepend?.(page) === false) return page;
     setConversations((previous) => {
       const conversationKey = `${key}/${taskId}`;
       return clients.current.get(key) === client
@@ -206,5 +240,6 @@ export function useFleet() {
     seen.add(id);
     return true;
   });
-  return { machines: visible, conversations, addPair, removePair, storageReady, storageError, clientFor, connectedClient: (key: string) => clients.current.get(key), openTask, loadHistory };
+  return { machines: visible, conversations, addPair, removePair, storageReady, storageError, clientFor,
+    connectedClient: (key: string) => clients.current.get(key), openTask, loadHistory, openPortPreview };
 }

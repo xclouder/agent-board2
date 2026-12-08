@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import {
-  ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type TextInputProps,
 } from "react-native";
 import type { Stage } from "@agentboard2/protocol";
 
@@ -33,36 +33,58 @@ export function Button({ children, onPress, kind = "secondary", disabled = false
   </Pressable>;
 }
 
-export function Field({ label, value, onChange, placeholder, multiline = false, secret = false }: {
+export function Field({ label, value, onChange, placeholder, multiline = false, secret = false, autoFocus, selectTextOnFocus, onKeyPress, inputRef, inputStyle }: {
   label: string;
   value: string;
   onChange(value: string): void;
   placeholder?: string;
   multiline?: boolean;
   secret?: boolean;
+  autoFocus?: boolean;
+  selectTextOnFocus?: boolean;
+  onKeyPress?: TextInputProps["onKeyPress"];
+  inputRef?: Ref<TextInput>;
+  inputStyle?: TextInputProps["style"];
 }) {
   return <View style={{ gap: 6 }}>
     <Text style={styles.label}>{label}</Text>
-    <TextInput accessibilityLabel={label} value={value} onChangeText={onChange} placeholder={placeholder}
+    <TextInput ref={inputRef} accessibilityLabel={label} value={value} onChangeText={onChange} placeholder={placeholder}
+      autoFocus={autoFocus} selectTextOnFocus={selectTextOnFocus} onKeyPress={onKeyPress}
       placeholderTextColor={palette.muted} multiline={multiline} secureTextEntry={secret}
-      autoCapitalize="none" style={[styles.input, multiline && styles.multiline]} />
+      autoCapitalize="none" style={[styles.input, multiline && styles.multiline, inputStyle]} />
   </View>;
 }
 
-export function Dialog({ title, children, close, maxWidth }: {
-  title: string; children: ReactNode; close(): void; maxWidth?: number;
+export function Dialog({ title, children, close, keyboardClose, maxWidth, height, compact, subtitle, headerActions,
+  confirmation = false }: {
+  title: string; children: ReactNode; close(): void; keyboardClose?(): void; maxWidth?: number; height?: number;
+  compact?: boolean; subtitle?: string; headerActions?: ReactNode; confirmation?: boolean;
 }) {
+  const resizeWithWindow = Platform.OS === "android" && height !== undefined;
   const requestClose = () => {
     if (Platform.OS === "android" && Keyboard.isVisible()) Keyboard.dismiss();
-    else close();
+    else (keyboardClose ?? close)();
   };
   return <Modal transparent animationType="fade" onRequestClose={requestClose}>
-    <KeyboardAvoidingView behavior={Platform.OS === "android" ? "height" : Platform.OS === "ios" ? "padding" : undefined}
+    <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : Platform.OS === "android" && !resizeWithWindow ? "height" : undefined}
       style={styles.backdrop}>
-      <View style={[styles.dialog, maxWidth === undefined ? undefined : { maxWidth }]}>
+      {confirmation && Platform.OS === "web" && <div aria-hidden="true" onClick={close}
+        style={{ position: "absolute", inset: 0 }} />}
+      <View style={[styles.dialog, compact && styles.compactDialog, confirmation && styles.confirmationDialog,
+        maxWidth === undefined ? undefined : { maxWidth },
+        resizeWithWindow ? { height: "100%", maxHeight: height } : height === undefined ? undefined : { height }]}>
         <View style={styles.dialogHeader}>
-          <Text accessibilityRole="header" style={styles.dialogTitle}>{title}</Text>
-          <Button label="关闭弹窗" kind="ghost" onPress={close}>×</Button>
+          <View style={styles.dialogHeading}>
+            <Text accessibilityRole="header" style={[styles.dialogTitle, (compact || confirmation) && styles.compactTitle]}>{title}</Text>
+            {subtitle && <Text numberOfLines={1} style={styles.dialogSubtitle}>{subtitle}</Text>}
+          </View>
+          {(!confirmation || headerActions) && <View style={styles.dialogActions}>
+            {headerActions}
+            {!confirmation && (compact ? <Pressable accessibilityRole="button" accessibilityLabel="关闭弹窗" onPress={close}
+              style={({ pressed }) => [styles.compactClose, pressed && styles.compactPressed]}>
+              <Text style={styles.compactCloseText}>×</Text>
+            </Pressable> : <Button label="关闭弹窗" kind="ghost" onPress={close}>×</Button>)}
+          </View>}
         </View>
         {children}
       </View>
@@ -74,10 +96,10 @@ export function ErrorText({ error }: { error?: string }) {
   return error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null;
 }
 
-export function Pending() {
+export function Pending({ label = "Agent 正在处理" }: { label?: string }) {
   return <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
     <ActivityIndicator size="small" color={palette.accent} />
-    <Text style={styles.label}>Agent 正在处理</Text>
+    <Text style={styles.label}>{label}</Text>
   </View>;
 }
 
@@ -94,7 +116,16 @@ export const styles = StyleSheet.create({
   multiline: { minHeight: 84, textAlignVertical: "top" },
   backdrop: { flex: 1, padding: 20, backgroundColor: "#161a3566", alignItems: "center", justifyContent: "center" },
   dialog: { backgroundColor: palette.paper, borderRadius: 14, padding: 22, width: "100%", maxWidth: 520, maxHeight: "100%", gap: 14 },
-  dialogHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  compactDialog: { padding: 11, gap: 8, borderRadius: 10 },
+  confirmationDialog: { padding: 20, gap: 6, maxWidth: 420, borderRadius: 10 },
+  dialogHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  dialogHeading: { flex: 1, minWidth: 0 },
+  dialogActions: { flexDirection: "row", alignItems: "center", gap: 3 },
   dialogTitle: { fontSize: 20, fontWeight: "700", color: palette.ink },
+  compactTitle: { fontSize: 14 },
+  dialogSubtitle: { fontSize: 11, color: palette.muted },
+  compactClose: { width: 24, height: 26, borderRadius: 5, alignItems: "center", justifyContent: "center" },
+  compactCloseText: { color: palette.ink, fontSize: 17 },
+  compactPressed: { backgroundColor: palette.canvas },
   error: { color: palette.danger, backgroundColor: palette.errorBg, fontSize: 13, padding: 9, borderRadius: 7 },
 });

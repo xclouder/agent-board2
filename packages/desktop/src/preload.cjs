@@ -10,7 +10,19 @@ contextBridge.exposeInMainWorld("agentboard2", {
     return () => ipcRenderer.removeListener("agentboard2:pairing-link", handler);
   },
   pickFolder: () => ipcRenderer.invoke("agentboard2:folder"),
+  writeClipboardText: (text) => ipcRenderer.invoke("agentboard2:clipboard-text", text),
   openExternal: (url) => ipcRenderer.invoke("agentboard2:external", url),
+  openPortPreview: (request) => ipcRenderer.invoke("agentboard2:open-port-preview", request),
+  revokePortPreviews: (serverId) => ipcRenderer.invoke("agentboard2:revoke-port-previews", serverId),
+  chatBrowserPartition: "persist:agentboard2-chat-browser",
+  prepareChatBrowser: (url) => ipcRenderer.invoke("agentboard2:prepare-chat-browser", url),
+  onChatBrowserEvent: (listener) => {
+    const handler = (_event, details) => listener(details);
+    ipcRenderer.on("agentboard2:chat-browser-event", handler);
+    return () => ipcRenderer.removeListener("agentboard2:chat-browser-event", handler);
+  },
+  workspaceNativeFile: (request) => ipcRenderer.invoke("agentboard2:workspace-native-file", request),
+  workspaceDownload: (request) => ipcRenderer.invoke("agentboard2:workspace-download", request),
   update: (action) => ipcRenderer.invoke("agentboard2:update", action),
   onNewTask: (listener) => {
     const handler = () => listener();

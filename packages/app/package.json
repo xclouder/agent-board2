@@ -4,8 +4,8 @@
   "private": true,
   "main": "index.js",
   "scripts": {
-    "dev": "expo start --web",
-    "build": "expo export --platform web"
+    "dev": "node scripts/build-chat-markup.mjs --dev && expo start --web",
+    "build": "expo export --platform web && node scripts/build-chat-markup.mjs"
   },
   "dependencies": {
     "@agentboard2/client": "0.0.2",
@@ -13,6 +13,7 @@
     "@expo/metro-runtime": "~57.0.0",
     "@react-native-async-storage/async-storage": "^2.2.0",
     "buffer": "^6.0.3",
+    "dompurify": "3.4.17",
     "expo": "~57.0.30",
     "expo-application": "~57.0.3",
     "expo-build-properties": "~57.0.24",
@@ -21,8 +22,12 @@
     "expo-crypto": "~57.0.4",
     "expo-document-picker": "~57.0.3",
     "expo-file-system": "~57.0.7",
+    "expo-image-picker": "~57.0.22",
     "expo-secure-store": "~57.0.4",
+    "katex": "0.18.10",
+    "lowlight": "3.3.0",
     "markdown-it": "^15.0.3",
+    "mermaid": "11.17.2",
     "qrcode": "^1.5.4",
     "react": "19.2.3",
     "react-dom": "19.2.3",
@@ -33,6 +38,7 @@
   },
   "devDependencies": {
     "@types/qrcode": "^1.5.6",
-    "@types/react": "~19.2.0"
+    "@types/react": "~19.2.0",
+    "monaco-editor": "0.55.1"
   }
 }

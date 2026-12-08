@@ -119,8 +119,17 @@ async function openWindowsProject() {
 }
 
 async function openBoard() {
-  await tap("机器与项目");
+  await openProjects();
   await tap("全局看板");
+}
+
+async function openProjects() {
+  await tap((await elements()).some((node) => matches(node, "返回项目列表")) ? "返回项目列表" : "机器与项目");
+}
+
+async function openChatTabs() {
+  const selector = await until(async () => (await elements()).find((node) => node["content-desc"]?.startsWith("会话页签，")), "会话页签");
+  await tap(selector["content-desc"]);
 }
 
 const daemon = await startDaemon({
@@ -148,7 +157,7 @@ try {
   await openWindowsProject();
   console.log("Android authenticated the Windows daemon through the relay");
 
-  await tap("机器与项目");
+  await openProjects();
   await tap("设置");
   console.log("Android opened Settings");
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -180,6 +189,7 @@ try {
   }
   await tap("关闭弹窗");
 
+  await tap("会话与任务");
   await tap("新建任务");
   await fill("任务标题", taskTitle);
   await fill("任务描述", `Run only this PowerShell command and submit for review: Set-Content android-relay-check.txt ${marker}`);
@@ -225,10 +235,13 @@ try {
   await shell("am", "force-stop", appId);
   await openApp();
   await openWindowsProject();
+  await openChatTabs();
   await find(`关闭页签 ${taskTitle}`);
+  await shell("input", "keyevent", "KEYCODE_BACK");
   await openBoard();
   await tap("已完成");
   await tap(taskTitle);
+  await openChatTabs();
   await find(`关闭页签 ${taskTitle}`);
   console.log("Android accepted the result and recovered the connection and task after relaunch");
   const nativeId = "96f5ed69-a763-4099-bb2c-a41357abd516";
@@ -240,19 +253,23 @@ try {
     { id: nativeId, name: "Android native conversation", cwd: path, updatedAt: 1_778_000_000,
       prompt: "From the terminal", reply: "Imported terminal response" },
   ]));
+  await tap("项目操作");
   await tap("会话历史");
   await tap("导入 CLI 会话");
   await tap("Android native conversation");
   await find("Imported terminal response");
+  assert.ok(!(await elements()).some((node) => matches(node, "对话设置")), "The idle composer is collapsed");
+  await tap("继续对话");
+  await tap("对话设置");
   await tap("选择模型");
-  await find("搜索 Codex 模型");
+  await until(async () => (await elements()).some((node) => matches(node, "搜索 Codex 模型") || matches(node, "搜索 Codex 模型…")), "Codex model search");
   if (process.env.AGENTBOARD2_TEST_ANDROID_MODEL_SCREENSHOT) {
     await capture(resolve(process.env.AGENTBOARD2_TEST_ANDROID_MODEL_SCREENSHOT));
   }
   await tap("Fixture alternate");
   await until(async () => (await pc.call("board.get", {})).chats?.some(({ title, selectedOptions }) =>
     title === "Android native conversation" && selectedOptions?.model === "fixture-alternate"), "the model selected from Android");
-  console.log("Android opened the anchored model menu and selected a PC Codex model");
+  console.log("Android expanded the composer, opened the model sheet, and selected a PC Codex model");
   console.log("Android imported the PC's CLI conversation and displayed its transcript");
   if (process.env.AGENTBOARD2_TEST_ANDROID_HISTORY_SCREENSHOT) {
     await capture(resolve(process.env.AGENTBOARD2_TEST_ANDROID_HISTORY_SCREENSHOT));

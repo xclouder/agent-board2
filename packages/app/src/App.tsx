@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BackHandler, Keyboard, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { pairingLinkPrefix, stages, type Project, type Stage, type Task } from "@agentboard2/protocol";
 import { canChat, ChatWorkspace, preferredProvider } from "./ChatWorkspace";
 import { desktopBridge } from "./connectionStorage";
+import { BackgroundDictationStatus } from "./DesktopDictation";
 import { BoardForm, ChoiceList, type FormName } from "./forms";
 import { SettingsPanel, useReleaseUpdates } from "./SettingsPanel";
 import { SidebarAction } from "./SidebarAction";
@@ -11,11 +12,32 @@ import { Button, Dialog, ErrorText, Field, palette, stageStyle } from "./ui";
 import { useFleet, type Machine } from "./useFleet";
 
 type Scope = { machine: string; project?: string };
+type ProjectScope = Required<Scope>;
 type Selection = { machine: string; task: string };
 type Card = { task: Task; machine: Machine; project?: Project };
 type Fleet = ReturnType<typeof useFleet>;
 
 const date = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const startupProjectKey = "agentboard2:last-desktop-project";
+
+function readStartupProject(): ProjectScope | undefined {
+  if (Platform.OS !== "web") return;
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(startupProjectKey) ?? "null");
+    if (saved && typeof saved === "object" && "machine" in saved && "project" in saved &&
+      typeof saved.machine === "string" && saved.machine && typeof saved.project === "string" && saved.project) {
+      return { machine: saved.machine, project: saved.project };
+    }
+  } catch {}
+}
+
+function saveStartupProject(scope?: Scope) {
+  if (Platform.OS !== "web") return;
+  try {
+    if (scope?.project) localStorage.setItem(startupProjectKey, JSON.stringify(scope));
+    else localStorage.removeItem(startupProjectKey);
+  } catch {}
+}
 
 export default function App() {
   return <SafeAreaProvider><Workspace /></SafeAreaProvider>;
@@ -25,8 +47,26 @@ function Workspace() {
   const fleet = useFleet();
   const compact = useWindowDimensions().width < 760;
   const [showProjects, setShowProjects] = useState(false);
+  const [historyBrowserOpen, setHistoryBrowserOpen] = useState(false);
   const [column, setColumn] = useState<Stage>("todo");
   const [scope, setScope] = useState<Scope>();
+  const [startupProject, setStartupProject] = useState(readStartupProject);
+  const startupRestoreCancelled = useRef(false);
+  const cancelStartupRestore = useCallback(() => {
+    startupRestoreCancelled.current = true;
+    setStartupProject(undefined);
+  }, []);
+  const [retainedProjects, setRetainedProjects] = useState<ReadonlySet<string>>(new Set());
+  const retainProject = useCallback((machineKey: string, projectId: string, retain: boolean) => {
+    const key = `${machineKey}/${projectId}`;
+    setRetainedProjects((current) => {
+      if (current.has(key) === retain) return current;
+      const next = new Set(current);
+      if (retain) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
   const [selection, setSelection] = useState<Selection>();
   const [focus, setFocus] = useState<string>();
   const [form, setForm] = useState<FormName>();
@@ -35,9 +75,19 @@ function Workspace() {
   const [filter, setFilter] = useState("");
   const updates = useReleaseUpdates();
   useEffect(() => {
+    if (!startupProject) return;
+    window.addEventListener("pointerdown", cancelStartupRestore, true);
+    window.addEventListener("keydown", cancelStartupRestore, true);
+    return () => {
+      window.removeEventListener("pointerdown", cancelStartupRestore, true);
+      window.removeEventListener("keydown", cancelStartupRestore, true);
+    };
+  }, [startupProject, cancelStartupRestore]);
+  useEffect(() => {
     let active = true;
     const receive = (url?: string | null) => {
       if (!active || !url?.startsWith(pairingLinkPrefix) || url.length > 16_384) return;
+      cancelStartupRestore();
       setSettings(undefined);
       setShowProjects(false);
       setPairingLink(url);
@@ -50,12 +100,13 @@ function Workspace() {
     if (desktop) readDesktop();
     else if (subscription) void Linking.getInitialURL().then(receive).catch(() => {});
     return () => { active = false; detach?.(); subscription?.remove(); };
-  }, []);
+  }, [cancelStartupRestore]);
   useEffect(() => desktopBridge?.onNewTask(() => {
+    cancelStartupRestore();
     setSettings(undefined);
     setShowProjects(false);
     setForm("task");
-  }), []);
+  }), [cancelStartupRestore]);
   useEffect(() => {
     if (Platform.OS !== "android" || !scope || form || settings || showProjects) return;
     const back = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -66,8 +117,23 @@ function Workspace() {
     });
     return () => back.remove();
   }, [scope, selection, form, settings, showProjects]);
+  const startupSnapshot = fleet.machines.find(({ key }) => key === startupProject?.machine)?.snapshot;
+  useEffect(() => {
+    if (!startupProject || !startupSnapshot || startupRestoreCancelled.current) return;
+    cancelStartupRestore();
+    if (startupSnapshot.projects.some(({ id }) => id === startupProject.project)) setScope(startupProject);
+    else saveStartupProject();
+  }, [startupProject, startupSnapshot, cancelStartupRestore]);
   const scopedMachine = fleet.machines.find((machine) => machine.key === scope?.machine);
   const scopedProject = scopedMachine?.snapshot?.projects.find((project) => project.id === scope?.project);
+  const phoneProject = compact && Platform.OS === "android" && Boolean(scopedProject);
+  const desktopProject = Platform.OS === "web" && Boolean(scopedProject);
+  const currentProjectKey = scopedMachine && scopedProject ? `${scopedMachine.key}/${scopedProject.id}` : undefined;
+  const projectViews = Platform.OS === "web" ? fleet.machines.flatMap((machine) =>
+    (machine.snapshot?.projects ?? []).flatMap((project) => {
+      const key = `${machine.key}/${project.id}`;
+      return key === currentProjectKey || retainedProjects.has(key) ? [{ key, machine, project }] : [];
+    })) : scopedMachine && scopedProject && currentProjectKey ? [{ key: currentProjectKey, machine: scopedMachine, project: scopedProject }] : [];
   const connectedCount = fleet.machines.filter(({ status }) => status === "online").length;
   const cards = useMemo(() => fleet.machines.flatMap((machine) => {
     if (scope && scope.machine !== machine.key) return [];
@@ -80,6 +146,8 @@ function Workspace() {
   }).sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt)), [fleet.machines, scope, filter]);
 
   function changeScope(next?: Scope, taskId?: string) {
+    cancelStartupRestore();
+    saveStartupProject(next);
     setScope(next);
     setFocus(taskId);
     setSelection(undefined);
@@ -93,7 +161,7 @@ function Workspace() {
     setForm(next);
   }
 
-  function openChat(machine: string, task: Task) {
+  function openChat(machine: string, task: Pick<Task, "projectId" | "id">) {
     changeScope({ machine, project: task.projectId }, task.id);
   }
 
@@ -127,6 +195,8 @@ function Workspace() {
           {machine.error && <Text numberOfLines={2} style={styles.machineError}>{machine.error}</Text>}
           {machine.updateRequired === "client" && <Button onPress={() => setSettings("updates")}>检查客户端更新</Button>}
           {machine.snapshot?.projects.map((project) => <Pressable key={project.id} accessibilityRole="button" accessibilityLabel={project.name}
+            accessibilityState={{ selected: scope?.machine === machine.key && scope.project === project.id }}
+            {...(Platform.OS === "web" && scope?.machine === machine.key && scope.project === project.id ? { "aria-current": "page" } : {})}
             onPress={() => changeScope({ machine: machine.key, project: project.id })}
             style={[styles.navProject, scope?.machine === machine.key && scope.project === project.id && styles.navCurrent]}>
             <Text style={styles.projectIcon}>▱</Text>
@@ -139,11 +209,11 @@ function Workspace() {
       </View>
     </View>;
 
-  return <SafeAreaView style={styles.shell}>
+  return <SafeAreaView style={[styles.shell, phoneProject && { backgroundColor: palette.paper }]}>
     <StatusBar barStyle="dark-content" />
     {!compact && navigation}
     <View style={styles.main}>
-      <View style={[styles.topbar, compact && styles.compactTopbar]}>
+      {!phoneProject && !desktopProject && <View style={[styles.topbar, compact && styles.compactTopbar]}>
         {compact && <Button label="机器与项目" onPress={() => setShowProjects(true)}>项目</Button>}
         <Text numberOfLines={1} style={styles.breadcrumb}>
           {[compact ? "AgentBoard2" : "工作台", scopedMachine?.name, scopedProject?.name].filter(Boolean).join(" / ")}
@@ -153,16 +223,23 @@ function Workspace() {
           <Text style={styles.connectedText}>{connectedCount} 台在线</Text>
         </View>
         {scopedProject && <Button label="新建任务" onPress={() => openForm("task")}>{compact ? "＋ 任务" : "＋ 新建任务"}</Button>}
-      </View>
+      </View>}
       {(updates.show || updates.state.kind === "downloaded") && <View style={styles.updateNotice}>
         <Text style={styles.summary}>AgentBoard2 {updates.state.version} 可用</Text>
         <Button onPress={() => setSettings("updates")}>查看更新</Button>
         {updates.show && <Button kind="ghost" onPress={updates.dismiss}>稍后</Button>}
       </View>}
-      {scopedProject && scopedMachine
-        ? <ChatWorkspace key={`${scopedMachine.key}/${scopedProject.id}`} project={scopedProject}
-          machine={scopedMachine} fleet={fleet} focus={focus} compact={compact} />
-        : <>
+      {Platform.OS === "web" && <BackgroundDictationStatus />}
+      {projectViews.map(({ key, machine, project }) => {
+        const visible = key === currentProjectKey;
+        return <ChatWorkspace key={key} project={project} machine={machine} fleet={fleet} focus={visible ? focus : undefined}
+          visible={visible} retainProject={retainProject} compact={compact}
+          historyBrowserOpen={visible && historyBrowserOpen} setHistoryBrowserOpen={setHistoryBrowserOpen}
+          openProjectChat={(machineKey, projectId, taskId) => openChat(machineKey, { projectId, id: taskId })}
+          openProjectWorkspace={(machineKey, projectId) => changeScope({ machine: machineKey, project: projectId })}
+          mobileActions={{ back: () => setShowProjects(true), createTask: () => openForm("task") }} />;
+      })}
+      {!currentProjectKey && <>
       <View style={[styles.boardHeader, compact && styles.compactBoardHeader]}>
         <View style={{ flex: 1 }}>
           <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, compact && styles.compactTitle]}>
@@ -217,7 +294,7 @@ function Workspace() {
       pairingLink={pairingLink} close={() => { setForm(undefined); setPairingLink(undefined); }} />}
     {settings && <SettingsPanel key={settings} fleet={fleet} close={() => setSettings(undefined)}
       connect={() => { setSettings(undefined); openForm("relay"); }}
-      primaryMachine={scopedMachine?.key} updates={updates} initial={settings} />}
+      primaryMachine={scopedMachine?.key} project={scopedProject} updates={updates} initial={settings} />}
   </SafeAreaView>;
 }
 

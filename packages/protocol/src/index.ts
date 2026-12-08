@@ -1,9 +1,48 @@
 import { Buffer } from "buffer";
 import { z } from "zod";
+import type { WorkspacePullRequestDiscussionUpdate, WorkspacePullRequestFileView, WorkspacePullRequestFileViews,
+  WorkspacePullRequestOverview, WorkspacePullRequestSection, WorkspacePullRequestTarget } from "./pull-request.js";
+export * from "./pull-request.js";
+import type { ChatOutlineEntry } from "./chat-outline.js";
+export * from "./chat-outline.js";
+import type { ChatFindPage } from "./chat-find.js";
+export * from "./chat-find.js";
+export * from "./chat-turns.js";
+export * from "./chat-plan.js";
+export * from "./workspace-diff.js";
+import { dictationTerm, dictationTermChange, MAX_DICTATION_TERMS, type DictationTerm } from "./dictation-words.js";
+export * from "./dictation-words.js";
+import { chatBrowserRequest, type ChatBrowserResult } from "./chat-browser.js";
+export * from "./chat-browser.js";
+import { previewRequest, type PreviewReply } from "./port-preview.js";
+export * from "./port-preview.js";
+import type { LinkPreviewResult } from "./chat-link-preview.js";
+export * from "./chat-link-preview.js";
+import type { GitHubLinkPreviewResult, GitHubLinkRepository } from "./github-link-preview.js";
+export * from "./github-link-preview.js";
 
 const id = z.string().min(1).max(256);
 const text = z.string().trim().min(1).max(100_000);
 const label = z.string().trim().min(1).max(180);
+const chatQuickCommand = z.object({ id, label, providerId: id, prompt: text, scope: z.enum(["project", "global"]) });
+export type ChatQuickCommand = z.infer<typeof chatQuickCommand> & { revision: string };
+export type ChatQuickCommandSummary = Omit<ChatQuickCommand, "prompt"> & { preview?: string };
+function inQuickCommandProject<T extends z.ZodRawShape>(fields: T) {
+  return z.union([z.object({ ...fields, taskId: id }), z.object({ ...fields, projectId: id })]);
+}
+const workspaceGitHubRepository = z.object({
+  owner: z.string().max(39).regex(/^[a-z0-9][a-z0-9-]*$/iu),
+  name: z.string().max(100).regex(/^(?!\.{1,2}$)[a-z0-9_.-]+$/iu),
+});
+const workspacePullRequestTarget = z.object({ repository: workspaceGitHubRepository, number: z.number().int().min(1).max(2_147_483_647) });
+const workspacePrThread = z.string().max(256).regex(/^[A-Za-z0-9_+/=-]+$/u);
+const workspacePrComment = z.string().trim().min(1).max(8000).refine((value) => !value.includes("\0"));
+const workspacePrOid = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu);
+const workspacePrRevision = { headOid: workspacePrOid, baseOid: workspacePrOid.optional() };
+const workspacePrPath = z.string().min(1).max(4096).refine((path) => !path.includes("\0") &&
+  !path.split("/").some((part) => part === "" || part === "." || part === ".."));
+const workspacePrFile = { taskId: id, target: workspacePullRequestTarget, ...workspacePrRevision,
+  path: workspacePrPath, page: z.number().int().min(1).max(100) };
 
 export const stages = ["todo", "running", "review", "done"] as const;
 export type Stage = typeof stages[number];
@@ -12,7 +51,12 @@ export interface Project {
   id: string;
   name: string;
   path: string;
+  logicalId?: string;
+  dictationTerms?: readonly DictationTerm[];
 }
+
+export const logicalProjectId = (project: Pick<Project, "id" | "logicalId">, hostId: string) =>
+  project.logicalId ?? JSON.stringify([hostId, project.id]);
 
 export interface AgentQuestion {
   id: string;
@@ -21,13 +65,24 @@ export interface AgentQuestion {
   allowText?: boolean;
 }
 
+export interface ApprovalContext {
+  action: "command" | "files";
+  detail?: string;
+  reason?: string;
+  cwd?: string;
+}
+
+export type ApprovalOptionKind = "allow_once" | "allow_always" | "reject_once" | "reject_always";
+
 export interface PermissionRequest {
   id: string;
   title: string;
-  options: Array<{ id: string; label: string }>;
+  options: Array<AgentQuestion["options"][number] & { interruptsTurn?: boolean; approvalKind?: ApprovalOptionKind }>;
   kind?: "permission" | "question";
   allowText?: boolean;
   questions?: AgentQuestion[];
+  context?: ApprovalContext;
+  timelineItemId?: string;
 }
 
 export interface Task {
@@ -39,6 +94,9 @@ export interface Task {
   stage: Stage;
   providerId?: string;
   active: boolean;
+  activeChatTurn?: string;
+  turnStopping?: boolean;
+  pendingRewindMessageId?: string;
   error?: string;
   permission?: PermissionRequest;
   createdAt: string;
@@ -50,6 +108,7 @@ export interface Task {
   selectedOptions?: Record<string, string>;
   terminal?: { active: boolean; transcript: string };
   nativeConversationPending?: boolean;
+  forkedFrom?: { taskId: string; title: string; throughMessageId?: string; inheritedMessages?: number };
 }
 
 export const chatAttachment = z.discriminatedUnion("kind", [
@@ -65,6 +124,8 @@ export interface QueuedMessage {
   id: string;
   text: string;
   attachments?: ChatAttachment[];
+  command?: "compact";
+  heldByClear?: true;
 }
 
 export interface AgentOption {
@@ -80,6 +141,7 @@ export interface AgentControls {
   commands: Array<{ name: string; description?: string; kind?: "skill" }>;
   image?: boolean;
   resume?: boolean;
+  manualApproval?: "read-only";
   steer?: boolean;
   fork?: boolean;
   rewind?: boolean;
@@ -88,13 +150,202 @@ export interface AgentControls {
   context?: { used: number; total: number };
 }
 
+export interface ChatFileEdit {
+  path: string;
+  previousPath?: string;
+  kind: "added" | "deleted" | "modified" | "renamed";
+  patch?: string;
+  partial?: boolean;
+}
+
+export interface ChatPlanStep {
+  text: string;
+  state: "pending" | "running" | "completed";
+  activeText?: string;
+}
+
+export interface ChatPlan {
+  steps: ChatPlanStep[];
+  source?: "update_plan" | "todowrite" | "acp";
+  explanation?: string;
+}
+
+export interface ChatWorker {
+  id: string;
+  name: string;
+  parentId?: string;
+  state: "pending" | "running" | "completed" | "failed" | "stopped";
+  instruction?: string;
+  model?: string;
+  effort?: string;
+  note?: string;
+  canStop?: boolean;
+  disconnected?: boolean;
+  partial?: boolean;
+  waiting?: boolean;
+}
+
+export interface ChatWorkerState {
+  workers: Array<{ worker: ChatWorker; messageId: string; messageIndex: number }>;
+  messages?: Message[];
+  prompt?: PermissionRequest;
+}
+
+const chatWorkerResponse = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("option"), optionId: id }),
+  z.object({ kind: z.literal("answers"), answers: z.record(id, z.string().max(16_384)) }),
+]);
+export type ChatWorkerResponse = z.infer<typeof chatWorkerResponse>;
+
 export interface TimelineItem {
   id: string;
-  kind: "tool" | "thought" | "plan" | "worker" | "file";
+  kind: "tool" | "thought" | "plan" | "worker" | "file" | "input" | "compaction" | "context-clear";
   title: string;
   text?: string;
   status?: string;
   paths?: string[];
+  fileChanges?: { files: ChatFileEdit[]; partial?: boolean };
+  approval?: ApprovalContext;
+  approvalDecision?: { optionId: string; kind?: ApprovalOptionKind };
+  toolType?: "command";
+  plainCommand?: boolean;
+  toolOutputBytes?: number;
+  toolActivity?: { kind: "read" | "search" | "listFiles" | "webSearch" | "integration"; path?: string; query?: string };
+  exitCode?: number;
+  plan?: ChatPlan;
+  worker?: ChatWorker;
+  workerId?: string;
+  workerRole?: "user" | "assistant";
+}
+
+export interface WorkspaceEntry {
+  name: string;
+  path: string;
+  kind: "directory" | "file";
+}
+
+export interface WorkspaceText {
+  kind: "text";
+  name: string;
+  text: string;
+  revision: string;
+}
+
+export interface WorkspaceSearchHit {
+  line: number;
+  column: number;
+  length: number;
+  text: string;
+  snippetStart?: number;
+}
+
+export interface WorkspaceChange {
+  path: string;
+  previousPath?: string;
+  index: string;
+  worktree: string;
+}
+
+export interface WorkspaceGitDestination {
+  remote: string;
+  branch: string;
+  token: string;
+  tracking: boolean;
+}
+
+export interface WorkspaceGitActions {
+  branch?: string;
+  head?: string;
+  stagedTree?: string;
+  stagedCount: number;
+  blocked?: string;
+  remoteIssue?: string;
+  ahead: number;
+  behind: number;
+  destination?: WorkspaceGitDestination;
+}
+
+export interface WorkspaceCommit {
+  id: string;
+  subject: string;
+  author: string;
+  date: string;
+}
+
+export interface WorkspaceBranchChange {
+  path: string;
+  previousPath?: string;
+  status: string;
+  added?: number;
+  removed?: number;
+}
+
+export interface WorkspaceBranchComparison {
+  base: string;
+  mergeBase: string;
+  head: string;
+  files: WorkspaceBranchChange[];
+  total: number;
+}
+
+export interface WorkspaceLocalBranches {
+  current: { branch?: string; head?: string };
+  branches: Array<{ name: string; head: string; occupiedPath?: string; committedAt?: number }>;
+  blocked?: string;
+  details?: {
+    dirty: boolean;
+    remotes: Array<{ name: string; localName: string; head: string }>;
+  };
+}
+
+export interface ChatWorkspaceIdentity {
+  kind: "folder" | "main" | "worktree";
+  path: string;
+  name: string;
+  branch?: string;
+  head?: string;
+}
+
+export function validWorkspaceBranchName(value: string): boolean {
+  return value.length > 0 && value.length <= 1000 && value !== "HEAD" && value !== "@" && !value.startsWith("-") &&
+    !value.endsWith(".") && !value.includes("..") && !value.includes("@{") && !/[\u0000-\u0020\u007f~^:?*\[\\]/u.test(value) &&
+    value.split("/").every((part) => part && !part.startsWith(".") && !part.endsWith(".lock"));
+}
+
+const workspaceReviewRange = z.object({ start: z.number().int().min(1).max(10_000_000), end: z.number().int().min(1).max(10_000_000) })
+  .refine(({ start, end }) => end >= start);
+const workspaceReviewDraft = z.object({
+  path: z.string().min(1).max(4096), previousPath: z.string().min(1).max(4096).optional(),
+  scope: z.enum(["branch", "staged", "unstaged"]), diff: z.string().regex(/^[0-9a-f]{64}$/u),
+  range: workspaceReviewRange.optional(), body: z.string().trim().min(1).max(3000).refine((value) => !value.includes("\0")),
+});
+const workspaceReviewVersion = z.object({ id: z.uuid(), revision: z.uuid() });
+export type WorkspaceReviewDraft = z.infer<typeof workspaceReviewDraft>;
+export interface WorkspaceReviewNote extends WorkspaceReviewDraft {
+  id: string;
+  revision: string;
+  updatedAt: string;
+  delivery?: { taskId: string; messageId: string; at: string; requestKey: string };
+}
+
+export interface WorkspaceReview {
+  notes: WorkspaceReviewNote[];
+  sessions: Array<Pick<Task, "id" | "title" | "providerId" | "active">>;
+  newProvider?: { id: string; label: string };
+}
+
+export function formatWorkspaceReviewNotes(notes: readonly WorkspaceReviewDraft[]): string {
+  return notes.map(({ path, range, body }) => [
+    "File: " + path.replace(/[\r\n]/gu, (character) => character === "\r" ? "\\r" : "\\n"),
+    !range ? "Scope: file" : range.start === range.end ? `Line: ${range.start}` : `Lines: ${range.start}-${range.end}`,
+    "User comment: " + JSON.stringify(body),
+  ].join("\n")).join("\n\n");
+}
+
+export interface ChatTurnEnd {
+  state: "completed" | "interrupted" | "failed";
+  startedAt?: string;
+  endedAt?: string;
 }
 
 export interface Message {
@@ -104,8 +355,13 @@ export interface Message {
   at: string;
   pending?: boolean;
   nativeTurnId?: string;
+  historyTurnGroup?: string;
+  turnEnd?: ChatTurnEnd;
   attachments?: ChatAttachment[];
+  command?: "compact";
   timeline?: TimelineItem;
+  turnOrder?: number;
+  replyParts?: { offset: number; at: string; order?: number }[];
 }
 
 export interface Conversation {
@@ -113,10 +369,12 @@ export interface Conversation {
   messages: Message[];
   queued?: QueuedMessage[];
   queuePaused?: boolean;
+  latestPlan?: { messageId: string; plan: ChatPlan };
   sideView?: "chat" | "terminal";
 }
 
 export interface ConversationPage extends Conversation {
+  precedingPlans?: import("./chat-plan.js").ChatPlanPredecessors;
   start: number;
   total: number;
   epoch: number;
@@ -125,8 +383,45 @@ export interface ConversationPage extends Conversation {
 export interface NativeConversation {
   id: string;
   title: string;
+  createdAt?: string;
   updatedAt?: string;
+  resumeKey?: string;
+  preview?: string;
+  messageCount?: number;
 }
+
+export interface ResumeSearchExcerpt {
+  role: "user" | "assistant";
+  excerpt: string;
+}
+export interface ResumeConversationPreview {
+  firstPrompt?: string;
+  accountLabel?: string;
+  recent: ResumeSearchExcerpt[];
+}
+export interface ResumeSessionLog {
+  name: string;
+  parts: number;
+  offset: number;
+  nextOffset?: number;
+  through?: number;
+  size?: number;
+  identity?: string;
+  checkpoint?: { hash: string; size: number; stamp: string };
+  text: string;
+}
+export interface ResumeSessionSummary {
+  taskId: string;
+  messageCount: number;
+  latest?: ResumeSearchExcerpt;
+}
+export type ResumeSearchHit = ResumeSearchExcerpt & { taskId: string };
+export type NativeResumeSearchHit = ResumeSearchExcerpt & { id: string };
+export const resumeSearchQueryLimit = 180;
+export const nativeResumeSearchBatchSize = 50;
+export const resumeHistoryStep = 250;
+const resumeHistoryDepthSchema = z.union([z.number().int().positive().multipleOf(resumeHistoryStep), z.literal("unlimited")]);
+export type ResumeHistoryDepth = z.infer<typeof resumeHistoryDepthSchema>;
 
 const providerSurface = z.enum(["chat", "cli"]);
 const providerApproval = z.enum(["manual", "automatic", "full-access", "own", "accept-edits"]);
@@ -229,18 +524,62 @@ export function protocolUpgradeMessage(side: UpgradeSide) {
 
 export const rpcV2Methods: ReadonlySet<string> = new Set([
   "chat.page", "chat.send", "chat.queue.edit", "chat.queue.move", "chat.queue.remove",
-  "chat.queue.send", "chat.queue.resume", "chat.question", "chat.find",
-  "chat.fork", "chat.rewind", "chat.continue", "chat.session.info", "chat.file", "chat.approval", "chat.goal", "chat.handoff", "chat.switchProvider", "chat.terminal.history",
+  "chat.context.copy", "chat.quick.list", "chat.quick.get", "chat.quick.save", "chat.quick.remove", "chat.quick.run",
+  "chat.queue.send", "chat.queue.resume", "chat.queue.editLease", "chat.queue.editStatus", "chat.question", "chat.find", "chat.find.occurrences",
+  "chat.outline",
+  "chat.workers", "chat.worker.stop", "chat.worker.respond",
+  "project.associate", "chat.resume.workspaces", "chat.resume.history", "chat.resume.search", "chat.resume.nativeSearch", "chat.resume.nativeSearch.cancel", "chat.resume.search.configure", "chat.resume.preview", "chat.resume.summaries",
+  "chat.resume.handoff.info", "chat.resume.handoff", "chat.resume.log",
+  "chat.fork", "chat.rewind", "chat.continue", "chat.session.info", "chat.file", "chat.image", "chat.approval", "chat.goal", "chat.handoff", "chat.switchProvider", "chat.terminal.history",
+  "chat.workspace.entries", "chat.workspace.status", "chat.workspace.diff",
+  "chat.workspace.createEntry", "chat.workspace.stage",
+  "chat.workspace.gitActions", "chat.workspace.commit", "chat.workspace.push", "chat.workspace.history",
+  "chat.workspace.branchCompare", "chat.workspace.branchDiff",
+  "chat.workspace.identity", "chat.workspace.branches", "chat.workspace.switchBranch",
+  "chat.workspace.pr.get", "chat.workspace.pr.section", "chat.workspace.pr.link",
+  "chat.workspace.pr.discussion", "chat.workspace.pr.ask",
+  "chat.workspace.pr.fileViews", "chat.workspace.pr.fileViewed", "chat.workspace.pr.fileContext", "chat.workspace.pr.lineComment",
+  "chat.workspace.review.get", "chat.workspace.review.save", "chat.workspace.review.remove", "chat.workspace.review.send",
+  "chat.workspace.search", "chat.workspace.search.cancel", "chat.workspace.fileLinks", "chat.workspace.nativePath",
+  "chat.workspace.open", "chat.workspace.save", "chat.workspace.download", "chat.browser", "chat.preview", "chat.linkPreview",
+  "chat.githubReference", "chat.githubLinkPreview",
+  "speech.setup", "speech.configure", "speech.download", "speech.record.start", "speech.record.append", "speech.record.finish", "speech.record.cancel",
+  "speech.cleanup.settings", "speech.cleanup.configure", "speech.cleanup.run", "speech.cleanup.cancel", "project.dictation.terms",
 ]);
 
+export interface DictationSetup {
+  enabled: boolean;
+  selectedModelId?: string;
+  models: Array<{ id: string; label: string; sizeBytes: number; recommended?: boolean;
+    status: "missing" | "downloading" | "ready" | "error"; progress?: number; error?: string }>;
+  cleanupSupported?: boolean;
+}
+
+const dictationCleanupProvider = z.enum(["codex", "antigravity"]);
+export type DictationCleanupProvider = z.infer<typeof dictationCleanupProvider>;
+export type DictationCleanupSettings = {
+  enabled: boolean;
+  configured: boolean;
+  approved: boolean;
+  providerId: DictationCleanupProvider;
+  providers: Array<{ id: DictationCleanupProvider; label: string }>;
+  target?: { providerId: DictationCleanupProvider; label: string; recipient: string; consent: string };
+  model?: string;
+  instructions?: string;
+  correctionWord?: string;
+};
+export type DictationCleanupResult = { status: "cleaned"; text: string } |
+  { status: "off" | "failed" | "timed-out" | "canceled" };
+
 export interface Snapshot {
+  resumeSearch?: { enabled: boolean; nativeProviders?: string[] };
   host: { id: string; name: string };
   rpc?: { version: number; supported: RpcVersionRange; localBuild?: string };
   projects: Project[];
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean };
+  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
 }
@@ -314,9 +653,22 @@ export function parsePairingInput(input: string): RelayPairing {
   }
 }
 
+const savedResumeSource = z.object({ source: z.literal("saved"), taskId: id });
+const nativeResumeSource = z.object({ source: z.literal("native"), projectId: id, scopeTaskId: id.optional(),
+  cwd: text.optional(), providerId: id, sessionId: id, resumeKey: z.string().length(64) });
+const resumeSource = z.discriminatedUnion("source", [savedResumeSource, nativeResumeSource]);
+export type ResumeSessionSource = z.input<typeof resumeSource>;
+
 export const requests = {
+  "chat.browser": chatBrowserRequest,
+  "chat.preview": previewRequest,
+  "chat.linkPreview": z.object({ url: z.string().min(1).max(8192) }),
+  "chat.githubReference": z.object({ taskId: id }),
+  "chat.githubLinkPreview": z.object({ taskId: id, url: z.string().min(1).max(8192) }),
   "board.get": z.object({}),
-  "project.add": z.object({ name: label.optional(), path: text }),
+  "project.add": z.object({ name: label.optional(), path: text, logicalId: id.optional() }),
+  "project.associate": z.object({ projectId: id, logicalId: id.nullable(), expectedLogicalId: id.optional() }),
+  "project.dictation.terms": z.object({ projectId: id, change: dictationTermChange }),
   "provider.set": z.object({ providerId: id, config: providerConfig }),
   "provider.detect": z.object({ providerId: id.optional() }),
   "provider.models": z.object({ providerId: id }),
@@ -340,26 +692,174 @@ export const requests = {
   "project.files": z.object({ projectId: id, taskId: id.optional(), query: z.string().max(180) }),
   "chat.terminal.history": z.object({ taskId: id, sessionId: id.optional() }),
   "chat.file": z.object({ taskId: id, path: text }),
+  "chat.image": z.object({ taskId: id, path: text }),
+  "speech.setup": z.object({}),
+  "speech.configure": z.object({ enabled: z.boolean().optional(), modelId: z.string().max(80).optional() }),
+  "speech.download": z.object({ modelId: z.string().min(1).max(80) }),
+  "speech.record.start": z.object({ id, words: z.object({
+    removeFillers: z.boolean(), terms: z.array(dictationTerm.extend({ hint: z.literal(true).optional() })).max(MAX_DICTATION_TERMS * 2 + 1),
+  }).optional(), projectId: id.optional() }),
+  "speech.record.append": z.object({ id, pcm: z.string().min(4).max(88_000).regex(/^[A-Za-z0-9+/]+={0,2}$/u) }),
+  "speech.record.finish": z.object({ id }),
+  "speech.record.cancel": z.object({ id }),
+  "speech.cleanup.settings": z.object({ providerId: dictationCleanupProvider.optional() }),
+  "speech.cleanup.configure": z.object({
+    enabled: z.boolean().optional(), consent: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+    providerId: dictationCleanupProvider.optional(),
+    expectedProviderId: dictationCleanupProvider.optional(),
+    model: id.nullable().optional(), instructions: z.string().max(2000).optional(),
+    correctionWord: z.string().max(64).optional(),
+  }),
+  "speech.cleanup.run": z.object({ id, text: z.string().max(20_000), vocabulary: z.array(dictationTerm.shape.term).max(200).optional() }),
+  "speech.cleanup.cancel": z.object({ id }),
+  "chat.workspace.entries": z.object({ taskId: id, folder: z.string().max(4096) }),
+  "chat.workspace.search": z.object({ taskId: id, searchId: id.optional(), query: z.string().trim().min(1).max(180).refine((value) => !/[\r\n\u0000]/u.test(value)) }),
+  "chat.workspace.search.cancel": z.object({ searchId: id }),
+  "chat.workspace.fileLinks": z.object({ taskId: id, paths: z.array(z.string().min(1).max(4096)).min(1).max(96), fresh: z.boolean().optional() }),
+  "chat.workspace.nativePath": z.object({ taskId: id, path: z.string().max(4096) }),
+  "chat.workspace.open": z.object({ taskId: id, path: z.string().min(1).max(4096) }),
+  "chat.workspace.download": z.object({ taskId: id, path: z.string().min(1).max(4096),
+    offset: z.number().int().nonnegative(), revision: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+  }).refine(({ offset, revision }) => offset === 0 || revision !== undefined),
+  "chat.workspace.save": z.object({ taskId: id, path: z.string().min(1).max(4096), revision: z.string().regex(/^[a-f0-9]{64}$/u), text: z.string().max(100_000) }),
+  "chat.workspace.status": z.object({ taskId: id }),
+  "chat.workspace.gitActions": z.object({ taskId: id }),
+  "chat.workspace.commit": z.object({ taskId: id, branch: z.string().min(1).max(1000), head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u).optional(),
+    tree: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u), message: z.string().trim().min(1).max(16_000).refine((value) => !value.includes("\0")) }),
+  "chat.workspace.push": z.object({ taskId: id, branch: z.string().min(1).max(1000), head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u),
+    destination: z.string().regex(/^[a-f0-9]{64}$/u) }),
+  "chat.workspace.history": z.object({ taskId: id }),
+  "chat.workspace.branchCompare": z.object({ taskId: id }),
+  "chat.workspace.identity": z.object({ taskId: id }),
+  "chat.workspace.branches": z.object({ taskId: id, details: z.boolean().optional() }),
+  "chat.workspace.pr.get": z.object({ taskId: id }),
+  "chat.workspace.pr.section": z.object({ taskId: id, target: workspacePullRequestTarget, section: z.enum(["checks", "comments", "files"]),
+    page: z.number().int().min(1).max(100).default(1), headOid: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu).optional(),
+    baseOid: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu).optional() }),
+  "chat.workspace.pr.link": z.object({ taskId: id, branch: z.string().min(1).max(1000), target: workspacePullRequestTarget.nullable(),
+    expected: workspacePullRequestTarget.nullable() }),
+  "chat.workspace.pr.discussion": z.object({ taskId: id, branch: z.string().min(1).max(1000), target: workspacePullRequestTarget,
+    action: z.discriminatedUnion("kind", [z.object({ kind: z.literal("comment"), body: workspacePrComment }),
+      z.object({ kind: z.literal("reply"), threadId: workspacePrThread, body: workspacePrComment }),
+      z.object({ kind: z.literal("resolve"), threadId: workspacePrThread, resolved: z.boolean() })]) }),
+  "chat.workspace.pr.ask": z.object({ taskId: id, branch: z.string().min(1).max(1000), target: workspacePullRequestTarget,
+    threadId: workspacePrThread, requestId: z.uuid() }),
+  "chat.workspace.pr.fileViews": z.object({ taskId: id, target: workspacePullRequestTarget,
+    ...workspacePrRevision, cursor: z.string().min(1).max(1024).optional() }),
+  "chat.workspace.pr.fileViewed": z.object({ taskId: id, branch: z.string().min(1).max(1000), target: workspacePullRequestTarget,
+    ...workspacePrRevision, path: workspacePrPath, viewed: z.boolean() }),
+  "chat.workspace.pr.fileContext": z.object(workspacePrFile),
+  "chat.workspace.pr.lineComment": z.object({ ...workspacePrFile, branch: z.string().min(1).max(1000), body: workspacePrComment,
+    startLine: z.number().int().min(1).max(10_000_000), line: z.number().int().min(1).max(10_000_000) })
+    .refine(({ startLine, line }) => startLine <= line, { path: ["startLine"] }),
+  "chat.workspace.switchBranch": z.object({ taskId: id,
+    branch: z.string().min(1).max(1000),
+    targetHead: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u),
+    current: z.object({ branch: z.string().min(1).max(1000).optional(), head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u).optional() }),
+    source: z.discriminatedUnion("kind", [z.object({ kind: z.literal("new") }),
+      z.object({ kind: z.literal("remote"), name: z.string().refine(validWorkspaceBranchName) })]).optional(),
+  }),
+  "chat.workspace.branchDiff": z.object({ taskId: id, path: z.string().min(1).max(4096),
+    previousPath: z.string().min(1).max(4096).optional(),
+    mergeBase: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u), head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u) }),
+  "chat.workspace.review.get": z.object({ taskId: id }),
+  "chat.workspace.review.save": z.object({ taskId: id, noteId: z.uuid(), revision: z.uuid().optional(), draft: workspaceReviewDraft }),
+  "chat.workspace.review.remove": z.object({ taskId: id, notes: z.array(workspaceReviewVersion).min(1).max(200) }),
+  "chat.workspace.review.send": z.object({ taskId: id, notes: z.array(workspaceReviewVersion).min(1).max(200),
+    target: z.discriminatedUnion("kind", [z.object({ kind: z.literal("existing"), taskId: id }),
+      z.object({ kind: z.literal("new"), providerId: id })]) }),
+  "chat.workspace.diff": z.object({ taskId: id, path: z.string().min(1).max(4096), staged: z.boolean(),
+    previousPath: z.string().min(1).max(4096).optional() }),
+  "chat.workspace.createEntry": z.object({ taskId: id, folder: z.string().max(4096), name: z.string().trim().min(1).max(255), kind: z.enum(["file", "directory"]) }),
+  "chat.workspace.stage": z.object({ taskId: id, action: z.enum(["stage", "unstage"]), path: z.string().min(1).max(4096).optional() }),
   "chat.approval": z.object({ taskId: id, approval: providerApproval.nullable() }),
   "chat.goal": z.object({ taskId: id, action: z.enum(["set", "pause", "resume", "clear"]), objective: z.string().trim().min(1).max(8000).optional() }),
+  "chat.workers": z.object({ taskId: id, workerId: id.optional() }),
+  "chat.worker.stop": z.object({ taskId: id, workerId: id }),
+  "chat.worker.respond": z.object({ taskId: id, workerId: id, promptId: id, response: chatWorkerResponse }),
   "chat.handoff": z.object({ taskId: id, providerId: id }),
   "chat.switchProvider": z.object({ taskId: id, providerId: id, model: id.optional() }),
-  "chat.page": z.object({ taskId: id, before: z.number().int().nonnegative().optional() }),
-  "chat.find": z.object({ taskId: id, query: z.string().trim().min(1).max(180), before: z.number().int().nonnegative().optional() }),
-  "chat.send": z.object({ taskId: id, messageId: id, draft: chatDraft, intent: z.enum(["queue", "steer"]).optional() }),
-  "chat.queue.edit": z.object({ taskId: id, messageId: id, draft: chatDraft }),
-  "chat.queue.move": z.object({ taskId: id, messageId: id, direction: z.enum(["up", "down"]) }),
-  "chat.queue.remove": z.object({ taskId: id, messageId: id }),
-  "chat.queue.send": z.object({ taskId: id, messageId: id }),
+  "chat.page": z.object({ taskId: id, before: z.number().int().nonnegative().optional(),
+    around: z.number().int().nonnegative().optional(), aroundMessageId: id.optional() })
+    .refine(({ before, around, aroundMessageId }) => before === undefined || (around === undefined && !aroundMessageId)),
+  "chat.outline": z.object({ taskId: id }),
+  "chat.find": z.object({ taskId: id, query: z.string().trim().min(1).max(180), before: z.number().int().nonnegative().optional(),
+    includePromptReplies: z.boolean().optional() }),
+  "chat.find.occurrences": z.object({ taskId: id, query: z.string().trim().min(1).max(180),
+    from: z.number().int().nonnegative(), to: z.number().int().nonnegative(), ordinal: z.number().int().nonnegative().optional(),
+    ordered: z.boolean().optional(), fileEdits: z.boolean().optional(), proseOnly: z.boolean().optional() })
+    .refine(({ from, to }) => to >= from && to - from <= 16_384),
+  "chat.send": z.object({ taskId: id, messageId: id, draft: chatDraft, intent: z.enum(["queue", "steer"]).optional(),
+    expectedTurn: id.optional(), command: z.enum(["compact", "clear"]).optional() }),
+  "chat.queue.edit": z.object({ taskId: id, messageId: id, draft: chatDraft, leaseId: id.optional() }),
+  "chat.queue.move": z.discriminatedUnion("direction", [
+    z.object({ taskId: id, messageId: id, direction: z.enum(["up", "down"]) }),
+    z.object({ taskId: id, messageId: id, direction: z.enum(["before", "after"]), relativeTo: id }),
+  ]),
+  "chat.queue.remove": z.union([
+    z.object({ taskId: id, messageId: id }),
+    z.object({ taskId: id, messageIds: z.array(id).min(1).max(30) }),
+  ]),
+  "chat.queue.send": z.object({ taskId: id, messageId: id, expectedTurn: id.nullable().optional() }),
   "chat.queue.resume": z.object({ taskId: id }),
+  "chat.queue.editLease": z.object({ taskId: id, messageId: id, leaseId: id, action: z.enum(["acquire", "renew", "release"]) }),
+  "chat.queue.editStatus": z.object({ taskId: id, messageId: id, leaseId: id }),
   "chat.question": z.object({ taskId: id, permissionId: id, answers: z.record(id, z.string().max(16_384)) }),
   "chat.fork": z.object({ taskId: id, messageId: id.optional(), projectId: id.optional() }),
-  "chat.rewind": z.object({ taskId: id, messageId: id }),
+  "chat.rewind": z.object({ taskId: id, messageId: id, expectedEpoch: z.number().int().nonnegative().optional(),
+    expectedTotal: z.number().int().nonnegative().optional(), requestId: id.optional(), recoveryOnly: z.boolean().optional() }),
   "chat.continue": z.object({ taskId: id, surface: z.enum(["chat", "terminal"]) }),
   "chat.session.info": z.object({ taskId: id }),
+  "chat.context.copy": z.object({ taskId: id, epoch: z.number().int().nonnegative().optional() }),
+  "chat.quick.list": inQuickCommandProject({ query: z.string().max(1024).optional(), preview: z.boolean().optional() }),
+  "chat.quick.get": inQuickCommandProject({ id }),
+  "chat.quick.save": inQuickCommandProject({ command: chatQuickCommand.extend({ revision: id.optional() }) }),
+  "chat.quick.remove": inQuickCommandProject({ id, revision: id }),
+  "chat.quick.run": inQuickCommandProject({ id, revision: id, requestId: id, cwd: z.string().min(1).max(4096).optional() }),
   "chat.create": z.object({ projectId: id, providerId: id, title: label.optional(), cwd: text.optional() }),
-  "chat.history": z.object({ projectId: id, providerId: id, taskId: id.optional() }),
-  "chat.adopt": z.object({ projectId: id, providerId: id, taskId: id.optional(), sessionId: id, copy: z.boolean().optional(), surface: z.enum(["chat", "terminal"]).optional() }),
+  "chat.resume.workspaces": z.object({
+    taskId: id.optional(), projectIds: z.array(id).min(1).max(128).optional(), logicalId: id.optional(), scope: z.enum(["project", "all"]),
+  }).refine(({ taskId, projectIds, logicalId, scope }) => scope === "all" ? !projectIds && !logicalId :
+    projectIds ? !!logicalId : !!taskId && !logicalId,
+    { message: "Project scope requires a task or registered projects" }),
+  "chat.resume.history": z.discriminatedUnion("action", [
+    z.object({ action: z.literal("start"), scanId: id, projectId: id, scopeTaskId: id.optional(), cwd: text.optional(),
+      providerId: id, depth: resumeHistoryDepthSchema }),
+    z.object({ action: z.literal("next"), scanId: id, offset: z.number().int().positive() }),
+    z.object({ action: z.literal("cancel"), scanId: id }),
+  ]),
+  "chat.resume.search": z.object({
+    taskId: id.optional(), projectIds: z.array(id).min(1).max(128).optional(), logicalId: id.optional(),
+    scope: z.enum(["workspace", "project", "all"]), providerId: id.optional(),
+    providerIds: z.array(id).min(1).max(64).optional(),
+    query: z.string().trim().min(1).max(resumeSearchQueryLimit),
+  }).refine(({ taskId, projectIds, logicalId, scope }) => scope === "project" ?
+    (projectIds ? !!logicalId : !!taskId && !logicalId) : !projectIds && !logicalId && (scope === "all" || !!taskId),
+  { message: "Workspace and project scopes require a task or registered projects" }),
+  "chat.resume.search.configure": z.object({ enabled: z.boolean() }),
+  "chat.resume.summaries": z.object({ taskIds: z.array(id).min(1).max(32) }),
+  "chat.resume.preview": z.discriminatedUnion("source", [
+    savedResumeSource.extend({ fullPrompt: z.literal(true).optional() }),
+    nativeResumeSource.extend({ fullPrompt: z.literal(true).optional() }),
+  ]),
+  "chat.resume.handoff.info": resumeSource,
+  "chat.resume.handoff": z.object({ session: resumeSource, providerId: id, model: id.optional(),
+    context: z.enum(["focused", "complete"]), title: z.string().trim().min(1).max(160) }),
+  "chat.resume.log": z.object({ session: nativeResumeSource, part: z.number().int().min(0).max(10_000),
+    offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), identity: z.string().length(64).optional(),
+    length: z.number().int().min(64 * 1024).max(1024 * 1024).optional(),
+    checkpoint: z.object({ hash: z.string().length(64), size: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+      stamp: z.string().max(25).regex(/^-?\d+$/u) }).optional() }),
+  "chat.resume.nativeSearch": z.object({
+    projectId: id, scopeTaskId: id.optional(), cwd: text.optional(), providerId: id, requestId: id.optional(),
+    sessions: z.array(z.object({ id, resumeKey: z.string().length(64) }))
+      .min(1).max(nativeResumeSearchBatchSize),
+    query: z.string().trim().min(1).max(resumeSearchQueryLimit),
+  }),
+  "chat.resume.nativeSearch.cancel": z.object({ requestId: id }),
+  "chat.history": z.object({ projectId: id, providerId: id, taskId: id.optional(), scopeTaskId: id.optional(), cwd: text.optional(), unopenedOnly: z.boolean().optional() }),
+  "chat.adopt": z.object({ projectId: id, providerId: id, taskId: id.optional(), scopeTaskId: id.optional(), cwd: text.optional(), sessionId: id,
+    resumeKey: z.string().length(64).optional(), copy: z.boolean().optional(), surface: z.enum(["chat", "terminal"]).optional() }),
   "chat.rename": z.object({ taskId: id, title: label }),
   "chat.archive": z.object({ taskId: id, archived: z.boolean() }),
   "chat.controls": z.object({ taskId: id }),
@@ -372,16 +872,23 @@ export const requests = {
   "task.get": z.object({ taskId: id }),
   "task.start": z.object({ taskId: id, providerId: id }),
   "task.message": z.object({ taskId: id, text, attachments: z.array(chatAttachment).max(3).optional() }),
-  "task.cancel": z.object({ taskId: id }),
+  "task.cancel": z.object({ taskId: id, expectedTurn: id.optional() }),
   "task.finish": z.object({ taskId: id }),
-  "task.permission": z.object({ taskId: id, permissionId: id, optionId: id, answer: text.optional() }),
+  "task.permission": z.object({ taskId: id, permissionId: id, optionId: z.string().min(1).max(16_384), answer: text.optional() }),
 } as const;
 
 export type Method = keyof typeof requests;
 export type Params<M extends Method> = z.input<(typeof requests)[M]>;
 export interface Results {
+  "chat.browser": ChatBrowserResult;
+  "chat.preview": PreviewReply;
+  "chat.linkPreview": LinkPreviewResult;
+  "chat.githubReference": GitHubLinkRepository | null;
+  "chat.githubLinkPreview": GitHubLinkPreviewResult;
   "board.get": Snapshot;
   "project.add": Project;
+  "project.associate": Project;
+  "project.dictation.terms": Project;
   "provider.set": ProviderInfo;
   "provider.detect": ProviderInfo[];
   "provider.models": Pick<AgentOption, "choices" | "current">;
@@ -401,24 +908,94 @@ export interface Results {
   "project.files": string[];
   "chat.terminal.history": { messages: Message[]; candidates: NativeConversation[]; sessionId?: string };
   "chat.file": ChatAttachment;
+  "chat.image": Extract<ChatAttachment, { kind: "image" }>;
+  "speech.setup": DictationSetup;
+  "speech.configure": DictationSetup;
+  "speech.download": DictationSetup;
+  "speech.record.start": { ready: boolean };
+  "speech.record.append": { preview: string };
+  "speech.record.finish": { text: string; cleanup?: boolean };
+  "speech.record.cancel": boolean;
+  "speech.cleanup.settings": DictationCleanupSettings;
+  "speech.cleanup.configure": DictationCleanupSettings;
+  "speech.cleanup.run": DictationCleanupResult;
+  "speech.cleanup.cancel": boolean;
+  "chat.workspace.entries": { entries: WorkspaceEntry[]; truncated: boolean };
+  "chat.workspace.search": { paths: string[]; files: Array<{ path: string; hits: WorkspaceSearchHit[] }>; truncated: boolean };
+  "chat.workspace.search.cancel": boolean;
+  "chat.workspace.fileLinks": { files: string[] };
+  "chat.workspace.nativePath": { cwd: string; path: string };
+  "chat.workspace.open": WorkspaceText | Extract<ChatAttachment, { kind: "image" }>;
+  "chat.workspace.download": { name: string; size: number; offset: number; bytes: number; data: string; revision: string };
+  "chat.workspace.save": { outcome: "saved" | "conflict"; file: WorkspaceText };
+  "chat.workspace.status": { branch: string; changes: WorkspaceChange[]; truncated: boolean };
+  "chat.workspace.gitActions": WorkspaceGitActions;
+  "chat.workspace.commit": { id: string };
+  "chat.workspace.push": { tracking: boolean };
+  "chat.workspace.history": WorkspaceCommit[];
+  "chat.workspace.branchCompare": WorkspaceBranchComparison | null;
+  "chat.workspace.identity": ChatWorkspaceIdentity;
+  "chat.workspace.branches": WorkspaceLocalBranches;
+  "chat.workspace.pr.get": WorkspacePullRequestOverview;
+  "chat.workspace.pr.section": WorkspacePullRequestSection;
+  "chat.workspace.pr.link": WorkspacePullRequestTarget | null;
+  "chat.workspace.pr.discussion": WorkspacePullRequestDiscussionUpdate;
+  "chat.workspace.pr.ask": { taskId: string };
+  "chat.workspace.pr.fileViews": WorkspacePullRequestFileViews;
+  "chat.workspace.pr.fileViewed": { path: string; state: WorkspacePullRequestFileView };
+  "chat.workspace.pr.fileContext": { text?: string };
+  "chat.workspace.pr.lineComment": WorkspacePullRequestDiscussionUpdate;
+  "chat.workspace.switchBranch": { branch: string; head?: string; warning?: string };
+  "chat.workspace.branchDiff": Results["chat.workspace.diff"];
+  "chat.workspace.review.get": WorkspaceReview;
+  "chat.workspace.review.save": WorkspaceReviewNote;
+  "chat.workspace.review.remove": true;
+  "chat.workspace.review.send": { taskId: string; notes: WorkspaceReviewNote[] };
+  "chat.workspace.diff": { text: string; truncated: boolean };
+  "chat.workspace.createEntry": WorkspaceEntry;
+  "chat.workspace.stage": { updated: boolean };
   "chat.approval": Task;
   "chat.goal": AgentControls;
+  "chat.workers": ChatWorkerState;
+  "chat.worker.stop": boolean;
+  "chat.worker.respond": boolean;
   "chat.handoff": Task;
   "chat.switchProvider": Task;
   "chat.page": ConversationPage;
+  "chat.outline": { epoch: number; total: number; rows: ChatOutlineEntry[]; omitted: number };
   "chat.find": { matches: Array<{ id: string; excerpt: string; index: number }>; next?: number };
+  "chat.find.occurrences": ChatFindPage;
   "chat.send": Task;
   "chat.queue.edit": Task;
   "chat.queue.move": Task;
   "chat.queue.remove": Task;
   "chat.queue.send": Task;
   "chat.queue.resume": Task;
+  "chat.queue.editLease": QueuedMessage | null;
+  "chat.queue.editStatus": boolean;
   "chat.question": Task;
   "chat.fork": Task;
   "chat.rewind": Task;
   "chat.continue": Task;
   "chat.session.info": { id?: string; cwd: string; providerId?: string };
+  "chat.context.copy": { text: string };
+  "chat.quick.list": ChatQuickCommandSummary[];
+  "chat.quick.get": ChatQuickCommand;
+  "chat.quick.save": ChatQuickCommand;
+  "chat.quick.remove": true;
+  "chat.quick.run": { taskId: string };
   "chat.create": Task;
+  "chat.resume.workspaces": Array<{ projectId: string; cwd: string; branch?: string }>;
+  "chat.resume.history": { rows: NativeConversation[]; offset?: number; more?: boolean; partial?: boolean };
+  "chat.resume.search": ResumeSearchHit[];
+  "chat.resume.nativeSearch": { matches: NativeResumeSearchHit[]; partial?: boolean };
+  "chat.resume.nativeSearch.cancel": boolean;
+  "chat.resume.search.configure": { enabled: boolean };
+  "chat.resume.preview": ResumeConversationPreview;
+  "chat.resume.handoff.info": { focused: boolean; complete: boolean };
+  "chat.resume.handoff": Task;
+  "chat.resume.log": ResumeSessionLog;
+  "chat.resume.summaries": ResumeSessionSummary[];
   "chat.history": NativeConversation[];
   "chat.adopt": Task;
   "chat.rename": Task;

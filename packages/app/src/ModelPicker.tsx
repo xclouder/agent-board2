@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
 import type { AgentOption, ProviderInfo, Results } from "@agentboard2/protocol";
+import { AndroidChatSheet } from "./AndroidChatSheet";
 import { ComposerIcon, ProviderIcon } from "./ComposerIcons";
 import { ComposerPopover } from "./ComposerPopover";
 import { ErrorText, palette } from "./ui";
@@ -17,6 +18,12 @@ interface PickerProps {
   canList?: boolean;
   canSwitch?: boolean;
   disabled: boolean;
+  onOpenChange?(open: boolean): void;
+  approval?: {
+    choices: Array<{ id: string; label: string; description?: string }>;
+    current: string;
+    select(id: string): Promise<void>;
+  };
   select(option: string, value: string): Promise<void>;
   changeProvider(providerId: string, model?: string): Promise<void>;
 }
@@ -25,6 +32,7 @@ export function ModelPicker(props: PickerProps) {
   const model = props.options.find(isModel);
   const selected = model?.current ?? props.selectedModel;
   const label = model?.choices.find(({ id }) => id === selected)?.label ?? selected ?? "选择模型";
+  if (Platform.OS === "android") return <AndroidModelPicker {...props} modelLabel={label} />;
   return <ComposerPopover label="选择模型" width={416} height={360} disabled={props.disabled}
     triggerStyle={styles.trigger} trigger={<>
       <ProviderIcon id={props.provider.id} label={props.provider.name} />
@@ -34,6 +42,73 @@ export function ModelPicker(props: PickerProps) {
     </>}>
     {(close) => <ModelMenu {...props} close={close} />}
   </ComposerPopover>;
+}
+
+function AndroidModelPicker(props: PickerProps & { modelLabel: string }) {
+  const [page, setPage] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  const adjustments = props.options.filter(({ id, choices }) => id !== "model" && id !== "interactionMode" && choices.length);
+  const option = adjustments.find(({ id }) => id === page);
+  const close = () => { setPage(undefined); props.onOpenChange?.(false); };
+  const home = () => { Keyboard.dismiss(); setPage("home"); };
+  async function apply(action: () => Promise<void>, returnHome = false) {
+    setSaving(true);
+    setError(undefined);
+    try { await action(); if (returnHome) home(); }
+    catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+    finally { setSaving(false); }
+  }
+
+  return <>
+    <Pressable accessibilityRole="button" accessibilityLabel="对话设置" disabled={props.disabled}
+      style={styles.phoneTrigger} onPress={() => { props.onOpenChange?.(true); Keyboard.dismiss(); setError(undefined); home(); }}>
+      <ComposerIcon name="shield" size={17} color={props.approval?.current === "full-access" ? "#b57a08" : undefined} />
+      <Text numberOfLines={1} style={styles.phoneTriggerLabel}>{props.modelLabel}</Text>
+      <ComposerIcon name="chevron" size={16} />
+    </Pressable>
+    {page && <AndroidChatSheet title={page === "model" ? "模型" : option?.label ?? props.provider.name}
+      close={close} done back={page === "home" ? undefined : home}>
+      {page === "model" ? <ModelMenu {...props} close={home} /> : <ScrollView style={styles.phoneOptions}
+        contentContainerStyle={styles.phoneOptionsContent} keyboardShouldPersistTaps="handled">
+        {option ? <View style={styles.optionGroup}>
+          {option.choices.map(({ id, label }) => <PickerRow key={id} title={label} selected={id === option.current}
+            disabled={saving} onPress={() => void apply(() => props.select(option.id, id), true)} />)}
+        </View> : <>
+          <View style={styles.optionGroup}>
+            <PickerRow title="模型" label="选择模型" value={props.modelLabel} onPress={() => setPage("model")} />
+            {adjustments.map((adjustment) => <PickerRow key={adjustment.id} title={adjustment.label}
+              value={adjustment.choices.find(({ id }) => id === adjustment.current)?.label ?? "默认"}
+              onPress={() => setPage(adjustment.id)} />)}
+          </View>
+          {props.approval && <>
+            <Text style={styles.optionSection}>权限</Text>
+            <View style={styles.optionGroup}>{props.approval.choices.map(({ id, label, description }) =>
+              <PickerRow key={id} title={label} description={description} selected={id === props.approval?.current}
+                disabled={saving} shield onPress={() => void apply(() => props.approval!.select(id))} />)}
+            </View>
+          </>}
+        </>}
+        <ErrorText error={error} />
+      </ScrollView>}
+    </AndroidChatSheet>}
+  </>;
+}
+
+function PickerRow({ title, label, value, description, selected, disabled, shield, onPress }: {
+  title: string; label?: string; value?: string; description?: string; selected?: boolean;
+  disabled?: boolean; shield?: boolean; onPress(): void;
+}) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected, disabled }}
+    disabled={disabled} style={({ pressed }) => [styles.optionRow, pressed && styles.hover]} onPress={onPress}>
+    {shield && <ComposerIcon name="shield" size={17} />}
+    <View style={{ flex: 1 }}>
+      <Text style={styles.optionLabel}>{title}</Text>
+      {description && <Text style={styles.optionDescription}>{description}</Text>}
+    </View>
+    {value && <Text numberOfLines={1} style={styles.optionValue}>{value}</Text>}
+    {value ? <ComposerIcon name="chevron" size={15} /> : selected && <ComposerIcon name="check" size={18} />}
+  </Pressable>;
 }
 
 function ModelMenu({ provider, providers, options, selectedModel, client, canList, canSwitch, select, changeProvider, close }: PickerProps & {
@@ -71,7 +146,7 @@ function ModelMenu({ provider, providers, options, selectedModel, client, canLis
   const term = search.trim().toLowerCase();
   const matches = models?.choices.filter(({ id, label }) => !term || id.toLowerCase().includes(term) || label.toLowerCase().includes(term)) ?? [];
   const visible = term || expanded ? matches : matches.slice(0, 4);
-  const adjustments = currentProvider ? options.filter((option) => !isModel(option) && option.choices.length) : [];
+  const adjustments = currentProvider && Platform.OS !== "android" ? options.filter((option) => !isModel(option) && option.choices.length) : [];
   const searchLabel = `搜索 ${target.name} 模型`;
 
   async function apply(action: () => Promise<void>, dismiss: boolean) {
@@ -152,11 +227,24 @@ function ModelMenu({ provider, providers, options, selectedModel, client, canLis
 
 const styles = StyleSheet.create({
   trigger: { paddingHorizontal: 7, maxWidth: 280 },
+  phoneTrigger: { paddingHorizontal: 13, minHeight: 38, minWidth: 0, flexShrink: 1, flexDirection: "row", alignItems: "center",
+    gap: 6, borderRadius: 19, backgroundColor: "#f3f3f3" },
+  phoneTriggerLabel: { color: "#171717", flexShrink: 1, fontSize: 14, fontWeight: "600" },
+  phoneOptions: { flexGrow: 0, flexShrink: 1 },
+  phoneOptionsContent: { padding: 16, gap: 8 },
+  optionGroup: { borderRadius: 14, overflow: "hidden", backgroundColor: "#f4f4f4" },
+  optionSection: { color: palette.secondary, fontSize: 13, fontWeight: "600", marginTop: 7, marginLeft: 12 },
+  optionRow: { minHeight: 49, flexDirection: "row", alignItems: "center", gap: 9, paddingVertical: 10, paddingHorizontal: 15,
+    borderBottomWidth: StyleSheet.hairlineWidth, borderColor: palette.edge },
+  optionLabel: { color: palette.ink, fontSize: 16 },
+  optionDescription: { color: palette.secondary, fontSize: 13, marginTop: 3 },
+  optionValue: { color: palette.secondary, fontSize: 13, maxWidth: "55%" },
   triggerLabel: { color: palette.ink, fontSize: 13, fontWeight: "600", flexShrink: 1 },
   triggerProvider: { color: palette.muted, fontSize: 12, flexShrink: 2 },
   tabs: { flexGrow: 0, flexShrink: 0, borderBottomWidth: 1, borderColor: palette.edge },
   tabContent: { paddingHorizontal: 6, gap: 1 },
-  tab: { width: 35, height: 35, alignItems: "center", justifyContent: "center", borderBottomWidth: 2, borderColor: "transparent" },
+  tab: { width: Platform.OS === "android" ? 42 : 35, height: Platform.OS === "android" ? 44 : 35,
+    alignItems: "center", justifyContent: "center", borderBottomWidth: 2, borderColor: "transparent" },
   activeTab: { borderColor: palette.accent },
   hover: { backgroundColor: palette.canvas },
   search: { flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 11, borderBottomWidth: 1, borderColor: palette.edge },
@@ -164,7 +252,7 @@ const styles = StyleSheet.create({
     ...Platform.select({ web: { outlineColor: palette.accent, outlineOffset: -2 } }) },
   list: { minHeight: 58, maxHeight: 222, flexGrow: 0, flexShrink: 1 },
   listInner: { padding: 4, gap: 2 },
-  row: { minHeight: 29, paddingHorizontal: 8, paddingVertical: 4, flexDirection: "row", borderRadius: 6,
+  row: { minHeight: Platform.OS === "android" ? 44 : 29, paddingHorizontal: 8, paddingVertical: 4, flexDirection: "row", borderRadius: 6,
     alignItems: "center", justifyContent: "space-between", gap: 6 },
   selected: { backgroundColor: palette.accentSoft },
   label: { fontSize: 13, color: palette.ink, fontWeight: "600", flexShrink: 1 },

@@ -5,12 +5,18 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, net, protocol, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, net, protocol, session, shell } from "electron";
 import { desktopUpdates } from "./updates.mjs";
+import { withWorkspaceShellTarget } from "./workspace-shell.mjs";
+import { workspaceDownloadHandler } from "./workspace-download.mjs";
+import { chatBrowserPartition, installChatBrowser, prepareChatBrowser } from "./chat-browser.mjs";
 
 const appUrl = "agentboard2://desktop";
 const repoApp = fileURLToPath(new URL("../../app/dist", import.meta.url));
 const bundledDaemon = fileURLToPath(new URL("../dist/daemon.cjs", import.meta.url));
+const bundledPreview = app.isPackaged
+  ? pathToFileURL(join(process.resourcesPath, "port-preview.cjs"))
+  : new URL("../dist/port-preview.cjs", import.meta.url);
 const home = process.env.AGENTBOARD2_HOME || join(homedir(), ".agentboard2");
 const pairingLink = (args) => args.find((arg) => arg.startsWith("agentboard2://pair#offer=") && arg.length <= 16_384);
 let pendingPairing = pairingLink(process.argv);
@@ -35,10 +41,19 @@ function createWindow() {
       preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)),
       contextIsolation: true,
       sandbox: true,
+      webviewTag: true,
     },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event) => event.preventDefault());
+  installChatBrowser(window.webContents, session.fromPartition(chatBrowserPartition));
+  window.webContents.on("will-prevent-unload", (event) => {
+    const answer = dialog.showMessageBoxSync(window, {
+      type: "question", message: "工作区文件有未保存的更改。", buttons: ["继续编辑", "放弃更改"],
+      defaultId: 0, cancelId: 0, noLink: true,
+    });
+    if (answer === 1) event.preventDefault();
+  });
   void window.loadURL(appUrl);
   return window;
 }
@@ -70,7 +85,7 @@ function daemonRequest({ url, token }, method, params = {}) {
       if (error) fail(error);
       else done(result);
     }
-    socket.onopen = () => socket.send(JSON.stringify({ id: 0, method: "auth", params: { token } }));
+    socket.onopen = () => socket.send(JSON.stringify({ id: 0, method: "auth", params: { token, rpc: { min: 1, max: 2 } } }));
     socket.onmessage = ({ data }) => {
       try {
         const reply = JSON.parse(data);
@@ -134,7 +149,9 @@ async function ensureDaemon() {
   let child;
   try {
     child = spawn(process.execPath, [daemonPath], {
-      env: { ...process.env, AGENTBOARD2_HOME: home, AGENTBOARD2_MANAGED_DAEMON: "1", AGENTBOARD2_MANAGED_BUILD: build, ELECTRON_RUN_AS_NODE: "1" },
+      env: { ...process.env, AGENTBOARD2_HOME: home, AGENTBOARD2_MANAGED_DAEMON: "1", AGENTBOARD2_MANAGED_BUILD: build,
+        AGENTBOARD2_BROWSER_APP_PATH: app.getAppPath(), AGENTBOARD2_BROWSER_DEVELOPMENT: app.isPackaged ? "0" : "1",
+        ELECTRON_RUN_AS_NODE: "1" },
       windowsHide: true,
       detached: true,
       stdio: ["ignore", output, output],
@@ -158,6 +175,32 @@ function assertRenderer(event) {
   const sender = new URL(event.senderFrame?.url ?? "about:blank");
   if (sender.protocol !== "agentboard2:" || sender.hostname !== "desktop" ||
       event.senderFrame !== event.sender.mainFrame) throw new Error("Untrusted renderer");
+}
+
+const portPreviews = new WeakMap();
+let previewModule;
+
+function previewsFor(sender) {
+  const previous = portPreviews.get(sender);
+  if (previous) return previous;
+  const state = { closed: false, ready: (previewModule ??= import(bundledPreview.href)).then(({ DesktopPortPreviews }) => {
+    if (state.closed) throw new Error("预览页面已关闭");
+    return new DesktopPortPreviews();
+  }) };
+  const close = () => {
+    state.closed = true;
+    portPreviews.delete(sender);
+    sender.off("destroyed", close);
+    sender.off("render-process-gone", close);
+    sender.off("did-start-navigation", navigate);
+    void state.ready.then((previews) => previews.close()).catch(() => {});
+  };
+  const navigate = (event) => { if (event.isMainFrame && !event.isSameDocument) close(); };
+  portPreviews.set(sender, state);
+  sender.once("destroyed", close);
+  sender.once("render-process-gone", close);
+  sender.on("did-start-navigation", navigate);
+  return state;
 }
 
 let daemonOperation = Promise.resolve();
@@ -226,6 +269,11 @@ if (ownsInstance) void app.whenReady().then(() => {
     const result = await dialog.showOpenDialog({ properties: ["openDirectory"] });
     return result.filePaths[0] ?? null;
   });
+  ipcMain.handle("agentboard2:clipboard-text", (event, value) => {
+    assertRenderer(event);
+    if (typeof value !== "string" || value.length > 100_000) throw new Error("无法复制这段文本");
+    clipboard.writeText(value);
+  });
   const broadcast = (channel, value) => {
     for (const window of BrowserWindow.getAllWindows()) window.webContents.send(channel, value);
   };
@@ -246,8 +294,59 @@ if (ownsInstance) void app.whenReady().then(() => {
   ipcMain.handle("agentboard2:external", (event, address) => {
     assertRenderer(event);
     const url = new URL(address);
-    if (url.protocol !== "https:" || url.username || url.password) throw new Error("Unsupported URL");
+    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) throw new Error("Unsupported URL");
     return shell.openExternal(url.href);
+  });
+  ipcMain.handle("agentboard2:open-port-preview", async (event, request) => {
+    assertRenderer(event);
+    const state = previewsFor(event.sender);
+    const previews = await state.ready;
+    const result = await previews.prepare(request ?? {});
+    assertRenderer(event);
+    if (state.closed) throw new Error("预览页面已关闭");
+    await shell.openExternal(result.url);
+    return result;
+  });
+  ipcMain.handle("agentboard2:revoke-port-previews", async (event, serverId) => {
+    assertRenderer(event);
+    if (typeof serverId !== "string" || !serverId || serverId.length > 256) throw new Error("主机 ID 无效");
+    const current = portPreviews.get(event.sender);
+    if (current) (await current.ready).revoke(serverId);
+  });
+  ipcMain.handle("agentboard2:prepare-chat-browser", (event, address) => {
+    assertRenderer(event);
+    return prepareChatBrowser(event.sender, address);
+  });
+  ipcMain.handle("agentboard2:workspace-download", workspaceDownloadHandler({
+    assertRenderer, shell,
+    saveDialog: (sender, options) => {
+      const window = BrowserWindow.fromWebContents(sender);
+      return window ? dialog.showSaveDialog(window, options) : dialog.showSaveDialog(options);
+    },
+  }));
+  ipcMain.handle("agentboard2:workspace-native-file", async (event, request) => {
+    assertRenderer(event);
+    const { hostId, taskId, path, action } = request ?? {};
+    if (typeof hostId !== "string" || !hostId || hostId.length > 256 ||
+        typeof taskId !== "string" || !taskId || taskId.length > 256 ||
+        typeof path !== "string" || path.length > 4096 || !["open", "reveal", "prefer-editor"].includes(action)) {
+      throw new Error("文件操作参数无效");
+    }
+    const local = await findDaemon();
+    if (!local || hostId !== local.snapshot.host.id) throw new Error("本机无法打开其他主机上的文件");
+    if (!local.snapshot.capabilities?.workspaceNativePaths) throw new Error("本机 daemon 版本过旧，请更新后重试");
+    const source = await daemonRequest(local.direct, "chat.workspace.nativePath", { taskId, path });
+    return withWorkspaceShellTarget(source, path, action, async (target) => {
+      assertRenderer(event);
+      if (target.action === "editor") return false;
+      if (target.action === "reveal") {
+        shell.showItemInFolder(target.path);
+        return true;
+      }
+      const failure = await shell.openPath(target.path);
+      if (failure) throw new Error("无法用默认应用打开文件", { cause: failure });
+      return true;
+    });
   });
   createWindow();
   if (app.isPackaged && !process.env.AGENTBOARD2_TEST_DESKTOP) {

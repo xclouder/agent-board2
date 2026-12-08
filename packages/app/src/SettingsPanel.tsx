@@ -1,9 +1,13 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { nativeApplicationVersion } from "expo-application";
 import { useEffect, useRef, useState } from "react";
-import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import type { AntigravityChatAccount, AntigravityChatAuth, ProviderAccount, ProviderAccounts, ProviderInfo } from "@agentboard2/protocol";
+import { Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions } from "react-native";
+import type { AntigravityChatAccount, AntigravityChatAuth, Project, ProviderAccount, ProviderAccounts, ProviderInfo } from "@agentboard2/protocol";
 import { desktopBridge } from "./connectionStorage";
+import { setChatDiffVisible, setChatLinkPreviews, setChatLinksInApp, setChatMarkNewMessages, setChatScrollOnSend, setChatWorkspaceVisible,
+  useChatDiffVisible, useChatLinkPreviews, useChatLinksInApp, useChatMarkNewMessages, useChatScrollOnSend, useChatWorkspaceVisible } from "./chatDisplayPreferences";
+import { chatWidths, setChatWidth, useChatWidth } from "./chatWidthPreference";
+import { DictationSettings } from "./DictationSetup";
 import { RelaySettings } from "./RelaySettings";
 import { openProviderLink, ProviderCatalog, SettingMenu, SettingsGroup, ui } from "./ProviderSettings";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
@@ -66,15 +70,18 @@ export function useReleaseUpdates() {
 const pages = [
   { id: "providers", label: "Agents" },
   { id: "accounts", label: "AI Provider 账号" },
+  { id: "chat", label: "聊天" },
+  { id: "voice", label: "语音输入" },
   { id: "updates", label: "应用更新" },
   { id: "relay", label: "Relay" },
 ] as const;
 
-export function SettingsPanel({ fleet, close, primaryMachine, updates, connect, initial = "providers" }: {
+export function SettingsPanel({ fleet, close, primaryMachine, project, updates, connect, initial = "providers" }: {
   fleet: Fleet;
   close(): void;
   connect(): void;
   primaryMachine?: string;
+  project?: Project;
   updates: ReturnType<typeof useReleaseUpdates>;
   initial?: "providers" | "updates";
 }) {
@@ -83,6 +90,9 @@ export function SettingsPanel({ fleet, close, primaryMachine, updates, connect, 
   const machine = fleet.machines.find((item) => item.key === key)
     ?? fleet.machines.find((item) => item.status === "online") ?? fleet.machines[0];
   const compact = useWindowDimensions().width < 760;
+  const projectMachine = fleet.machines.find(({ key }) => key === primaryMachine);
+  const vocabularyProject = project && projectMachine?.snapshot?.capabilities?.dictationVocabulary ?
+    { project, client: fleet.connectedClient(projectMachine.key) } : undefined;
   const client = () => {
     if (!machine) throw new Error("请先连接运行 Agent 的机器");
     return fleet.clientFor(machine.key);
@@ -90,7 +100,7 @@ export function SettingsPanel({ fleet, close, primaryMachine, updates, connect, 
   return <Dialog title="设置" close={close} maxWidth={1020}>
     <View style={[styles.layout, compact && { flexDirection: "column" }]}>
       <View style={[styles.navigation, compact && styles.mobileNavigation]}>
-        {pages.map(({ id, label }) => <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: section === id }}
+        {pages.filter(({ id }) => id !== "voice" || Platform.OS === "web").map(({ id, label }) => <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: section === id }}
           onPress={() => setSection(id)} style={[styles.navItem, section === id && styles.navSelected]}>
           <Text style={[styles.title, section === id && { color: palette.accent }]}>{label}</Text>
         </Pressable>)}
@@ -102,7 +112,9 @@ export function SettingsPanel({ fleet, close, primaryMachine, updates, connect, 
           {(section === "providers" || section === "accounts") && machine && <SettingMenu label="Agent 主机" value={machine.name}
             options={fleet.machines.map(({ key, name }) => ({ id: key, label: name }))} onSelect={setKey} />}
         </View>
-        {section === "relay" ? <RelaySettings connect={connect} /> : section === "updates" ? <UpdateSettings updates={updates} /> : !machine
+        {section === "relay" ? <RelaySettings connect={connect} /> : section === "updates" ? <UpdateSettings updates={updates} /> :
+          section === "chat" ? <ChatSettings fleet={fleet} /> :
+          section === "voice" ? <DictationSettings client={fleet.connectedClient("local")} scope={vocabularyProject} /> : !machine
           ? <Text style={styles.hint}>请先连接运行 Agent 的机器。</Text>
           : section === "providers"
             ? <ProviderCatalog key={machine.key} machine={machine} client={client} />
@@ -110,6 +122,114 @@ export function SettingsPanel({ fleet, close, primaryMachine, updates, connect, 
       </ScrollView>
     </View>
   </Dialog>;
+}
+
+function ChatSettings({ fleet }: { fleet: Fleet }) {
+  const visible = useChatDiffVisible();
+  const workspaceVisible = useChatWorkspaceVisible();
+  const width = useChatWidth();
+  const markNewMessages = useChatMarkNewMessages();
+  const scrollOnSend = useChatScrollOnSend();
+  const linksInApp = useChatLinksInApp();
+  const linkPreviews = useChatLinkPreviews();
+  const local = fleet.machines.find(({ key }) => key === "local");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  async function configureSearch(enabled: boolean) {
+    setSaving(true);
+    setError(undefined);
+    try { await fleet.clientFor("local").call("chat.resume.search.configure", { enabled }); }
+    catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+    finally { setSaving(false); }
+  }
+  return <>
+    {Platform.OS === "web" && <SettingsGroup title="布局">
+      <View style={[styles.actions, { justifyContent: "space-between" }]}>
+        <View style={{ flexGrow: 1 }}>
+          <Text style={styles.title}>宽度</Text>
+          <Text style={styles.hint}>消息和输入框在宽窗格中可以扩展到的最大宽度</Text>
+        </View>
+        <View accessibilityRole="radiogroup" accessibilityLabel="聊天宽度" style={styles.widthChoices}>
+          {chatWidths.map(({ id, label }, index) => <button key={id} type="button" role="radio"
+            aria-checked={id === width} tabIndex={id === width ? 0 : -1}
+            style={{ padding: "5px 10px", cursor: "pointer", border: 0, borderRadius: 6, fontSize: 12,
+              color: id === width ? palette.accent : palette.secondary, background: id === width ? palette.paper : "transparent" }}
+            onClick={() => setChatWidth(id)} onKeyDown={(event) => {
+              const direction = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1
+                : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+              const next = direction ? (index + direction + chatWidths.length) % chatWidths.length
+                : event.key === "Home" ? 0 : event.key === "End" ? chatWidths.length - 1 : undefined;
+              if (next === undefined) return;
+              event.preventDefault();
+              setChatWidth(chatWidths[next].id);
+              event.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
+            }}>{label}</button>)}
+        </View>
+      </View>
+    </SettingsGroup>}
+    <SettingsGroup title="消息区">
+    {Platform.OS === "web" && <>
+      <View style={styles.row}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.title}>发送时滚动到最新消息</Text>
+          <Text style={styles.hint}>向上滚动时发送消息会跳到最新消息并跟随回复。关闭后将保持当前位置</Text>
+        </View>
+        <Switch accessibilityLabel="发送时滚动到最新消息" value={scrollOnSend} onValueChange={setChatScrollOnSend}
+          trackColor={{ true: palette.accent, false: palette.edge }} />
+      </View>
+      <View style={styles.row}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.title}>返回聊天时标记新消息</Text>
+          <Text style={styles.hint}>返回聊天时，在你离开期间收到的内容上方显示「新消息」分隔线。如果你之前在看最新消息，会滚动到该处。</Text>
+        </View>
+        <Switch accessibilityLabel="返回聊天时标记新消息" value={markNewMessages} onValueChange={setChatMarkNewMessages}
+          trackColor={{ true: palette.accent, false: palette.edge }} />
+      </View>
+      <View style={styles.row}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.title}>链接预览</Text>
+          <Text style={styles.hint}>悬停在网页链接上时显示预览。会话所在主机会向该网站请求页面内容。</Text>
+        </View>
+        <Switch accessibilityLabel="切换链接预览" value={linkPreviews} onValueChange={setChatLinkPreviews}
+          trackColor={{ true: palette.accent, false: palette.edge }} />
+      </View>
+    </>}
+    <View style={styles.row}>
+      <Text style={[styles.title, { flex: 1 }]}>显示每轮文件变更汇总</Text>
+      <Switch accessibilityLabel="显示每轮文件变更汇总" value={visible} onValueChange={setChatDiffVisible}
+        trackColor={{ true: palette.accent, false: palette.edge }} />
+    </View>
+    </SettingsGroup>
+    {Platform.OS === "web" && desktopBridge?.chatBrowserPartition && <SettingsGroup title="浏览器">
+      <View style={styles.row}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.title}>在内置浏览器打开聊天链接</Text>
+          <Text style={styles.hint}>Ctrl+点击使用首选浏览器，Ctrl+Shift+点击使用另一个浏览器</Text>
+        </View>
+        <Switch accessibilityLabel="在内置浏览器打开聊天链接" value={linksInApp} onValueChange={setChatLinksInApp}
+          trackColor={{ true: palette.accent, false: palette.edge }} />
+      </View>
+    </SettingsGroup>}
+    {Platform.OS === "web" && <SettingsGroup title="输入框">
+      <View style={styles.row}>
+        <Text style={[styles.title, { flex: 1 }]}>显示工作区详情</Text>
+        <Switch accessibilityLabel="显示工作区详情" value={workspaceVisible} onValueChange={setChatWorkspaceVisible}
+          trackColor={{ true: palette.accent, false: palette.edge }} />
+      </View>
+    </SettingsGroup>}
+    {local?.snapshot?.resumeSearch && <SettingsGroup title="会话历史">
+      <View style={styles.row}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.title}>全文搜索</Text>
+          <Text style={styles.hint}>搜索本机的应用会话和支持的 CLI 会话正文，允许已配对设备搜索。</Text>
+        </View>
+        <Switch accessibilityLabel="会话全文搜索" value={local.snapshot.resumeSearch.enabled}
+          disabled={saving || local.status !== "online"} onValueChange={(enabled) => void configureSearch(enabled)}
+          trackColor={{ true: palette.accent, false: palette.edge }} />
+      </View>
+      <ErrorText error={error} />
+    </SettingsGroup>}
+  </>;
 }
 
 function ProviderAccountsPanel({ machine, client }: {
@@ -223,16 +343,18 @@ function ProviderAccountGroup({ plugin, client, online }: {
   </SettingsGroup>;
 }
 
-const antigravityMethods: Array<{ id: AntigravityChatAuth["method"]; label: string }> = [
+export const antigravityMethods: Array<{ id: AntigravityChatAuth["method"]; label: string }> = [
   { id: "oauth-personal", label: "Google 个人账号" },
   { id: "oauth-business", label: "Gemini Enterprise" },
   { id: "gemini-api-key", label: "Gemini API Key" },
   { id: "agent-platform", label: "Google Agent Platform" },
 ];
 
-function AntigravityAuth({ client, online }: { client(): ReturnType<Fleet["clientFor"]>; online?: boolean }) {
+export function AntigravityAuth({ client, online, initialMethod }: {
+  client(): ReturnType<Fleet["clientFor"]>; online?: boolean; initialMethod?: AntigravityChatAuth["method"];
+}) {
   const [status, setStatus] = useState<AntigravityChatAccount>();
-  const [methodDraft, setMethod] = useState<AntigravityChatAuth["method"]>();
+  const [methodDraft, setMethod] = useState(initialMethod);
   const [cloudDraft, setCloud] = useState<{ project: string; location: string }>();
   const [key, setKey] = useState("");
   const [code, setCode] = useState("");
@@ -369,6 +491,7 @@ const styles = StyleSheet.create({
   accountContent: { padding: 10, borderTopWidth: 1, borderColor: palette.edge, gap: 7 },
   row: { flexDirection: "row", alignItems: "center", gap: 7 },
   actions: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 7 },
+  widthChoices: { flexDirection: "row", gap: 2, borderRadius: 8, padding: 2, backgroundColor: palette.canvas },
   title: { fontSize: 14, fontWeight: "700", color: palette.ink },
   hint: { fontSize: 12, color: palette.secondary },
   editor: { padding: 12, gap: 8, backgroundColor: palette.canvas, borderRadius: 8 },

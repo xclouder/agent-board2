@@ -9,6 +9,15 @@ await build({
   platform: "node",
   format: "cjs",
   target: "node22",
-  external: ["bufferutil", "utf-8-validate", "node-pty"],
+  external: ["bufferutil", "utf-8-validate", "koffi", "node-pty", "transcribe-cpp", "@vscode/ripgrep-universal"],
+  legalComments: "linked",
+});
+await build({
+  entryPoints: [file("../../client/dist/port-preview.js")],
+  outfile: file("../dist/port-preview.cjs"),
+  bundle: true,
+  platform: "node",
+  format: "cjs",
+  target: "node22",
   legalComments: "linked",
 });

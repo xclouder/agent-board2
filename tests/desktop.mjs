@@ -161,7 +161,7 @@ try {
   await wait(page.getByRole("button", { name: "关闭页签 Desktop workflow" }));
   await client.call("provider.defaults", { surface: "cli" });
   await client.call("provider.default", { providerId: "blank-terminal" });
-  await page.getByRole("button", { name: "＋ 对话", exact: true }).click();
+  await page.getByRole("button", { name: "新建对话", exact: true }).click();
   assert.equal(await page.getByText("空白终端", { exact: true }).count(), 0);
   await page.getByRole("button", { name: "打开会话", exact: true }).click();
   const model = page.getByRole("button", { name: "选择模型", exact: true });

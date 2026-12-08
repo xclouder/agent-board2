@@ -10,7 +10,8 @@
     }
   },
   "dependencies": {
+    "@agentboard2/protocol": "0.0.2",
     "cross-spawn": "^7.0.6",
-    "@agentboard2/protocol": "0.0.2"
+    "diff": "8.0.4"
   }
 }

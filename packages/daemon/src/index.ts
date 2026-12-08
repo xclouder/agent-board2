@@ -5,7 +5,7 @@ import { WebSocketServer } from "ws";
 import pino from "pino";
 import {
   legacyRpcVersions, negotiateRpc, protocolUpgradeMessage, rpcV2Methods, rpcVersionRange, rpcVersions,
-  connectionSchema, relayEndpointSchema, relaySettingsSchema, requests, requestEnvelope,
+  connectionSchema, precedingChatPlans, previewLoopbackHost, relayEndpointSchema, relaySettingsSchema, requests, requestEnvelope,
   type Connection, type RelayPairing, type RelayStatus, type ServerFrame,
 } from "@agentboard2/protocol";
 import {
@@ -15,6 +15,12 @@ import {
 import { builtInProviders, type ProviderPlugin } from "@agentboard2/providers";
 import { startRelayTransport, type RelaySocketLike } from "./relay-transport.js";
 import { Board } from "./board.js";
+import { ChatBrowserHost, managedBrowserRuntime, type BrowserRuntime } from "./chat-browser-host.js";
+import { PortPreviewHost } from "./port-preview.js";
+import { getLinkPreview } from "./link-preview/index.js";
+import { DictationCleanup } from "./dictation-cleanup.js";
+import { HostDictation } from "./host-dictation.js";
+import { resumeHistoryPages } from "./resume-history-pages.js";
 import { defaultHome, loadIdentity, lockHome, readJson, Store, writeJson } from "./store.js";
 
 export interface DaemonOptions {
@@ -23,6 +29,7 @@ export interface DaemonOptions {
   name?: string;
   relay?: string;
   publicRelay?: string;
+  browserRuntime?: BrowserRuntime;
 }
 
 export interface DaemonConnection {
@@ -86,6 +93,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
   let server: WebSocketServer | undefined;
   let relay: ReturnType<typeof startRelayTransport> | undefined;
   let store: Store | undefined;
+  let browser: ChatBrowserHost | undefined;
+  let preview: PortPreviewHost | undefined;
   let closeDaemon: (() => Promise<void>) | undefined;
   const stopped = Promise.withResolvers<void>();
   void stopped.promise.catch(() => undefined);
@@ -106,14 +115,45 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
     const providers = await loadProviders(home, settings);
     const sockets = new Set<RelaySocketLike>();
     const peers = new Set<(frame: ServerFrame) => void>();
+    const browserRuntime = options.browserRuntime ?? managedBrowserRuntime();
+    if (browserRuntime) browser = new ChatBrowserHost(browserRuntime, home, () => {
+      const address = server?.address();
+      return typeof address === "object" && address ? address.port : undefined;
+    });
     store = new Store(home);
     const board = new Board(store, { id: identity.id, name: identity.name }, providers, (frame) => {
       for (const peer of peers) peer(frame);
-    }, home);
+    }, home, !!browser, !!remote);
+    if (remote) {
+      const endpoint = new URL(remote.url);
+      const relayPort = previewLoopbackHost(endpoint.hostname) &&
+        (Number(endpoint.port) || (endpoint.protocol === "wss:" ? 443 : 80));
+      preview = new PortPreviewHost((taskId) => board.assertPreviewWorkspace(taskId), () => {
+        const listener = server?.address();
+        return new Set([
+          ...(listener && typeof listener === "object" ? [listener.port] : []),
+          ...(relayPort ? [relayPort] : []),
+        ]);
+      });
+    }
+    const dictation = new HostDictation(home);
+    const cleanup = new DictationCleanup(home, (id) => board.dictationCleanupTarget(id), () => board.dictationCleanupProviders());
+    const searches = new WeakMap<AbortSignal, { id?: string; controller: AbortController }>();
 
     const methods = {
+      "chat.linkPreview": (input: unknown) => getLinkPreview(requests["chat.linkPreview"].parse(input).url),
+      "chat.githubReference": (input: unknown) => board.getGitHubReference(requests["chat.githubReference"].parse(input)),
+      "chat.githubLinkPreview": (input: unknown) => board.getGitHubLinkPreview(requests["chat.githubLinkPreview"].parse(input)),
+      "chat.browser": (input: unknown, owner: string) => {
+        if (!browser) throw new Error("主机不支持内置浏览器");
+        const command = requests["chat.browser"].parse(input);
+        if (command.action === "open") board.assertPreviewWorkspace(command.taskId);
+        return browser.request(owner, command);
+      },
       "board.get": () => board.snapshot(),
       "project.add": (input: unknown) => board.addProject(requests["project.add"].parse(input)),
+      "project.associate": (input: unknown) => board.associateProject(requests["project.associate"].parse(input)),
+      "project.dictation.terms": (input: unknown) => board.updateProjectDictationTerms(requests["project.dictation.terms"].parse(input)),
       "provider.set": (input: unknown) => board.setProvider(requests["provider.set"].parse(input)),
       "provider.detect": (input: unknown) => board.detect(requests["provider.detect"].parse(input).providerId),
       "provider.models": (input: unknown, _owner: string, signal: AbortSignal) =>
@@ -139,27 +179,98 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         return board.antigravity.cancel(owner, flowId);
       },
       "project.files": (input: unknown) => board.files(requests["project.files"].parse(input)),
+      "speech.configure": (input: unknown) => dictation.configure(requests["speech.configure"].parse(input)),
+      "speech.download": (input: unknown) => dictation.download(requests["speech.download"].parse(input).modelId),
+      "speech.record.append": (input: unknown, owner: string) => dictation.append(owner, requests["speech.record.append"].parse(input)),
+      "speech.record.cancel": (input: unknown, owner: string) => dictation.cancel(owner, requests["speech.record.cancel"].parse(input).id),
+      "speech.cleanup.settings": (input: unknown) => cleanup.settings(requests["speech.cleanup.settings"].parse(input).providerId),
+      "speech.cleanup.configure": (input: unknown) => cleanup.configure(requests["speech.cleanup.configure"].parse(input)),
+      "speech.cleanup.run": (input: unknown, owner: string, signal: AbortSignal) =>
+        cleanup.run(owner, requests["speech.cleanup.run"].parse(input), signal),
+      "speech.cleanup.cancel": (input: unknown, owner: string) => cleanup.cancel(owner, requests["speech.cleanup.cancel"].parse(input).id),
       "chat.terminal.history": (input: unknown) => board.readTerminalHistory(requests["chat.terminal.history"].parse(input)),
       "chat.file": (input: unknown) => board.previewFile(requests["chat.file"].parse(input)),
+      "chat.image": (input: unknown) => board.previewImage(requests["chat.image"].parse(input)),
+      "chat.workspace.entries": (input: unknown) => board.listWorkspaceEntries(requests["chat.workspace.entries"].parse(input)),
+      "chat.workspace.search": (input: unknown, _owner: string, peer: AbortSignal) => {
+        const search = requests["chat.workspace.search"].parse(input);
+        searches.get(peer)?.controller.abort(new Error("搜索已更新"));
+        const controller = new AbortController();
+        searches.set(peer, { id: search.searchId, controller });
+        return Promise.resolve().then(() => board.searchWorkspace(search, AbortSignal.any([peer, controller.signal]))).finally(() => {
+          if (searches.get(peer)?.controller === controller) searches.delete(peer);
+        });
+      },
+      "chat.workspace.search.cancel": (input: unknown, _owner: string, peer: AbortSignal) => {
+        const { searchId } = requests["chat.workspace.search.cancel"].parse(input);
+        const running = searches.get(peer);
+        if (!running || running.id !== searchId) return false;
+        running.controller.abort(new Error("搜索已取消"));
+        return true;
+      },
+      "chat.workspace.fileLinks": (input: unknown, _owner: string, peer: AbortSignal) =>
+        board.checkWorkspaceFileLinks(requests["chat.workspace.fileLinks"].parse(input), peer),
+      "chat.workspace.open": (input: unknown) => board.openWorkspaceFile(requests["chat.workspace.open"].parse(input)),
+      "chat.workspace.download": (input: unknown) => board.downloadWorkspaceFile(requests["chat.workspace.download"].parse(input)),
+      "chat.workspace.save": (input: unknown) => board.saveWorkspaceFile(requests["chat.workspace.save"].parse(input)),
+      "chat.workspace.status": (input: unknown) => board.getWorkspaceStatus(requests["chat.workspace.status"].parse(input)),
+      "chat.workspace.gitActions": (input: unknown) => board.getWorkspaceGitActions(requests["chat.workspace.gitActions"].parse(input)),
+      "chat.workspace.commit": (input: unknown) => board.commitWorkspace(requests["chat.workspace.commit"].parse(input)),
+      "chat.workspace.push": (input: unknown) => board.pushWorkspace(requests["chat.workspace.push"].parse(input)),
+      "chat.workspace.history": (input: unknown) => board.getWorkspaceHistory(requests["chat.workspace.history"].parse(input)),
+      "chat.workspace.branchCompare": (input: unknown) => board.getWorkspaceBranchCompare(requests["chat.workspace.branchCompare"].parse(input)),
+      "chat.workspace.identity": (input: unknown) => board.getWorkspaceIdentity(requests["chat.workspace.identity"].parse(input)),
+      "chat.workspace.branches": (input: unknown) => board.getWorkspaceBranches(requests["chat.workspace.branches"].parse(input)),
+      "chat.workspace.pr.get": (input: unknown) => board.getWorkspacePr(requests["chat.workspace.pr.get"].parse(input)),
+      "chat.workspace.pr.section": (input: unknown) => board.getWorkspacePrSection(requests["chat.workspace.pr.section"].parse(input)),
+      "chat.workspace.pr.link": (input: unknown) => board.linkWorkspacePr(requests["chat.workspace.pr.link"].parse(input)),
+      "chat.workspace.pr.discussion": (input: unknown) => board.updateWorkspacePrDiscussion(requests["chat.workspace.pr.discussion"].parse(input)),
+      "chat.workspace.pr.ask": (input: unknown) => board.askWorkspacePrAgent(requests["chat.workspace.pr.ask"].parse(input)),
+      "chat.workspace.pr.fileViews": (input: unknown) => board.getWorkspacePrFileViews(requests["chat.workspace.pr.fileViews"].parse(input)),
+      "chat.workspace.pr.fileViewed": (input: unknown) => board.setWorkspacePrFileViewed(requests["chat.workspace.pr.fileViewed"].parse(input)),
+      "chat.workspace.pr.fileContext": (input: unknown) => board.getWorkspacePrFileContext(requests["chat.workspace.pr.fileContext"].parse(input)),
+      "chat.workspace.pr.lineComment": (input: unknown) => board.addWorkspacePrLineComment(requests["chat.workspace.pr.lineComment"].parse(input)),
+      "chat.workspace.switchBranch": (input: unknown) => board.switchWorkspaceBranch(requests["chat.workspace.switchBranch"].parse(input)),
+      "chat.workspace.branchDiff": (input: unknown) => board.getWorkspaceBranchDiff(requests["chat.workspace.branchDiff"].parse(input)),
+      "chat.workspace.review.get": (input: unknown) => board.getWorkspaceReview(requests["chat.workspace.review.get"].parse(input)),
+      "chat.workspace.review.save": (input: unknown) => board.saveWorkspaceReview(requests["chat.workspace.review.save"].parse(input)),
+      "chat.workspace.review.remove": (input: unknown) => board.removeWorkspaceReview(requests["chat.workspace.review.remove"].parse(input)),
+      "chat.workspace.review.send": (input: unknown) => board.sendWorkspaceReview(requests["chat.workspace.review.send"].parse(input)),
+      "chat.workspace.diff": (input: unknown) => board.getWorkspaceDiff(requests["chat.workspace.diff"].parse(input)),
+      "chat.workspace.createEntry": (input: unknown) => board.createWorkspaceEntry(requests["chat.workspace.createEntry"].parse(input)),
+      "chat.workspace.stage": (input: unknown) => board.stageWorkspaceChanges(requests["chat.workspace.stage"].parse(input)),
       "chat.approval": (input: unknown) => board.changeApproval(requests["chat.approval"].parse(input)),
       "chat.goal": (input: unknown) => board.chatGoal(requests["chat.goal"].parse(input)),
+      "chat.workers": (input: unknown) => board.chatWorkers(requests["chat.workers"].parse(input)),
+      "chat.worker.stop": (input: unknown) => board.stopChatWorker(requests["chat.worker.stop"].parse(input)),
+      "chat.worker.respond": (input: unknown) => board.respondToChatWorker(requests["chat.worker.respond"].parse(input)),
       "chat.handoff": (input: unknown) => board.handoff(requests["chat.handoff"].parse(input)),
       "chat.switchProvider": (input: unknown) => board.switchProvider(requests["chat.switchProvider"].parse(input)),
       "chat.find": (input: unknown) => board.findMessages(requests["chat.find"].parse(input)),
+      "chat.find.occurrences": (input: unknown) => board.findOccurrences(requests["chat.find.occurrences"].parse(input)),
+      "chat.outline": (input: unknown) => board.conversationOutline(requests["chat.outline"].parse(input).taskId),
       "chat.send": (input: unknown) => board.submitChat(requests["chat.send"].parse(input)),
       "chat.queue.edit": (input: unknown) => board.editQueued(requests["chat.queue.edit"].parse(input)),
       "chat.queue.move": (input: unknown) => board.moveQueued(requests["chat.queue.move"].parse(input)),
       "chat.queue.remove": (input: unknown) => board.removeQueued(requests["chat.queue.remove"].parse(input)),
       "chat.queue.send": (input: unknown) => board.sendQueued(requests["chat.queue.send"].parse(input)),
       "chat.queue.resume": (input: unknown) => board.resumeQueue(requests["chat.queue.resume"].parse(input).taskId),
+      "chat.queue.editLease": (input: unknown) => board.queuedEditLease(requests["chat.queue.editLease"].parse(input)),
+      "chat.queue.editStatus": (input: unknown) => board.queuedEditStatus(requests["chat.queue.editStatus"].parse(input)),
       "chat.question": (input: unknown) => board.answerQuestions(requests["chat.question"].parse(input)),
       "chat.session.info": (input: unknown) => board.sessionInfo(requests["chat.session.info"].parse(input).taskId),
+      "chat.context.copy": (input: unknown) => board.copyChatContext(requests["chat.context.copy"].parse(input)),
+      "chat.quick.list": (input: unknown) => board.listChatQuickCommands(requests["chat.quick.list"].parse(input)),
+      "chat.quick.get": (input: unknown) => board.getChatQuickCommand(requests["chat.quick.get"].parse(input)),
+      "chat.quick.save": (input: unknown) => board.saveChatQuickCommand(requests["chat.quick.save"].parse(input)),
+      "chat.quick.remove": (input: unknown) => board.removeChatQuickCommand(requests["chat.quick.remove"].parse(input)),
+      "chat.quick.run": (input: unknown) => board.runChatQuickCommand(requests["chat.quick.run"].parse(input)),
       "chat.fork": (input: unknown) => board.forkChat(requests["chat.fork"].parse(input)),
       "chat.rewind": (input: unknown) => board.rewindChat(requests["chat.rewind"].parse(input)),
       "chat.continue": (input: unknown) => board.continueChat(requests["chat.continue"].parse(input)),
       "chat.create": (input: unknown) => board.createChat(requests["chat.create"].parse(input)),
-      "chat.history": (input: unknown) => board.nativeHistory(requests["chat.history"].parse(input)),
-      "chat.adopt": (input: unknown) => board.adoptHistory(requests["chat.adopt"].parse(input)),
+      "chat.resume.workspaces": (input: unknown) => board.resumeWorkspaces(requests["chat.resume.workspaces"].parse(input)),
+      "chat.adopt": (input: unknown, _owner: string, signal: AbortSignal) => board.adoptHistory(requests["chat.adopt"].parse(input), signal),
       "chat.rename": (input: unknown) => board.renameChat(requests["chat.rename"].parse(input)),
       "chat.archive": (input: unknown) => board.archiveChat(requests["chat.archive"].parse(input)),
       "chat.controls": (input: unknown) => board.chatControls(requests["chat.controls"].parse(input).taskId),
@@ -172,7 +283,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "task.get": (input: unknown) => board.conversation(requests["task.get"].parse(input).taskId),
       "task.start": (input: unknown) => board.start(requests["task.start"].parse(input)),
       "task.message": (input: unknown) => board.send(requests["task.message"].parse(input)),
-      "task.cancel": (input: unknown) => board.cancel(requests["task.cancel"].parse(input).taskId),
+      "task.cancel": (input: unknown) => {
+        const { taskId, expectedTurn } = requests["task.cancel"].parse(input);
+        return board.cancel(taskId, expectedTurn);
+      },
       "task.finish": (input: unknown) => board.finish(requests["task.finish"].parse(input).taskId),
       "task.permission": (input: unknown) => board.decide(requests["task.permission"].parse(input)),
     };
@@ -181,7 +295,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       sockets.add(socket);
       const owner = randomUUID();
       const peer = new AbortController();
+      const readResumeHistory = resumeHistoryPages(board, !protectedRelay, peer.signal);
       let version: number | undefined;
+      let previewOnly = false;
       const authTimer = setTimeout(() => socket.close(1008, "Authentication timed out"), 20_000);
       const transport: Transport = {
         send: (data) => new Promise<void>((accept, reject) => {
@@ -223,7 +339,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           const overlap = page.epoch === previous.epoch && previous.total >= page.start && previous.total <= page.total;
           const start = overlap ? Math.max(page.start, Math.min(previous.total, frame.dirtyIndex ?? previous.total)) : page.start;
           viewed.set(id, { epoch: page.epoch, total: page.total });
-          send({ event: "chat.page", data: { ...page, start, messages: page.messages.slice(start - page.start) } });
+          const offset = start - page.start;
+          const omittedPlans = precedingChatPlans(page.messages, offset);
+          const precedingPlans = omittedPlans ? { ...page.precedingPlans, ...omittedPlans } : page.precedingPlans;
+          send({ event: "chat.page", data: { ...page, start, precedingPlans, messages: page.messages.slice(offset) } });
           return;
         }
         send(frame);
@@ -233,6 +352,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         peers.delete(forward);
         clearTimeout(authTimer);
         peer.abort(new Error("客户端连接已关闭"));
+        browser?.disconnect(owner);
+        preview?.disconnect(owner);
         board.antigravity.disconnect(owner);
         transport.onclose?.(Number(args[0]), String(args[1] ?? ""));
       });
@@ -266,8 +387,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             void queue.then(() => socket.close(1008, "RPC version mismatch"));
             return;
           }
+          const scope = params && typeof params === "object" && "scope" in params ? params.scope : undefined;
+          if (scope !== undefined && (scope !== "preview" || !protectedRelay || !preview || selected < 2)) {
+            send({ id, error: "预览转发需要已配对的 Relay 连接" });
+            void queue.then(() => socket.close(1008, "Unsupported connection scope"));
+            return;
+          }
           version = selected;
+          previewOnly = scope === "preview";
           clearTimeout(authTimer);
+          if (previewOnly) {
+            send({ id, result: { host: { id: identity.id, name: identity.name }, capabilities: { remotePortPreview: true },
+              rpc: { version, supported: rpcVersions } } });
+            return;
+          }
           peers.add(forward);
           const snapshot = board.snapshot();
           send({ id, result: {
@@ -279,9 +412,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         }
         try {
           if (shuttingDown) throw new Error("Daemon 正在关闭");
+          if (previewOnly || method === "chat.preview") {
+            if (!previewOnly || method !== "chat.preview" || !preview) throw new Error("此连接无权执行该操作");
+            void preview.request(owner, requests["chat.preview"].parse(params)).then(
+              (result) => send({ id, result }),
+              (error: unknown) => send({ id, error: error instanceof Error ? error.message : String(error) }),
+            );
+            return;
+          }
           if (version < 2 && rpcV2Methods.has(method)) {
             send({ id, error: protocolUpgradeMessage("client"), upgrade: "client" });
             return;
+          }
+          if (protectedRelay && method.startsWith("speech.cleanup.")) {
+            throw new Error("请在本机使用 AI 语音修订");
           }
           if (method === "relay.settings" && !protectedRelay) {
             const status: RelayStatus = {
@@ -296,6 +440,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           }
           if ((method === "daemon.shutdown" || method === "relay.configure") && !protectedRelay && managedByDesktop) {
             if (board.busy) throw new Error("请先结束正在运行的 Agent 与终端，再重启 daemon");
+            if (dictation.activeRecording) throw new Error("请先结束语音输入，再重启 daemon");
             if (method === "relay.configure") {
               const { endpoint, publicEndpoint } = relaySettingsSchema.parse(params);
               writeJson(settingsFile, {
@@ -310,12 +455,46 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           if (method === "chat.page") {
             const input = requests["chat.page"].parse(params);
             const page = board.conversationPage(input);
-            if (input.before === undefined) viewed.set(input.taskId, { epoch: page.epoch, total: page.total });
+            if (input.before === undefined && input.around === undefined && input.aroundMessageId === undefined) {
+              viewed.set(input.taskId, { epoch: page.epoch, total: page.total });
+            }
             send({ id, result: page });
             return;
           }
-          if (!Object.hasOwn(methods, method)) throw new Error("方法不存在");
-          const reply = methods[method as keyof typeof methods](params, owner, peer.signal);
+          if (method === "chat.resume.search.configure") {
+            if (protectedRelay) throw new Error("请在运行 daemon 的电脑上设置会话全文搜索");
+            const { enabled } = requests[method].parse(params);
+            send({ id, result: board.configureResumeSearch(enabled) });
+            return;
+          }
+          let reply: unknown;
+          if (method === "speech.setup") reply = { ...dictation.setup(), ...(!protectedRelay && { cleanupSupported: true }) };
+          else if (method === "speech.record.start") {
+            const { id, words, projectId } = requests[method].parse(params);
+            const context = words ?? (projectId ? { removeFillers: true, terms: board.projectDictationTerms(projectId) } : undefined);
+            reply = dictation.start(owner, id, peer.signal, context, !protectedRelay && words ? cleanup.activeCorrectionWord() : undefined);
+          }
+          else if (method === "speech.record.finish") {
+            reply = dictation.finish(owner, requests[method].parse(params).id).then((result) =>
+              !protectedRelay && result.text.trim() && cleanup.enabled ? { ...result, cleanup: true } : result);
+          }
+          else if (method === "chat.resume.history") reply = readResumeHistory(requests[method].parse(params));
+          else if (method === "chat.resume.search") reply = board.resumeSearch(requests[method].parse(params), !protectedRelay, peer.signal);
+          else if (method === "chat.resume.preview") reply = board.resumePreview(requests[method].parse(params), !protectedRelay, peer.signal);
+          else if (method === "chat.resume.handoff.info") reply = board.resumeHandoffInfo(requests[method].parse(params), !protectedRelay, peer.signal);
+          else if (method === "chat.resume.handoff") reply = board.resumeHandoff(requests[method].parse(params), !protectedRelay, peer.signal);
+          else if (method === "chat.resume.log") reply = board.resumeLog(requests[method].parse(params), !protectedRelay, peer.signal);
+          else if (method === "chat.workspace.nativePath") reply = board.getWorkspaceNativePath(requests[method].parse(params), !protectedRelay);
+          else if (method === "chat.resume.summaries") reply = board.resumeSummaries(requests[method].parse(params), !protectedRelay);
+          else if (method === "chat.resume.nativeSearch") reply = board.searchNativeResume(requests[method].parse(params), owner, peer.signal);
+          else if (method === "chat.resume.nativeSearch.cancel") {
+            reply = board.cancelNativeResume(owner, requests[method].parse(params).requestId);
+          }
+          else if (method === "chat.history") reply = board.nativeHistory(requests[method].parse(params), !protectedRelay);
+          else {
+            if (!Object.hasOwn(methods, method)) throw new Error("方法不存在");
+            reply = methods[method as keyof typeof methods](params, owner, peer.signal);
+          }
           void Promise.resolve(reply).then(
             (result) => send({ id, result }),
             (error: unknown) => send({ id, error: error instanceof Error ? error.message : String(error) }),
@@ -379,8 +558,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
     let closing: Promise<void> | undefined;
     closeDaemon = () => closing ??= (async () => {
       shuttingDown = true;
+      browser?.close();
+      preview?.close();
       for (const socket of sockets) socket.terminate();
-      await board.stop();
+      await Promise.all([board.stop(), dictation.close(), cleanup.close()]);
       await relay?.stop();
       await new Promise<void>((done) => listener.close(() => done()));
     })().finally(() => {
@@ -391,6 +572,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
     });
     return { connection, closed: stopped.promise, close: closeDaemon };
   } catch (error) {
+    browser?.close();
+    preview?.close();
     await relay?.stop();
     server?.close();
     try { store?.close(); } finally { unlock(); }

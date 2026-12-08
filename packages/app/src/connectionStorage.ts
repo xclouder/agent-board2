@@ -1,13 +1,32 @@
 import type { Connection, RelayPairing, RelaySettings, RelayStatus } from "@agentboard2/protocol";
 import type { UpdateState } from "./updates";
 
+export interface WorkspaceDownload {
+  (request: { action: "start"; name: string; size: number; openAfter: boolean }): Promise<string | null>;
+  (request: { action: "finish"; id: string }): Promise<string>;
+  (request: { action: "append"; id: string; offset: number; data: string } |
+    { action: "cancel" | "open"; id: string }): Promise<void>;
+}
+
 export interface DesktopBridge {
   localConnection(): Promise<Connection>;
   relaySettings(settings?: RelaySettings): Promise<RelayStatus>;
   takePairingLink(): Promise<string | undefined>;
   onPairingLink(listener: () => void): () => void;
   pickFolder(): Promise<string | null>;
+  writeClipboardText?(text: string): Promise<void>;
   openExternal(url: string): Promise<void>;
+  openPortPreview?(request: { connection: RelayPairing["connection"]; taskId: string; url: string }):
+    Promise<{ url: string; remotePort: number; localPort: number; created: boolean }>;
+  revokePortPreviews?(serverId: string): Promise<void>;
+  chatBrowserPartition?: string;
+  prepareChatBrowser?(url: string): Promise<string>;
+  onChatBrowserEvent?(listener: (event: { pageId: number } & (
+    { type: "popup"; url: string } | { type: "address" | "close" } |
+    { type: "shortcut"; shortcut: KeyboardEventInit & { type: "keydown" | "keyup" } }
+  )) => void): () => void;
+  workspaceNativeFile?(request: { hostId: string; taskId: string; path: string; action: "open" | "reveal" | "prefer-editor" }): Promise<boolean>;
+  workspaceDownload?: WorkspaceDownload;
   update(action: "status" | "check" | "download" | "install"): Promise<UpdateState | undefined>;
   onNewTask(listener: () => void): () => void;
   onUpdate(listener: (state: UpdateState) => void): () => void;

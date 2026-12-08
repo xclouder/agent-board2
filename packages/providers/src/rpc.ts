@@ -19,6 +19,7 @@ export interface Launch {
   authMethod?: string;
   captureHistory?: boolean;
   hiddenValues?: string[];
+  terminateTree?: boolean;
 }
 
 export function launchEnvironment(launch: Pick<Launch, "env" | "omitEnv">): NodeJS.ProcessEnv {
@@ -27,15 +28,17 @@ export function launchEnvironment(launch: Pick<Launch, "env" | "omitEnv">): Node
   return { ...env, ...launch.env };
 }
 
-export function stopProviderProcess(child: Pick<ChildProcessWithoutNullStreams, "pid" | "spawnfile" | "kill">): void {
+export function stopProviderProcess(child: Pick<ChildProcessWithoutNullStreams, "pid" | "spawnfile" | "kill">, windowsTree = false): void {
   const pid = child.pid;
-  if (process.platform === "win32" && pid && child.spawnfile.toLowerCase().endsWith("cmd.exe")) {
+  if (process.platform === "win32" && pid && (windowsTree || child.spawnfile.toLowerCase().endsWith("cmd.exe"))) {
     execFile("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 2_000 },
       (error) => { if (error) child.kill(); });
   } else {
     child.kill();
   }
 }
+
+export class ProviderRequestResolved extends Error {}
 
 export class JsonRpcProcess {
   private readonly child: ChildProcessWithoutNullStreams;
@@ -50,14 +53,16 @@ export class JsonRpcProcess {
   private closing = false;
   private readonly stopped = Promise.withResolvers<void>();
   onNotify?: (method: string, params: Record<string, unknown>) => void;
-  onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+  onRequest?: (method: string, params: Record<string, unknown>, requestId: number | string) => Promise<unknown>;
   onClose?: (error: Error) => void;
 
   private readonly hidden: readonly string[];
+  private readonly terminateTree: boolean;
 
   constructor(launch: Launch, private readonly jsonrpc: boolean, signal?: AbortSignal) {
     signal?.throwIfAborted();
     this.hidden = launch.hiddenValues?.filter(Boolean) ?? [];
+    this.terminateTree = !!launch.terminateTree;
     this.child = spawn(launch.command, launch.args, {
       cwd: launch.cwd,
       env: launchEnvironment(launch),
@@ -102,7 +107,7 @@ export class JsonRpcProcess {
     this.closing = true;
     this.fail(new Error("Provider session closed"));
     if (this.child.exitCode === null && this.child.signalCode === null) {
-      stopProviderProcess(this.child);
+      stopProviderProcess(this.child, this.terminateTree);
     }
     const deadline = setTimeout(() => {
       if (this.child.exitCode === null && this.child.signalCode === null) this.child.kill("SIGKILL");
@@ -146,9 +151,11 @@ export class JsonRpcProcess {
   private async answer(id: number | string, method: string, params: Record<string, unknown>): Promise<void> {
     try {
       if (!this.onRequest) throw new Error(`Unsupported provider request: ${method}`);
-      this.write({ id, result: await this.onRequest(method, params) });
+      this.write({ id, result: await this.onRequest(method, params, id) });
     } catch (error) {
-      this.write({ id, error: { code: -32603, message: error instanceof Error ? error.message : String(error) } });
+      if (!(error instanceof ProviderRequestResolved)) {
+        this.write({ id, error: { code: -32603, message: error instanceof Error ? error.message : String(error) } });
+      }
     }
   }
 

@@ -1,7 +1,41 @@
 import { JsonRpcProcess, record, type Launch } from "./rpc.js";
-import { compactHistory, initializeAcp, type NativeMessage } from "./history.js";
+import { initializeAcp } from "./history.js";
+import { acpFileChanges } from "./file-edits.js";
+import { acpItemKey, AcpTurnUpdates } from "./acp-items.js";
+import { AcpHistory } from "./acp-history.js";
 import type { AgentSession, RunHooks } from "./index.js";
-import type { AgentControls, AgentOption, ChatAttachment } from "@agentboard2/protocol";
+import type { AgentControls, AgentOption, ApprovalOptionKind, ChatAttachment } from "@agentboard2/protocol";
+
+function approvalContext(tool: Record<string, unknown>) {
+  const raw = record(tool.rawInput);
+  const args = Array.isArray(raw.args) ? raw.args : [];
+  const command = Array.isArray(raw.command) ? raw.command : typeof raw.command === "string" ? [raw.command, ...args] : [];
+  const workingDirectory = typeof raw.cwd === "string" ? raw.cwd.slice(0, 2_000) : undefined;
+  if (tool.kind === "execute" || command.length) {
+    const invocation = command.length && command.every((part) => typeof part === "string")
+      ? command.map((part) => /\s/u.test(part) && command.length > 1 ? JSON.stringify(part) : part).join(" ")
+      : typeof tool.rawInput === "string" ? tool.rawInput : undefined;
+    return { action: "command" as const, detail: invocation?.slice(0, 16_000), cwd: workingDirectory };
+  }
+  if (tool.kind === "edit" || tool.kind === "delete" || tool.kind === "move") {
+    const paths = new Set<string>();
+    const sections: string[] = [];
+    for (const file of acpFileChanges(tool.content)?.files ?? []) {
+      paths.add(file.path);
+      if (file.patch) sections.push(`${file.path}\n${file.patch}`);
+    }
+    for (const location of Array.isArray(tool.locations) ? tool.locations.slice(0, 100) : []) {
+      const path = record(location).path;
+      if (typeof path === "string") paths.add(path);
+    }
+    for (const key of ["path", "filePath", "file_path", "old_path", "new_path", "oldPath", "newPath"]) {
+      if (typeof raw[key] === "string") paths.add(raw[key]);
+    }
+    const detail = [[...paths].join("\n"), ...sections].filter(Boolean).join("\n\n") ||
+      (typeof tool.rawInput === "string" ? tool.rawInput : undefined);
+    return { action: "files" as const, detail: detail?.slice(0, 16_000), cwd: workingDirectory };
+  }
+}
 
 function controlsFromOptions(data: unknown): AgentOption[] {
   return (Array.isArray(data) ? data : []).map(record).flatMap((option) => {
@@ -63,12 +97,15 @@ export async function acpSession(
   const rpc = new JsonRpcProcess(launch, true, signal);
   let hooks: RunHooks | undefined;
   let text = "";
+  let turnUpdates = new AcpTurnUpdates();
+  const activeItems = new Set<string>();
+  const settledItems = new Set<string>();
   let currentSession: string | undefined;
   const controls: AgentControls = { options: [], commands: [] };
-  const thought = new Map<string, string>();
   const optionMethods = new Map<string, string>();
-  const history: NativeMessage[] = [];
-  let replaying = Boolean(launch.captureHistory && previousId);
+  const history = launch.captureHistory && previousId ? new AcpHistory() : undefined;
+  let replaying = false;
+  let opening: Record<string, unknown>[] | undefined;
   function optionsFrom(result: Record<string, unknown>) {
     if (Array.isArray(result.configOptions)) {
       controls.options = controlsFromOptions(result.configOptions);
@@ -91,42 +128,33 @@ export async function acpSession(
     }
   }
   rpc.onNotify = (method, params) => {
-    if (method !== "session/update" || (currentSession && params.sessionId !== currentSession)) return;
+    if (replaying && (method === "_x.ai/session/update" || method === "_x.ai/session_notification") && params.sessionId === previousId) {
+      const update = record(params.update);
+      if (update.sessionUpdate === "turn_completed") history?.observe(params, update);
+      return;
+    }
+    if (method !== "session/update") return;
+    const selected = currentSession ?? previousId;
     const update = record(params.update);
-    const content = record(update.content);
-    if (replaying && params.sessionId === previousId && content.type === "text" && typeof content.text === "string" &&
-        (update.sessionUpdate === "user_message_chunk" || update.sessionUpdate === "agent_message_chunk")) {
-      const role = update.sessionUpdate === "user_message_chunk" ? "user" : "assistant";
-      const last = history.at(-1);
-      if (last?.role === role) last.text += content.text;
-      else history.push({ role, text: content.text });
+    if (!selected) {
+      if (opening && opening.length < 32 && typeof params.sessionId === "string" && /^(?:available_commands|config_option|current_mode|usage)_update$/u.test(String(update.sessionUpdate)) &&
+          Buffer.byteLength(JSON.stringify(update)) <= 100_000) opening.push(params);
+      return;
     }
-    if (update.sessionUpdate === "agent_message_chunk" && content.type === "text" && typeof content.text === "string") {
-      if (!hooks) return;
-      text += content.text;
-      hooks.text(text);
-    }
-    if (update.sessionUpdate === "agent_thought_chunk" && typeof content.text === "string") {
-      const key = String(update.messageId ?? "thought");
-      const next = (thought.get(key) ?? "") + content.text;
-      thought.set(key, next);
-      hooks?.timeline?.({ id: key, kind: "thought", title: "思考", text: next });
-    }
-    if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-      const details = Array.isArray(update.content) ? update.content.flatMap((item) => {
-        const block = record(item);
-        const value = record(block.content).text;
-        return typeof value === "string" ? [value] : [];
-      }).join("\n") : undefined;
-      hooks?.timeline?.({
-        id: String(update.toolCallId), kind: "tool", title: String(update.title ?? update.kind ?? "工具调用"),
-        status: typeof update.status === "string" ? update.status : undefined,
-        text: details,
-      });
-    }
-    if (update.sessionUpdate === "plan" && Array.isArray(update.entries)) {
-      hooks?.timeline?.({ id: "plan", kind: "plan", title: "计划", text: update.entries.map(record)
-        .map((entry) => `${entry.status === "completed" ? "✓" : "○"} ${String(entry.content ?? "")}`).join("\n") });
+    if (params.sessionId !== selected) return;
+    const markedReplay = record(params._meta).isReplay === true;
+    if (replaying) history?.observe(params, update);
+    if (hooks && !markedReplay) {
+      const key = acpItemKey(update);
+      if (!key || !settledItems.has(key)) {
+        if (key && activeItems.size < 1500) activeItems.add(key);
+        const event = turnUpdates.observe(update);
+        if (event && "reply" in event) {
+          const parts = turnUpdates.parts();
+          text = parts.join("\n\n");
+          hooks.text(text, parts);
+        } else if (event) hooks.timeline?.(event.timeline);
+      }
     }
     if (update.sessionUpdate === "available_commands_update" && Array.isArray(update.availableCommands)) {
       controls.commands = update.availableCommands.map(record).flatMap((option) => typeof option.name === "string"
@@ -149,20 +177,24 @@ export async function acpSession(
   };
   rpc.onRequest = async (method, params) => {
     if (method === "session/request_input" || method === "session/elicitation") {
+      if (!hooks || !currentSession || (params.sessionId !== undefined && params.sessionId !== currentSession)) return { action: "cancel" };
       const answer = await hooks?.question?.(String(params.message ?? params.prompt ?? "Agent 提问"), [], true);
       return answer ? { action: "accept", content: { answer } } : { action: "cancel" };
     }
     if (method !== "session/request_permission") throw new Error(`Unsupported ACP request: ${method}`);
-    const options = Array.isArray(params.options) ? params.options.map(record).flatMap((option) =>
-      typeof option.optionId === "string" && typeof option.name === "string"
-        ? [{ id: option.optionId, label: option.name }] : []) : [];
+    const options = Array.isArray(params.options) ? params.options.map(record).flatMap((option) => {
+      if (typeof option.optionId !== "string" || typeof option.name !== "string") return [];
+      const approvalKind: ApprovalOptionKind | undefined = option.kind === "allow_once" || option.kind === "allow_always" ||
+        option.kind === "reject_once" || option.kind === "reject_always" ? option.kind : undefined;
+      return [{ id: option.optionId, label: option.name, approvalKind }];
+    }) : [];
     if (!hooks || params.sessionId !== currentSession || !options.length) {
       return { outcome: { outcome: "cancelled" } };
     }
     const tool = record(params.toolCall);
-    const allowed = launch.approval === "full-access" && Array.isArray(params.options)
-      ? params.options.map(record).find((option) => option.kind === "allow_once")?.optionId : undefined;
-    const optionId = typeof allowed === "string" ? allowed : await hooks.permission(String(tool.title ?? "Agent permission"), options);
+    const allowed = launch.approval === "full-access" ? options.find((option) => option.approvalKind === "allow_once")?.id : undefined;
+    const optionId = typeof allowed === "string" ? allowed : await hooks.permission(
+      String(tool.title ?? "Agent permission"), options, approvalContext(tool));
     return { outcome: { outcome: "selected", optionId } };
   };
   try {
@@ -174,16 +206,20 @@ export async function acpSession(
     controls.fork = Boolean(record(capabilities.sessionCapabilities).fork);
     if (previousId) {
       const resume = record(capabilities.sessionCapabilities).resume;
-      if (capabilities.loadSession && (replaying || !resume)) {
+      replaying = Boolean(history);
+      if (capabilities.loadSession && (history || !resume)) {
         optionsFrom(record(await rpc.request("session/load", { sessionId: previousId, ...params })));
       } else if (resume) optionsFrom(record(await rpc.request("session/resume", { sessionId: previousId, ...params })));
       else throw new Error("This CLI version cannot restore the prior ACP session");
       currentSession = previousId;
       replaying = false;
     } else {
+      opening = [];
       const result = record(await rpc.request("session/new", params));
       if (typeof result.sessionId !== "string" || !result.sessionId) throw new Error("ACP session ID was missing");
       currentSession = result.sessionId;
+      for (const notification of opening) rpc.onNotify("session/update", notification);
+      opening = undefined;
       optionsFrom(result);
     }
     if (launch.approval === "automatic" || launch.approval === "accept-edits") {
@@ -200,9 +236,10 @@ export async function acpSession(
         if (updated) updated.current = value;
       }
     }
+    const restored = history?.messages();
     return {
       id: currentSession,
-      ...(launch.captureHistory && previousId && { history: compactHistory(history) }),
+      ...(restored && { history: restored.length ? restored : [{ role: "system", text: "Provider 未提供可显示的旧会话记录。" }] }),
       get closed() { return rpc.closed; },
       controls: () => structuredClone(controls),
       cancel: () => rpc.notify("session/cancel", { sessionId: currentSession }),
@@ -228,14 +265,17 @@ export async function acpSession(
       async run(prompt, runHooks, attachments = []) {
         hooks = runHooks;
         text = "";
-        thought.clear();
+        turnUpdates = new AcpTurnUpdates();
         try {
           if (!controls.image && attachments.some((item) => item.kind === "image")) throw new Error("该 Provider 不支持图片附件");
           const result = record(await rpc.request("session/prompt", {
             sessionId: currentSession,
             prompt: [{ type: "text", text: prompt }, ...attachments.map(attachmentContent)],
           }, 60 * 60_000));
-          if (result.stopReason === "cancelled") return text;
+          if (result.stopReason === "cancelled") {
+            runHooks.interrupted?.();
+            return text;
+          }
           if (result.stopReason !== "end_turn") {
             const detail = record(result._meta)["codebuddy.ai/errorMessage"];
             if (typeof detail === "string" && detail.trim()) throw new Error(detail.trim());
@@ -249,7 +289,12 @@ export async function acpSession(
             }
           }
           return text;
-        } finally { hooks = undefined; }
+        } finally {
+          hooks = undefined;
+          for (const item of activeItems) settledItems.add(item);
+          activeItems.clear();
+          while (settledItems.size > 1500) settledItems.delete(settledItems.values().next().value!);
+        }
       },
       close: () => rpc.close(),
     };

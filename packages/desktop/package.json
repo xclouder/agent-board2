@@ -5,7 +5,7 @@
   "version": "0.0.2",
   "private": true,
   "type": "module",
-  "main": "src/main.mjs",
+  "main": "src/bootstrap.mjs",
   "scripts": {
     "bundle": "node scripts/bundle.mjs",
     "start": "electron .",
@@ -13,7 +13,8 @@
     "package:dir": "electron-builder --dir"
   },
   "dependencies": {
-    "electron-updater": "^6.6.2"
+    "electron-updater": "^6.6.2",
+    "koffi": "3.4.1"
   },
   "devDependencies": {
     "electron": "44.2.0",
@@ -27,10 +28,20 @@
     "files": ["src/**/*", "package.json"],
     "extraResources": [
       { "from": "../app/dist", "to": "app" },
-      { "from": "dist", "to": ".", "filter": ["daemon.cjs", "daemon.cjs.LEGAL.txt"] },
+      { "from": "dist", "to": ".", "filter": ["daemon.cjs", "daemon.cjs.LEGAL.txt", "port-preview.cjs", "port-preview.cjs.LEGAL.txt"] },
+      { "from": "../daemon/windows-workspace-handles.cjs", "to": "windows-workspace-handles.cjs" },
       { "from": "../../node_modules/node-pty", "to": "node_modules/node-pty", "filter": ["package.json", "lib/**", "prebuilds/win32-*/**", "build/Release/**"] },
+      { "from": "../../node_modules/transcribe-cpp", "to": "node_modules/transcribe-cpp", "filter": ["package.json", "dist/**", "LICENSE"] },
+      { "from": "../../node_modules/@transcribe-cpp", "to": "node_modules/@transcribe-cpp", "filter": ["win32-*/**"] },
+      { "from": "../../node_modules/koffi", "to": "node_modules/koffi", "filter": ["package.json", "*.cjs", "*.js", "lib/**", "src/**/*.js", "src/**/*.cjs", "LICENSE.txt", "build/koffi/**"] },
+      { "from": "../../node_modules/@koromix", "to": "node_modules/@koromix", "filter": ["koffi-win32-*/**"] },
+      { "from": "../../node_modules/@vscode/ripgrep-universal", "to": "node_modules/@vscode/ripgrep-universal", "filter": ["package.json", "lib/**", "bin/win32-*/**", "LICENSE"] },
       { "from": "../relay-wire/LICENSE", "to": "licenses/relay-wire-LICENSE" },
       { "from": "../app/AGENT-BOARD-LICENSE", "to": "licenses/AGENT-BOARD-LICENSE" },
+      { "from": "../../node_modules/katex/LICENSE", "to": "licenses/katex-LICENSE" },
+      { "from": "../../node_modules/mermaid/LICENSE", "to": "licenses/mermaid-LICENSE" },
+      { "from": "../../node_modules/dompurify/LICENSE", "to": "licenses/dompurify-LICENSE" },
+      { "from": "../daemon/licenses/ripgrep", "to": "licenses/ripgrep" },
       { "from": "../../THIRD_PARTY.md", "to": "licenses/THIRD_PARTY.md" }
     ],
     "publish": [{ "provider": "github", "owner": "xclouder", "repo": "agent-board2" }],

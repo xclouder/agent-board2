@@ -1,7 +1,87 @@
-import { JsonRpcProcess, record, type Launch } from "./rpc.js";
-import { compactHistory, initializeCodex, type NativeMessage } from "./history.js";
+import { open, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { JsonRpcProcess, launchEnvironment, record, type Launch } from "./rpc.js";
+import { historyTimestamp, initializeCodex, sameWorkspace, type NativeMessage, type NativeSearchLine } from "./history.js";
+import { codexFileChanges } from "./file-edits.js";
+import { CodexWorkers } from "./codex-workers.js";
+import { codexConversationPreview, codexSearchLines, importCodexHistory } from "./codex-history.js";
+import { codexCompactionItem, codexTimelineItem, recentTimelineText } from "./codex-items.js";
+import { ToolOutputBuffer } from "./tool-output.js";
+import { PlanUpdates } from "./chat-plan.js";
 import type { AgentSession, RunHooks } from "./index.js";
-import type { AgentControls, AgentOption, ChatAttachment } from "@agentboard2/protocol";
+import { isRunningChatPlanDocument, type AgentControls, type AgentOption, type ChatAttachment, type NativeConversation, type TimelineItem } from "@agentboard2/protocol";
+
+const compactCommand = { name: "compact", description: "压缩对话上下文" };
+
+const streamedItems = {
+  "item/commandExecution/outputDelta": { kind: "tool", title: "命令", toolType: "command" },
+  "item/fileChange/outputDelta": { kind: "file", title: "文件更改" },
+  "item/plan/delta": { kind: "plan", title: "计划" },
+  "item/reasoning/summaryTextDelta": { kind: "thought", title: "思考" },
+} as const satisfies Record<string, Pick<TimelineItem, "kind" | "title" | "toolType">>;
+
+const approvalOptions = [
+  { id: "accept", label: "允许一次" },
+  { id: "acceptForSession", label: "在此会话中允许" },
+  { id: "decline", label: "拒绝" },
+  { id: "cancel", label: "停止", interruptsTurn: true },
+];
+
+function approvalDetail(content: string | undefined) {
+  if (!content || content.length <= 16_000) return content;
+  return `${content.slice(0, 15_980)}\n… 内容已截断`;
+}
+
+function fileApprovalDetail(changes: unknown) {
+  if (!Array.isArray(changes)) return undefined;
+  const files = changes.slice(0, 100).map(record).flatMap(({ path, kind, diff }) => {
+    if (typeof path !== "string" || !path) return [];
+    const { type, move_path } = record(kind);
+    const label = `${typeof type === "string" ? `${type} ` : ""}${path}${typeof move_path === "string" ? ` → ${move_path}` : ""}`;
+    return [{ path, label, diff: typeof diff === "string" ? diff.slice(0, 16_000) : "" }];
+  });
+  if (!files.length) return undefined;
+  const summary = files.map(({ label }) => label).join("\n");
+  const patches = files.flatMap(({ path, diff }) => diff ? [`${path}\n${diff}`] : []);
+  const omitted = changes.length > 100 ? `共 ${changes.length} 项文件更改，以下列出前 100 项。` : undefined;
+  return [omitted, summary, ...patches].filter(Boolean).join("\n\n");
+}
+
+async function respondToCodexPrompt(method: string, params: Record<string, unknown>,
+  hooks: Pick<RunHooks, "permission" | "questions" | "question">, itemDetail?: string) {
+  if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") {
+    const action = method === "item/commandExecution/requestApproval" ? "command" : "files";
+    const reason = typeof params.reason === "string" ? params.reason : undefined;
+    const cwd = typeof params.cwd === "string" ? params.cwd : typeof params.grantRoot === "string" ? params.grantRoot : undefined;
+    const command = typeof params.command === "string" ? params.command : Array.isArray(params.command) && params.command.every((part) => typeof part === "string")
+      ? params.command.join(" ") : undefined;
+    const detail = approvalDetail(command ?? fileApprovalDetail(params.changes) ?? itemDetail);
+    const advertised = params.availableDecisions;
+    const options = Array.isArray(advertised) ? approvalOptions.filter(({ id }) => advertised.includes(id)) : approvalOptions;
+    if (!options.length) throw new Error("Codex 未提供支持的审批选项");
+    const decision = await hooks.permission((command ?? reason ?? "Codex permission").slice(0, 16_000), options,
+      { action, detail, reason: reason?.slice(0, 4000), cwd: cwd?.slice(0, 2000) });
+    return { decision };
+  }
+  if (method === "item/tool/requestUserInput" && Array.isArray(params.questions) && (hooks.questions || hooks.question)) {
+    const mapped = params.questions.map(record).map((question) => {
+      const options = Array.isArray(question.options) ? question.options.map(record).flatMap((option) =>
+        typeof option.label === "string" && option.label.trim() && option.label.length <= 16_384 ? [{ id: option.label, label: option.label,
+          description: typeof option.description === "string" ? option.description : undefined }] : []) : [];
+      return { id: String(question.id), title: String(question.question ?? question.header ?? "Codex 提问"),
+        options, allowText: options.length === 0 || question.isOther === true };
+    });
+    let chosen: Record<string, string>;
+    if (hooks.questions) chosen = await hooks.questions(mapped);
+    else {
+      chosen = Object.create(null) as Record<string, string>;
+      for (const question of mapped) chosen[question.id] = await hooks.question!(question.title, question.options, question.allowText);
+    }
+    return { answers: Object.fromEntries(mapped.map(({ id }) => [id, { answers: [chosen[id]] }])) };
+  }
+  throw new Error(`Unsupported Codex request: ${method}`);
+}
 
 function codexInput(attachment: ChatAttachment) {
   if (attachment.kind === "image") return { type: "image", url: `data:${attachment.mimeType};base64,${attachment.data}` };
@@ -9,29 +89,95 @@ function codexInput(attachment: ChatAttachment) {
   return { type: "text", text, text_elements: [] };
 }
 
-function threadHistory(thread: Record<string, unknown>): NativeMessage[] {
-  const transcript: NativeMessage[] = [];
-  for (const turn of Array.isArray(thread.turns) ? thread.turns.map(record) : []) {
-    const nativeTurnId = typeof turn.id === "string" ? turn.id : undefined;
-    for (const item of Array.isArray(turn.items) ? turn.items.map(record) : []) {
-      if (item.type === "agentMessage" && typeof item.text === "string") transcript.push({ role: "assistant", text: item.text, nativeTurnId });
-      if (item.type === "userMessage" && Array.isArray(item.content)) {
-        const text = item.content.map(record).filter((part) => part.type === "text" && typeof part.text === "string")
-          .map((part) => part.text as string).join("\n");
-        transcript.push({ role: "user", text, nativeTurnId });
-      }
-    }
-  }
-  return compactHistory(transcript);
-}
-
-export async function readCodexHistory(launch: Launch, threadId: string, signal?: AbortSignal): Promise<NativeMessage[]> {
+export async function readCodexHistory(launch: Launch, threadId: string, signal?: AbortSignal, preview = false): Promise<NativeMessage[]> {
   const rpc = new JsonRpcProcess(launch, false, signal);
   try {
     await initializeCodex(rpc);
-    const thread = record(record(await rpc.request("thread/read", { threadId, includeTurns: true })).thread);
+    const thread = record(record(await rpc.request("thread/read", { threadId, includeTurns: false }, preview ? 5000 : 10_000)).thread);
     if (thread.id !== threadId) throw new Error("Provider 未返回所选会话");
-    return threadHistory(thread);
+    return await importCodexHistory(rpc, thread, preview);
+  } finally { await rpc.close(); }
+}
+
+export async function readCodexSearchLines(launch: Launch, ids: readonly string[], signal: AbortSignal,
+  cached: (row: NativeConversation) => NativeSearchLine[] | undefined,
+  visit: (row: NativeConversation, lines: NativeSearchLine[], partial: boolean) => void): Promise<boolean> {
+  const rpc = new JsonRpcProcess(launch, false, signal);
+  let partial = false;
+  try {
+    await initializeCodex(rpc);
+    // The daemon already checked each ID's catalogue receipt. Read each thread directly and verify its current cwd.
+    const workspaces = new Map<string, boolean>();
+    for (let start = 0; start < ids.length; start += 4) {
+      signal.throwIfAborted();
+      await Promise.all(ids.slice(start, start + 4).map(async (threadId) => {
+        try {
+          const thread = record(record(await rpc.request("thread/read", { threadId, includeTurns: false }, 10_000)).thread);
+          if (thread.id !== threadId || typeof thread.cwd !== "string") return;
+          let inWorkspace = workspaces.get(thread.cwd);
+          if (inWorkspace === undefined) {
+            inWorkspace = sameWorkspace(thread.cwd, launch.cwd);
+            workspaces.set(thread.cwd, inWorkspace);
+          }
+          if (!inWorkspace) return;
+          const row = { id: threadId, title: threadId, updatedAt: historyTimestamp(thread.updatedAt) };
+          const memory = cached(row);
+          if (memory) { visit(row, memory, false); return; }
+          const result = await codexSearchLines(rpc, thread);
+          partial ||= result.partial;
+          if (!signal.aborted) visit(row, result.lines, result.partial);
+        } catch { partial = true; }
+      }));
+    }
+    return partial;
+  } finally { await rpc.close(); }
+}
+
+export async function readCodexConversationPreview(launch: Launch, id: string, signal: AbortSignal, fullPrompt = false) {
+  const rpc = new JsonRpcProcess(launch, false, signal);
+  try {
+    await initializeCodex(rpc);
+    const thread = record(record(await rpc.request("thread/read", { threadId: id, includeTurns: false }, 5000)).thread);
+    if (thread.id !== id || typeof thread.cwd !== "string" || !sameWorkspace(thread.cwd, launch.cwd)) return { recent: [] };
+    const title = [thread.name, thread.title, thread.preview].find((value): value is string => typeof value === "string" && !!value.trim());
+    return await codexConversationPreview(rpc, thread, title ?? "", fullPrompt);
+  } finally { await rpc.close(); }
+}
+
+export async function findCodexConversationLog(launch: Launch, id: string, signal: AbortSignal) {
+  const rpc = new JsonRpcProcess(launch, false, signal);
+  try {
+    await initializeCodex(rpc);
+    const thread = record(record(await rpc.request("thread/read", { threadId: id, includeTurns: false }, 5000)).thread);
+    if (thread.id !== id || typeof thread.cwd !== "string" || !sameWorkspace(thread.cwd, launch.cwd) ||
+        typeof thread.path !== "string" || !isAbsolute(thread.path)) return [];
+    const home = resolve(launch.cwd, launchEnvironment(launch).CODEX_HOME || join(homedir(), ".codex"));
+    const profile = await realpath(home).catch(() => undefined);
+    const file = await realpath(thread.path).catch(() => undefined);
+    if (!profile || !file || !basename(file).toLowerCase().endsWith(`-${id.toLowerCase()}.jsonl`) ||
+        !basename(file).startsWith("rollout-")) return [];
+    for (const folder of ["sessions", "archived_sessions"]) {
+      const root = join(profile, folder);
+      if (await realpath(root).catch(() => undefined) !== root) continue;
+      const local = relative(root, file);
+      if (!local || isAbsolute(local) || local === ".." || local.startsWith(".." + sep)) continue;
+      const handle = await open(file, "r");
+      try {
+        const info = await handle.stat({ bigint: true });
+        if (!info.isFile()) return [];
+        const buffer = Buffer.alloc(256 * 1024);
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+        const newline = buffer.subarray(0, bytesRead).indexOf(10);
+        if (newline < 0) return [];
+        const header = record(JSON.parse(buffer.toString("utf8", 0, newline).replace(/^\uFEFF/u, "")));
+        const payload = record(header.payload);
+        if (header.type === "session_meta" && payload.id === id && typeof payload.cwd === "string" &&
+            sameWorkspace(payload.cwd, launch.cwd)) return [{ path: file, dev: info.dev, ino: info.ino, birthtimeNs: info.birthtimeNs }];
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+      } finally { await handle.close(); }
+    }
+    return [];
   } finally { await rpc.close(); }
 }
 
@@ -65,15 +211,44 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         : launch.approval === "manual" ? "read-only" : "workspace-write",
     };
     const response = record(await rpc.request(previousId ? "thread/resume" : "thread/start", {
-      ...(previousId && { threadId: previousId }),
+      ...(previousId && { threadId: previousId, ...(launch.captureHistory && { excludeTurns: true }) }),
       cwd: launch.cwd,
       ...approval,
     }));
     const thread = record(response.thread);
     const id = thread.id;
     if (typeof id !== "string" || !id) throw new Error("Codex thread ID was missing");
+    const workers = new CodexWorkers(id);
+    const background = (method: string, params: Record<string, unknown>) => workers.observe(method, params);
+    const backgroundRequest = async (method: string, params: Record<string, unknown>, requestId: string | number) => {
+      const { threadId, turnId, itemId } = params;
+      if (typeof threadId !== "string" || threadId === id) {
+        throw new Error("此请求不属于已知的后台 Agent");
+      }
+      await workers.awaitOwnership(threadId, turnId, requestId);
+      return respondToCodexPrompt(method, params, {
+        permission: async (title, options, context) => {
+          const timelineItemId = typeof itemId === "string" && itemId.length <= 256
+            ? `worker-entry:${JSON.stringify([threadId, turnId, itemId])}` : undefined;
+          const result = await workers.request(threadId, turnId, { kind: "permission", title, options, context, timelineItemId }, requestId);
+          if (result.kind !== "option") throw new Error("后台 Agent 审批响应无效");
+          return result.optionId;
+        },
+        questions: async (questions) => {
+          if (!questions.length) throw new Error("后台 Agent 没有提供可回答的问题");
+          const { title, options, allowText } = questions[0];
+          const result = await workers.request(threadId, turnId, { kind: "question", title, options, allowText, questions }, requestId);
+          if (result.kind !== "answers") throw new Error("后台 Agent 提问响应无效");
+          return result.answers;
+        },
+      }, workers.approvalContext(threadId, turnId, itemId));
+    };
+    const closeWorkers = (error: Error) => workers.close(error);
+    rpc.onNotify = background;
+    rpc.onRequest = backgroundRequest;
+    rpc.onClose = closeWorkers;
     const controls: AgentControls = {
-      options: [], image: true, resume: true, steer: true, fork: true, rewind: thread.historyMode === "paginated", commands: [],
+      options: [], image: true, resume: true, steer: true, fork: true, rewind: thread.historyMode === "paginated", commands: [compactCommand],
     };
     let selectedMode = "default";
     let planAvailable = false;
@@ -85,6 +260,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
     let loadedSkills = false;
     const skills = new Map<string, string>();
     let activeTurn: string | undefined;
+    const retiredTurns = new Set<string>();
     let interrupted = false;
     function updateOptions() {
       const chosen = models.find((row) => row.model === selectedModel || row.id === selectedModel);
@@ -131,12 +307,13 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
           !loadedSkills && rpc.request("skills/list", { cwds: [launch.cwd] }, 3500).then((answer) => {
             const result = record(answer);
             const folder = Array.isArray(result.data) ? record(result.data[0]) : {};
-            controls.commands = (Array.isArray(folder.skills) ? folder.skills.map(record) : []).flatMap((skill) => {
-              if (typeof skill.name !== "string" || typeof skill.path !== "string" || skill.enabled === false) return [];
+            const commands = (Array.isArray(folder.skills) ? folder.skills.map(record) : []).flatMap((skill) => {
+              if (typeof skill.name !== "string" || typeof skill.path !== "string" || skill.enabled === false || skill.name === compactCommand.name) return [];
               skills.set(skill.name, skill.path);
               const description = skill.shortDescription ?? skill.description;
               return [{ name: skill.name, kind: "skill" as const, description: typeof description === "string" ? description : undefined }];
             });
+            controls.commands = [compactCommand, ...commands];
             loadedSkills = true;
           }).catch(() => {}),
         ]);
@@ -162,7 +339,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         }));
         return structuredClone(controls);
       },
-      ...(launch.captureHistory && previousId && { history: threadHistory(thread) }),
+      ...(launch.captureHistory && previousId && { history: await importCodexHistory(rpc, thread) }),
       get closed() { return rpc.closed; },
       nativeTail: () => nativeTail(id),
       controls: () => structuredClone(controls),
@@ -211,54 +388,117 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
       },
       async cancel() {
         interrupted = true;
-        if (activeTurn) await rpc.request("turn/interrupt", { threadId: id, turnId: activeTurn });
+        if (!activeTurn) return;
+        const turnId = activeTurn;
+        const interrupt = (threadId: string, turnId: string) => rpc.request("turn/interrupt", { threadId, turnId }, 8000);
+        const cancelled = await Promise.allSettled([interrupt(id, turnId),
+          ...workers.runningForRoot(turnId).map((workerId) => workers.stop(workerId, interrupt))]);
+        const failure = cancelled.find((result) => result.status === "rejected");
+        if (failure?.status === "rejected") throw failure.reason;
       },
+      stopWorker: (workerId) => workers.stop(workerId, (threadId, turnId) =>
+        rpc.request("turn/interrupt", { threadId, turnId }, 8000)),
+      hasWorker: (workerId) => workers.has(workerId),
+      workerPrompt: (workerId) => workers.prompt(workerId),
+      respondToWorker: (workerId, promptId, response) => workers.respond(workerId, promptId, response),
       async run(prompt: string, hooks: RunHooks, attachments = []): Promise<string> {
         const completion = Promise.withResolvers<string>();
         void completion.promise.catch(() => undefined);
         const messages = new Map<string, string>();
+        const timeline = new Map<string, TimelineItem>();
+        const commandOutputs = new Map<string, ToolOutputBuffer>();
+        const completedCommands = new Set<string>();
+        const planUpdates = new PlanUpdates();
+        const runItemDetails = new Map<string, string>();
+        const publishItem = (item: TimelineItem) => {
+          timeline.set(item.id, item);
+          hooks.timeline?.(item);
+        };
+        const publishText = () => {
+          const parts = [...messages.values()];
+          hooks.text(parts.join("\n\n"), parts);
+        };
+        const compact = hooks.command === "compact";
+        let compactAccepted = false;
+        let compacted = false;
         let turnId: string | undefined;
+        const boundTurn = Promise.withResolvers<string | undefined>();
         interrupted = false;
         const early: Array<{ method: string; params: Record<string, unknown> }> = [];
         const onNotify = (method: string, params: Record<string, unknown>) => {
           if (params.threadId !== id) return;
+          workers.observe(method, params);
           const turn = record(params.turn);
           if (method === "thread/goal/updated" || method === "thread/goal/cleared") {
             setGoal(params);
             hooks.controls?.(controls);
             return;
           }
-          if ((params.turnId ?? turn.id) !== turnId) return;
+          const eventTurn = params.turnId ?? turn.id ?? (method === "thread/compacted" ? turnId : undefined);
+          if (eventTurn !== turnId) return;
+          const item = record(params.item);
+          if (method === "thread/compacted" || (method === "item/started" || method === "item/completed") && item.type === "contextCompaction") {
+            if (compacted) return;
+            compacted = method !== "item/started";
+            publishItem(codexCompactionItem(compacted));
+            return;
+          }
           if (method === "item/agentMessage/delta" && typeof params.delta === "string") {
             const key = String(params.itemId);
             messages.set(key, (messages.get(key) ?? "") + params.delta);
-            hooks.text([...messages.values()].join("\n\n"));
+            publishText();
           }
-          if (method === "item/completed") {
-            const item = record(params.item);
-            if (item.type === "agentMessage" && typeof item.text === "string") {
-              messages.set(String(item.id), item.text);
-              hooks.text([...messages.values()].join("\n\n"));
+          if (Object.hasOwn(streamedItems, method) && typeof params.itemId === "string" && typeof params.delta === "string") {
+            const defaults = streamedItems[method as keyof typeof streamedItems];
+            const previous = timeline.get(params.itemId);
+            if (method === "item/plan/delta" && previous?.status && !isRunningChatPlanDocument(previous)) return;
+            let output: Pick<TimelineItem, "text" | "toolOutputBytes">;
+            if (method === "item/commandExecution/outputDelta") {
+              if (completedCommands.has(params.itemId)) return;
+              let stream = commandOutputs.get(params.itemId);
+              if (!stream) {
+                stream = new ToolOutputBuffer();
+                if (previous?.text && previous.toolOutputBytes === undefined) stream.append(previous.text);
+                commandOutputs.set(params.itemId, stream);
+              }
+              stream.append(params.delta);
+              output = stream.output();
+            } else output = { text: recentTimelineText((previous?.text ?? "") + params.delta) };
+            publishItem({ ...defaults, ...previous, id: params.itemId, status: previous?.status ?? "running", ...output });
+          }
+          if (method === "item/fileChange/patchUpdated" && typeof params.itemId === "string") {
+            const fileChanges = codexFileChanges(params.changes);
+            if (fileChanges) {
+              const previous = timeline.get(params.itemId);
+              publishItem({ id: params.itemId, kind: "file", title: "文件更改", status: "running", ...previous, fileChanges });
             }
           }
+          if (method === "item/completed" && item.type === "agentMessage" && typeof item.text === "string") {
+            messages.set(String(item.id), item.text);
+            publishText();
+          }
           if (method === "item/started" || method === "item/completed") {
-            const item = record(params.item);
-            const kind = item.type === "reasoning" ? "thought" : item.type === "plan" ? "plan"
-              : item.type === "collabAgentToolCall" ? "worker" : item.type === "fileChange" ? "file" : "tool";
-            if (item.type !== "agentMessage" && item.type !== "userMessage" && typeof item.id === "string") {
-              const summary = Array.isArray(item.summary) ? item.summary.join("\n") : undefined;
-              hooks.timeline?.({
-                id: item.id, kind, title: String(item.command ?? item.tool ?? item.type ?? "工具"),
-                status: String(item.status ?? (method === "item/completed" ? "completed" : "running")),
-                text: String(item.aggregatedOutput ?? item.text ?? summary ?? item.prompt ?? "").slice(0, 50_000),
-                ...(Array.isArray(item.changes) && { paths: item.changes.map(record).flatMap(({ path }) =>
-                  typeof path === "string" ? [path] : []).slice(0, 100) }),
-              });
+            const row = codexTimelineItem(item, method === "item/completed", typeof item.id === "string" ? timeline.get(item.id) : undefined);
+            if (row) {
+              if (row.toolType === "command") {
+                if (method === "item/completed") {
+                  completedCommands.add(row.id);
+                  commandOutputs.delete(row.id);
+                } else if (!commandOutputs.has(row.id)) {
+                  const initial = item.aggregatedOutput ?? item.aggregated_output;
+                  if (typeof initial === "string" && initial) {
+                    const stream = new ToolOutputBuffer();
+                    stream.append(initial);
+                    commandOutputs.set(row.id, stream);
+                  }
+                }
+              }
+              publishItem(row);
             }
           }
           if (method === "turn/plan/updated" && Array.isArray(params.plan)) {
-            hooks.timeline?.({ id: "plan", kind: "plan", title: "计划", text: params.plan.map(record)
-              .map((entry) => `${entry.status === "completed" ? "✓" : "○"} ${String(entry.step ?? "")}`).join("\n") });
+            const update = planUpdates.observe(params.plan, params.explanation, "update_plan");
+            if (update) publishItem(update);
           }
           if (method === "thread/tokenUsage/updated") {
             const tokens = record(params.tokenUsage);
@@ -269,9 +509,39 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
             }
           }
           if (method === "turn/completed") {
-            if (turn.status === "completed" || turn.status === "interrupted") completion.resolve([...messages.values()].join("\n\n"));
-            else completion.reject(new Error(String(record(turn.error).message ?? `Codex turn ${turn.status}`)));
+            if (turn.status === "completed" || turn.status === "interrupted") {
+              if (turn.status === "interrupted") hooks.interrupted?.();
+              if (compact && turn.status === "completed" && !compacted && !interrupted) {
+                completion.reject(new Error("Codex 未确认上下文压缩完成"));
+                return;
+              }
+              completion.resolve([...messages.values()].join("\n\n"));
+            } else completion.reject(new Error(String(record(turn.error).message ?? `Codex turn ${turn.status}`)));
           }
+        };
+        const bindTurn = (startedId: string) => {
+          turnId = activeTurn = startedId;
+          hooks.started?.(startedId);
+          boundTurn.resolve(startedId);
+          workers.bindTurn(startedId, hooks.timeline);
+          if (interrupted) void rpc.request("turn/interrupt", { threadId: id, turnId }).catch(completion.reject);
+          let observed = false;
+          for (const event of early.splice(0)) {
+            if ((event.params.turnId ?? record(event.params.turn).id) === startedId) observed = true;
+            // A legacy notification without a turn ID cannot open a new turn.
+            if (!observed && event.method === "thread/compacted" && event.params.turnId === undefined) continue;
+            onNotify(event.method, event.params);
+          }
+        };
+        const bindCompactTurn = (method: string, params: Record<string, unknown>) => {
+          const turn = record(params.turn);
+          const atBoundary = method === "thread/compacted" ||
+            (method === "item/started" || method === "item/completed") && record(params.item).type === "contextCompaction";
+          if (method !== "turn/started" && !atBoundary) return false;
+          const startedId = params.turnId ?? turn.id;
+          if (typeof startedId !== "string" || retiredTurns.has(startedId)) return false;
+          bindTurn(startedId);
+          return true;
         };
         rpc.onNotify = (method, params) => {
           if (method === "account/rateLimits/updated") {
@@ -279,39 +549,38 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
             hooks.controls?.(controls);
             return;
           }
-          if (params.threadId !== id) return;
-          if (turnId === undefined) early.push({ method, params });
-          else onNotify(method, params);
-        };
-        rpc.onRequest = async (method, params) => {
-          if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") {
-            const decision = await hooks.permission(
-              String(params.command ?? params.reason ?? "Codex permission"),
-              [{ id: "accept", label: "允许一次" }, { id: "decline", label: "拒绝" }],
-            );
-            return { decision };
-          }
-          if (method === "item/tool/requestUserInput" && Array.isArray(params.questions) && (hooks.questions || hooks.question)) {
-            const mapped = params.questions.map(record).map((question) => {
-              const options = Array.isArray(question.options) ? question.options.map(record).flatMap((option) =>
-                typeof option.label === "string" ? [{ id: option.label, label: option.label,
-                  description: typeof option.description === "string" ? option.description : undefined }] : []) : [];
-              return { id: String(question.id), title: String(question.question ?? question.header ?? "Codex 提问"),
-                options, allowText: options.length === 0 || question.isOther === true };
-            });
-            let chosen: Record<string, string>;
-            if (hooks.questions) chosen = await hooks.questions(mapped);
-            else {
-              chosen = {};
-              for (const question of mapped) chosen[question.id] = await hooks.question!(question.title, question.options, question.allowText);
+          if (params.threadId !== id) { workers.observe(method, params); return; }
+          if (method === "item/started") {
+            const item = record(params.item);
+            if (typeof item.id === "string") {
+              const detail = approvalDetail(typeof item.command === "string" ? item.command : fileApprovalDetail(item.changes));
+              if (detail) runItemDetails.set(item.id, detail);
             }
-            return { answers: Object.fromEntries(mapped.map(({ id }) => [id, { answers: [chosen[id]] }])) };
           }
-          throw new Error(`Unsupported Codex request: ${method}`);
+          if (turnId === undefined) {
+            early.push({ method, params });
+            if (compactAccepted) bindCompactTurn(method, params);
+          } else onNotify(method, params);
         };
-        rpc.onClose = completion.reject;
+        rpc.onRequest = async (method, params, requestId) => {
+          if (typeof params.threadId === "string" && params.threadId !== id) return backgroundRequest(method, params, requestId);
+          if (typeof params.turnId === "string") {
+            const current = turnId ?? await boundTurn.promise;
+            if (!current || params.turnId !== current || activeTurn !== current) {
+              throw new Error("此请求不属于当前可交互的主会话轮次");
+            }
+          }
+          return respondToCodexPrompt(method, params, hooks, runItemDetails.get(String(params.itemId)));
+        };
+        rpc.onClose = (error) => { closeWorkers(error); completion.reject(error); };
         const timer = setTimeout(() => completion.reject(new Error("Codex turn timed out")), 60 * 60_000);
         try {
+          if (compact) {
+            await rpc.request("thread/compact/start", { threadId: id });
+            compactAccepted = true;
+            early.some(({ method, params }) => bindCompactTurn(method, params));
+            return await completion.promise;
+          }
           const skill = /^\/([\w-]+)(?=\s|$)/u.exec(prompt)?.[1];
           if (skill && !loadedSkills) await refreshControls();
           const skillPath = skill ? skills.get(skill) : undefined;
@@ -329,17 +598,20 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
             } }),
           }));
           const startedId = record(result.turn).id;
-          if (typeof startedId === "string") hooks.started?.(startedId);
           if (typeof startedId !== "string") throw new Error("Codex turn ID was missing");
-          turnId = activeTurn = startedId;
-          if (interrupted) void rpc.request("turn/interrupt", { threadId: id, turnId }).catch(completion.reject);
-          for (const event of early) onNotify(event.method, event.params);
+          bindTurn(startedId);
           return await completion.promise;
         } finally {
+          boundTurn.resolve(undefined);
           clearTimeout(timer);
-          rpc.onNotify = undefined;
-          rpc.onRequest = undefined;
-          rpc.onClose = undefined;
+          rpc.onNotify = background;
+          rpc.onRequest = backgroundRequest;
+          rpc.onClose = closeWorkers;
+          if (turnId) {
+            retiredTurns.add(turnId);
+            const oldest = retiredTurns.values().next().value;
+            if (retiredTurns.size > 64 && oldest) retiredTurns.delete(oldest);
+          }
           activeTurn = undefined;
         }
       },

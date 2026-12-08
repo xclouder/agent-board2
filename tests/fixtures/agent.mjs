@@ -74,18 +74,53 @@ function resume(id) {
 }
 
 function nativeRows() {
+  if (process.env.FIXTURE_NO_NATIVE_HISTORY === "1") return [];
   try { return JSON.parse(readFileSync(join(process.cwd(), ".agentboard-native-history.json"), "utf8")); }
   catch { return []; }
 }
 
+function nativePage(cursor) {
+  const rows = nativeRows();
+  if (process.env.FIXTURE_HISTORY_PAGINATION !== "1") return { rows };
+  const start = Number(cursor ?? 0);
+  const end = start + 50;
+  return { rows: rows.slice(start, end), nextCursor: end < rows.length ? String(end) : undefined };
+}
+
 function nativeTurns(id) {
   const row = nativeRows().find((candidate) => candidate.id === id);
+  if (Array.isArray(row?.turns)) return row.turns;
   return row ? [{ items: [
     { type: "userMessage", content: [{ type: "text", text: row.prompt }] },
     { type: "agentMessage", text: row.reply },
   ] }] : [];
 }
 
+if (provider === "cursor" && process.argv.includes("--print")) {
+  const args = process.argv.slice(3);
+  const id = args.find((arg) => arg.startsWith("--resume=")).slice("--resume=".length);
+  process.stdin.setEncoding("utf8");
+  let prompt = "";
+  for await (const input of process.stdin) prompt += input;
+  writeFileSync(join(process.cwd(), ".agentboard-cursor-legacy-input"), JSON.stringify({ id, prompt, args }));
+  resume(id);
+  const session_id = prompt === "Fixture mismatched identity" ? randomUUID() : id;
+  const first = "Continued in original Cursor CLI session";
+  const last = ": " + prompt;
+  const emit = (event) => console.log(JSON.stringify({ session_id, ...event }));
+  emit({ type: "system", subtype: "init", cwd: process.cwd() });
+  emit({ type: "assistant", timestamp_ms: Date.now(), message: { content: [{ type: "text", text: first }] } });
+  emit({ type: "assistant", timestamp_ms: Date.now(), model_call_id: "call-buffered", message: { content: [{ type: "text", text: first }] } });
+  emit({ type: "tool_call", subtype: "completed", call_id: "read-fixture", model_call_id: "call-buffered",
+    tool_call: { readToolCall: { args: { path: "example.md" }, result: {} } } });
+  const pause = prompt === "Fixture wait until cancelled" ? 60_000 : Number(process.env.FIXTURE_CURSOR_STREAM_PAUSE_MS) || 600;
+  await new Promise((resolve) => setTimeout(resolve, pause));
+  emit({ type: "assistant", timestamp_ms: Date.now(), message: { content: [{ type: "text", text: last }] } });
+  emit({ type: "assistant", message: { content: [{ type: "text", text: first + last }] } });
+  emit({ type: "result", subtype: "success", result: first + last });
+  await new Promise((resolve) => process.stdout.write("", resolve));
+  process.exit(0);
+}
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params, result } = JSON.parse(line);
   switch (method) {
@@ -103,14 +138,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       }));
       respond(id, {});
       break;
-    case "thread/list":
-      respond(id, { data: nativeRows() });
+    case "thread/list": {
+      const { rows, nextCursor } = nativePage(params.cursor);
+      respond(id, { data: rows, nextCursor });
       break;
-    case "session/list":
-      respond(id, { sessions: nativeRows().map((row) => ({
+    }
+    case "session/list": {
+      const { rows, nextCursor } = nativePage(params.cursor);
+      respond(id, { nextCursor, sessions: rows.map((row) => ({
         sessionId: row.id, title: row.name, cwd: row.cwd, updatedAt: new Date(row.updatedAt * 1000).toISOString(),
       })) });
       break;
+    }
     case "thread/goal/get":
       respond(id, { goal });
       break;
@@ -122,9 +161,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       goal = null;
       respond(id, {});
       break;
-    case "thread/read":
-      respond(id, { thread: { id: params.threadId, turns: nativeTurns(params.threadId) } });
+    case "thread/read": {
+      const listed = nativeRows().find(({ id }) => id === params.threadId);
+      respond(id, { thread: { id: params.threadId, cwd: listed?.cwd ?? process.cwd(),
+        path: listed?.path, updatedAt: listed?.updatedAt, turns: nativeTurns(params.threadId) } });
       break;
+    }
     case "thread/fork": {
       const idForFork = randomUUID();
       writeFileSync(sessionPath(idForFork), "created");
@@ -206,7 +248,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       break;
     case "session/load":
       resume(params.sessionId);
-      for (const event of nativeTurns(sessionId).flatMap((turn) => turn.items)) {
+      for (const event of process.env.FIXTURE_NO_NATIVE_REPLAY === "1" ? []
+        : nativeTurns(sessionId).flatMap((turn) => turn.items).slice(process.env.FIXTURE_NATIVE_REPLAY_TAIL === "1" ? -1 : 0)) {
         const user = event.type === "userMessage";
         notify("session/update", { sessionId, update: {
           sessionUpdate: user ? "user_message_chunk" : "agent_message_chunk",
@@ -230,6 +273,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (provider === "cursor") writeFileSync(join(process.cwd(), ".agentboard-cursor-prompt"), JSON.stringify({ prompt, model: cursorModel }));
       if (codex) respond(id, { turn: { id: turnId } });
       if (prompt.startsWith("Wait forever")) break;
+      if (process.env.FIXTURE_HOLD_HANDOFF === "1" && prompt.startsWith("请接手此会话")) break;
       if (codex && prompt.startsWith("Ask several questions")) {
         send({ id: "questions", method: "item/tool/requestUserInput", params: { questions: [
           { id: "choice", question: "Choose one", options: [{ label: "One", description: "First option" }, { label: "Two" }] },
@@ -239,7 +283,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       }
       if (prompt.startsWith("Permission")) {
         permission = prompt;
-        if (codex) send({ id: "permission", method: "item/commandExecution/requestApproval", params: { command: "fixture command" } });
+        if (codex) send({ id: "permission", method: "item/commandExecution/requestApproval", params: { command: "fixture command",
+          ...(prompt.startsWith("Permission scoped options") && { availableDecisions: ["acceptForSession", "decline"], reason: "Fixture approval reason" }),
+        } });
         else send({ id: "permission", method: "session/request_permission", params: {
           sessionId, toolCall: { title: "fixture command" }, options: [{ optionId: "accept", name: "Allow" }],
         } });
@@ -253,5 +299,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         reply(`${result.answers.choice.answers[0]} / ${result.answers.text.answers[0]}`);
       }
       if (id === "permission" && (result?.decision === "accept" || result?.outcome?.optionId === "accept")) reply(permission);
+      if (id === "permission" && result?.decision === "acceptForSession") reply("Allowed for this session");
+      if (id === "permission" && result?.decision === "cancel") {
+        notify("turn/completed", { threadId: sessionId, turn: { id: turnId, status: "interrupted" } });
+      }
   }
 });

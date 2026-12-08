@@ -8,4 +8,8 @@ test-results/
 *.tsbuildinfo
 *.log
 packages/app/android/
+packages/app/modules/*/android/build/
+packages/app/public/fonts/
+packages/app/public/mermaid/
+packages/app/public/log-editor/
 artifacts/

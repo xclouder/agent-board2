@@ -46,6 +46,8 @@ export class ProtocolUpgradeError extends Error {
   }
 }
 
+export class DaemonResponseError extends Error {}
+
 export class BoardClient {
   private socket?: WebSocket;
   private sequence = 0;
@@ -58,6 +60,7 @@ export class BoardClient {
     private readonly events: ClientEvents = {},
     private readonly createSocket: (url: string) => WebSocket = (url) => new WebSocket(url),
     private readonly versions: RpcVersionRange = rpcVersions,
+    private readonly scope?: "preview",
   ) {}
 
   async connect(): Promise<Snapshot> {
@@ -117,7 +120,9 @@ export class BoardClient {
         } else {
           this.send = transport.send;
         }
-        const snapshot = await this.request("auth", { token: config.token, rpc: this.versions }) as Snapshot;
+        const snapshot = await this.request("auth", {
+          token: config.token, rpc: this.versions, ...(this.scope && { scope: this.scope }),
+        }) as Snapshot;
         const supported = snapshot.rpc ? rpcVersionRange.parse(snapshot.rpc.supported) : legacyRpcVersions;
         const version = negotiateRpc(this.versions, supported);
         if (typeof version !== "number") throw new ProtocolUpgradeError(version);
@@ -150,7 +155,14 @@ export class BoardClient {
     const timer = setTimeout(() => {
       this.pending.delete(id);
       promise.reject(new Error("Daemon request timed out"));
-    }, method === "chat.adopt" ? 90_000 : method === "provider.detect" || method === "provider.models" || method === "chat.switchProvider" || method === "chat.history" ? 60_000 : 20_000);
+    }, method === "speech.record.finish" || method === "chat.workspace.push" ? 180_000 :
+      method === "chat.browser" ? 30_000 :
+      method === "chat.resume.history" ? 135_000 :
+      method === "chat.adopt" || method === "chat.history" || method === "chat.resume.workspaces" || method === "chat.resume.nativeSearch" ? 90_000 :
+      method.startsWith("chat.resume.handoff") ? 45_000 :
+      method === "chat.workspace.commit" || method === "chat.workspace.stage" || method === "chat.workspace.switchBranch" ? 90_000 :
+      method === "provider.detect" || method === "provider.models" || method === "chat.switchProvider" || method === "chat.history" ||
+        method.startsWith("chat.workspace.pr.") ? 60_000 : 20_000);
     this.pending.set(id, { resolve: promise.resolve, reject: promise.reject, timer });
     try {
       void Promise.resolve(send(JSON.stringify({ id, method, params }))).catch((error: Error) => {
@@ -180,7 +192,7 @@ export class BoardClient {
     if (!request) return;
     this.pending.delete(frame.id);
     clearTimeout(request.timer);
-    if ("error" in frame) request.reject(frame.upgrade ? new ProtocolUpgradeError(frame.upgrade) : new Error(frame.error));
+    if ("error" in frame) request.reject(frame.upgrade ? new ProtocolUpgradeError(frame.upgrade) : new DaemonResponseError(frame.error));
     else request.resolve(frame.result);
   }
 }

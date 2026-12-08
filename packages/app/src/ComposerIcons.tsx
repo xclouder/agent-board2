@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { Image, Pressable, StyleSheet, Text, type ViewStyle } from "react-native";
+import { Image, Platform, Pressable, StyleSheet, Text, type ViewStyle } from "react-native";
 import Svg, { Circle, Defs, LinearGradient, Path, Stop } from "react-native-svg";
 import { palette } from "./ui";
 
@@ -46,25 +46,82 @@ function GradientIcon({ size, viewBox, colors, path }: { size: number; viewBox: 
   </Svg>;
 }
 
-export function ContextUsageButton({ percent, onPress }: { percent?: number; onPress(): void }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={percent === undefined ? "账号用量" : `上下文用量 ${percent}%`}
-    onPress={onPress} style={({ pressed }) => [styles.icon, pressed && styles.hover]}>
-    <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
-      <Circle cx={12} cy={12} r={9} stroke={palette.edge} strokeWidth={2.5} />
-      <Circle cx={12} cy={12} r={9} stroke={palette.secondary} strokeWidth={2.5} strokeLinecap="round"
-        strokeDasharray={`${(percent ?? 25) * 0.5655} 56.55`} rotation={-90} originX={12} originY={12} />
-    </Svg>
-  </Pressable>;
-}
-
 const paths = {
   plus: "M12 5v14M5 12h14",
+  close: "m6 6 12 12M18 6 6 18",
+  minus: "M5 12h14",
   shield: "M12 22s7-4 7-11V5l-7-3-7 3v6c0 7 7 11 7 11z M12 8v4 M12 16h.01",
+  question: "M21 11.6a9 9 0 0 1-12.7 8.2L3 21l1.2-5.3A9 9 0 1 1 21 11.6Z M9.3 9a2.8 2.8 0 1 1 4.3 2.4c-1 .6-1.6 1-1.6 2.1 M12 17h.01",
   send: "M12 19V5m-7 7 7-7 7 7",
+  fork: "M12 18v-4m0 0a6 6 0 0 1-6-6V7m6 7a6 6 0 0 0 6-6V7M8 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm12 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm-6 15a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z",
+  sendNow: "m22 2-7 20-4-9-9-4 20-7Zm0 0L11 13",
+  planPending: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0Z",
+  planRunning: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0Z",
+  planComplete: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM8 12l3 3 5-6",
+  checklist: "m3 6 2 2 3-4 M11 6h10 M3 12l2 2 3-4 M11 12h10 M3 18l2 2 3-4 M11 18h10",
+  queue: "M4 5h16M4 10h16M4 15h8m8-1v7m-3-3 3 3 3-3",
+  steer: "M5 4v5a5 5 0 0 0 5 5h9m-4-4 4 4-4 4",
+  grip: "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01",
+  trash: "M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5",
+  play: "m8 4 12 8-12 8V4Z",
   stop: "M6 6h12v12H6z",
+  stopFilled: "M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z",
   chevron: "m6 9 6 6 6-6",
+  minimize: "M8 3v5H3m5 0L3 3m13 18v-5h5m-5 0 5 5",
+  arrowDown: "M12 5v14m-7-7 7 7 7-7",
+  unfold: "m8 7 4-4 4 4M4 12h16m-12 5 4 4 4-4",
   check: "m5 12 4 4L19 6",
   search: "m21 21-4.35-4.35",
+  eye: "M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Zm10 2.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z",
+  eyeOff: "M3 3l18 18M7.2 7.2C4.5 9.3 2 12 2 12s3.6 6 10 6c1.7 0 3.2-.4 4.5-1.1M10 6.2c.6-.1 1.3-.2 2-.2 6.4 0 10 6 10 6s-.9 1.5-2.6 3.1",
+  tool: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.3-3.3a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9A6 6 0 0 1 18 3l-3.3 3.3Z",
+  connection: "M9 3v6m6-6v6M6 9h12v2a6 6 0 1 1-12 0V9Zm6 8v4",
+  filter: "M4 6h16M7 12h10m-7 6h4",
+  bot: "M12 3v4m-3-4h3m-8 9H2m20 0h-2M6 7h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zm3 5h.01m6 0h.01",
+  back: "m15 18-6-6 6-6",
+  forward: "m9 18 6-6-6-6",
+  globe: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM2 12h20M12 2c2 2.7 3 6.1 3 10s-1 7.3-3 10c-2-2.7-3-6.1-3-10s1-7.3 3-10Z",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  copy: "M8 8h12v12H8z M16 8V4H4v12h4",
+  external: "M13 5h6v6m0-6-9 9M19 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5",
+  selectText: "M7 4H4v3m13-3h3v3M4 17v3h3m10 0h3v-3M7 9h10M7 12h8m-8 3h6",
+  wrapText: "M3 5h18M3 10h13a3 3 0 0 1 0 6h-4m3-3-3 3 3 3M3 16h4",
+  shareImage: "M12 16V3m-4 4 4-4 4 4M7 11H4v10h16V11h-3",
+  comment: "M20 15a2 2 0 0 1-2 2H9l-5 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z",
+  warning: "M10.3 3.9 2.3 18A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3l-8-14.1a2 2 0 0 0-3.4 0ZM12 9v4m0 4h.01",
+  quote: "M9 11H4a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h4a1 1 0 0 0 1-1v-6a5 5 0 0 0-5-5M21 11h-5a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h4a1 1 0 0 0 1-1v-6a5 5 0 0 0-5-5",
+  user: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z",
+  history: "M4 11a8 8 0 1 1 2 6m-2-6V6m0 5h5m3-4v5l3 2",
+  photo: "M4 4h16v16H4z M4 16l5-5 4 4 3-3 4 4 M15 8h.01",
+  zoomIn: "M10.5 3a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15ZM16 16l5 5M7 10.5h7m-3.5-3.5v7",
+  zoomOut: "M10.5 3a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15ZM16 16l5 5M7 10.5h7",
+  fitImage: "M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5",
+  file: "M6 3h8l4 4v14H6z M14 3v5h4 M9 13h6 M9 17h6",
+  filePlus: "M6 3h8l4 4v14H6z M14 3v5h4 M9 14h6m-3-3v6",
+  fileMinus: "M6 3h8l4 4v14H6z M14 3v5h4 M9 14h6",
+  fileEdit: "M18 10V7l-4-4H6v18h4m4-18v5h4m-5 11 6-6 2 2-6 6h-2z",
+  at: "M16 8v5a2 2 0 0 0 4 0v-1a8 8 0 1 0-4 7 M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
+  command: "m5 6 6 6-6 6 M13 18h6",
+  mic: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z M5 10v2a7 7 0 0 0 14 0v-2 M12 19v3",
+  phone: "M7 2h10v20H7z M11 18h2",
+  computer: "M4 5h16v12H4z M4 17l-2 3h20l-2-3",
+  download: "M12 3v12m-4-4 4 4 4-4 M4 15v4h16v-4",
+  upload: "M12 16V4m-4 4 4-4 4 4 M4 15v4h16v-4",
+  commit: "M2 12h6m8 0h6 M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8z",
+  pencil: "m15 5 4 4 M4 20l4-1L20 7l-4-4L4 15z",
+  pin: "M9 4h6l-1 5 3 3v2H7v-2l3-3-1-5Zm3 10v6",
+  save: "M4 4h13l3 3v13H4z M8 4v6h8V4 M8 20v-6h8v6",
+  rewind: "M4 11h10a5 5 0 0 1 0 10h-2 M10 5l-6 6 6 6",
+  folder: "M3 6h6l2 2h9a1 1 0 0 1 1 1v10H3z",
+  branch: "M6 15V3m0 11c0-4 4-6 9-6 M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z M18 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z",
+  pullRequest: "M6 15V7m0 8a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM6 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm12 12v-3a6 6 0 0 0-6-6m3-3-3 3 3 3m3 6a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z",
+  link: "M10 13a4 4 0 0 0 6 0l4-4a4 4 0 1 0-6-6l-2 2m2 6a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2",
+  refresh: "M20 7v5h-5 M4 17v-5h5 M5 9a8 8 0 0 1 13-3l2 6 M4 12l2 6a8 8 0 0 0 13-3",
+  handoff: "M14 19H9l-5 4V5a2 2 0 0 1 2-2h14v11 M12 10h6m-3-3v6 M17 19h5m-2-2 2 2-2 2",
+  splitRight: "M4 4h16v16H4z M13 4v16",
+  splitDown: "M4 4h16v16H4z M4 13h16",
+  settings: "M12 8.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7z M10 3h4l.7 2.5 2 .9 2.4-.8 2 3.4-1.8 1.9v2.2l1.8 1.9-2 3.4-2.4-.8-2 .9L14 21h-4l-.7-2.5-2-.9-2.4.8-2-3.4 1.8-1.9v-2.2L2.9 9l2-3.4 2.4.8 2-.9z",
+  taskAdd: "M11 6H4m7 6H4m7 6H4m13-1V7m-5 5h10",
 };
 
 type Icon = keyof typeof paths;
@@ -73,24 +130,30 @@ export function ComposerIcon({ name, size = 16, color = palette.secondary }: { n
   return <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color}
     strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
     {name === "search" && <Circle cx="11" cy="11" r="7" />}
-    <Path d={paths[name]} />
+    <Path d={paths[name]} fill={name === "stopFilled" ? color : "none"} />
   </Svg>;
 }
 
-export function ComposerIconButton({ icon, label, primary, disabled, onPress }: {
-  icon: Icon; label: string; primary?: boolean; disabled?: boolean; onPress(): void;
+export function ComposerIconButton({ icon, label, phone, compact, primary, disabled, onPress, onLongPress }: {
+  icon: Icon; label: string; phone?: boolean; compact?: boolean; primary?: boolean; disabled?: boolean;
+  onPress(): void; onLongPress?(): void;
 }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
-    style={({ pressed }) => [styles.icon, primary ? styles.send : pressed ? styles.hover : undefined,
-      disabled && { opacity: 0.5 }]} onPress={onPress}>
-    <ComposerIcon name={icon} color={primary ? "#fff" : undefined} />
+  const button = <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
+    style={({ pressed }) => [styles.icon, phone && styles.phoneIcon, compact && styles.compactIcon,
+      primary ? phone ? styles.phoneSend : styles.send : pressed && styles.hover,
+      disabled && { opacity: 0.5 }]} onPress={onPress} onLongPress={onLongPress}>
+    <ComposerIcon name={icon} size={phone ? 19 : compact ? 14 : 16} color={primary ? "#fff" : phone ? "#171717" : undefined} />
   </Pressable>;
+  return compact && Platform.OS === "web" ? <span title={label} style={{ display: "flex" }}>{button}</span> : button;
 }
 
 export const iconTarget: ViewStyle = { height: 32, width: 32, alignItems: "center", justifyContent: "center" };
 
 const styles = StyleSheet.create({
   icon: { ...iconTarget, borderRadius: 16 },
+  compactIcon: { height: 26, width: 26, borderRadius: 5 },
+  phoneIcon: { width: 38, height: 38, borderRadius: 19, backgroundColor: "#f3f3f3" },
+  phoneSend: { backgroundColor: "#171717" },
   send: { backgroundColor: "#26823a" },
   hover: { backgroundColor: palette.canvas },
 });
