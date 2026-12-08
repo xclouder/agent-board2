@@ -62,7 +62,7 @@ export function historyTimestamp(value: unknown): string | undefined {
 }
 
 export function agentClientInfo() {
-  return { name: "agentboard2", title: "AgentBoard2", version: "0.0.2" };
+  return { name: "agentboard2", title: "AgentBoard2", version: "0.0.3" };
 }
 
 export async function initializeAcp(rpc: JsonRpcProcess, authMethod?: string): Promise<Record<string, unknown>> {

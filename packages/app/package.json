@@ -1,6 +1,6 @@
 {
   "name": "@agentboard2/app",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "private": true,
   "main": "index.js",
   "scripts": {
@@ -8,8 +8,8 @@
     "build": "expo export --platform web && node scripts/build-chat-markup.mjs"
   },
   "dependencies": {
-    "@agentboard2/client": "0.0.2",
-    "@agentboard2/protocol": "0.0.2",
+    "@agentboard2/client": "0.0.3",
+    "@agentboard2/protocol": "0.0.3",
     "@expo/metro-runtime": "~57.0.0",
     "@react-native-async-storage/async-storage": "^2.2.0",
     "buffer": "^6.0.3",

@@ -12,7 +12,7 @@ import { WebSocket } from "ws";
 const program = new Command()
   .name("agentboard2")
   .description("Manage AgentBoard2 machines, projects and tasks")
-  .version("0.0.2")
+  .version("0.0.3")
   .option("--home <folder>", "Local daemon data directory", defaultHome())
   .option("--pair <file>", "Connect using a relay pairing JSON file");
 
