@@ -27,6 +27,25 @@ Use a TLS reverse proxy with WebSocket upgrade forwarding for remote clients. Co
 
 The service defaults to `127.0.0.1:4000` outside the container. The container binds to `0.0.0.0:4000`. `AGENTBOARD2_RELAY_HOST` and `AGENTBOARD2_RELAY_PORT` override these values. The [upstream runtime settings](https://github.com/getpaseo/paseo-relay/tree/74de39d0498525436fababc49868ddebac6f8d2e#runtime-contract) use the `AGENTBOARD2_RELAY_` prefix in this build. Health, readiness and metrics are available at `/health`, `/ready` and `/metrics`.
 
+## Device groups
+
+Set `AGENTBOARD2_RELAY_GROUPS_FILE` to a writable file on durable storage and `AGENTBOARD2_RELAY_GROUPS_CREATE_KEY` to a strong secret of 16–256 bytes to enable the group directory on a standalone Relay. Share the creation key with people who may create groups. Invited members only need their invitation links. For Docker, mount the directory containing the file and export the creation key in the shell.
+
+A daemon saves its own Relay-issued creation authorization after the first successful group creation. Use a unique creation key for each independent Relay deployment. Operators can rotate the creation key to require PCs to reauthorize. Existing groups and their membership credentials remain valid.
+
+```sh
+docker run --rm -p 127.0.0.1:4000:4000 \
+  -v agentboard2-relay-data:/data \
+  -e AGENTBOARD2_RELAY_GROUPS_CREATE_KEY \
+  -e AGENTBOARD2_RELAY_GROUPS_FILE=/data/groups.json agentboard2-relay
+```
+
+Forward HTTP `POST` and `OPTIONS` on `/groups/v1` through the same TLS reverse proxy as `/ws`. Group authorization trusts the configured Relay. The directory stores host public keys and digests of group tokens and invitations. Connections still establish an end-to-end encrypted channel with the target daemon. Existing single-host pairing also works when the directory is disabled.
+
+Only one Relay process should open the groups file. The group directory is local to one node and is incompatible with the Relay's multi-node configuration. Back up the file to retain memberships across deployments. Online presence is refreshed by hosts and expires after 45 seconds if a host disappears.
+
+## Build from source
+
 ```sh
 mix local.hex --force
 mix local.rebar --force

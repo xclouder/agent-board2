@@ -112,7 +112,7 @@ export function SettingsPanel({ fleet, close, primaryMachine, project, updates, 
           {(section === "providers" || section === "accounts") && machine && <SettingMenu label="Agent 主机" value={machine.name}
             options={fleet.machines.map(({ key, name }) => ({ id: key, label: name }))} onSelect={setKey} />}
         </View>
-        {section === "relay" ? <RelaySettings connect={connect} /> : section === "updates" ? <UpdateSettings updates={updates} /> :
+        {section === "relay" ? <RelaySettings connect={connect} groups={fleet.relayGroups} /> : section === "updates" ? <UpdateSettings updates={updates} /> :
           section === "chat" ? <ChatSettings fleet={fleet} /> :
           section === "voice" ? <DictationSettings client={fleet.connectedClient("local")} scope={vocabularyProject} /> : !machine
           ? <Text style={styles.hint}>请先连接运行 Agent 的机器。</Text>

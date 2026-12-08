@@ -5,9 +5,11 @@ import { StyleSheet, Text, View } from "react-native";
 import Svg, { Path, Rect } from "react-native-svg";
 import { createPairingLink, relaySettingsSchema, type RelayStatus } from "@agentboard2/protocol";
 import { desktopBridge } from "./connectionStorage";
+import { RelayGroupSettings } from "./RelayGroupSettings";
+import type { useRelayGroups } from "./useRelayGroups";
 import { Button, ErrorText, Field, palette } from "./ui";
 
-export function RelaySettings({ connect }: { connect(): void }) {
+export function RelaySettings({ connect, groups }: { connect(): void; groups: ReturnType<typeof useRelayGroups> }) {
   const [status, setStatus] = useState<RelayStatus>();
   const [endpoint, setEndpoint] = useState("");
   const [publicEndpoint, setPublicEndpoint] = useState("");
@@ -96,14 +98,17 @@ export function RelaySettings({ connect }: { connect(): void }) {
           }).catch(() => setError("无法复制配对链接"))}>复制配对链接</Button>
           <Button disabled={busy} onPress={() => setShowCode(!showCode)}>{showCode ? "隐藏二维码" : "显示二维码"}</Button>
         </View>
-        {showCode && <PairingCode link={link} />}
+        {showCode && <RelayCode link={link} label="Relay 配对二维码" />}
       </View>}
     </>}
+    <RelayGroupSettings groups={groups} canCreate={Boolean(status?.endpoint)}
+      authorized={status?.groupCreationAuthorized === true} renderCode={(link) =>
+      <RelayCode link={link} label="设备组邀请二维码" />} />
     <View style={styles.actions}><Button onPress={connect}>连接远程机器</Button></View>
   </View>;
 }
 
-function PairingCode({ link }: { link: string }) {
+function RelayCode({ link, label }: { link: string; label: string }) {
   const { modules } = useMemo(() => QRCode.create(link, { errorCorrectionLevel: "M" }), [link]);
   const size = modules.size + 8;
   const dots = [];
@@ -112,7 +117,7 @@ function PairingCode({ link }: { link: string }) {
       if (modules.get(row, col)) dots.push(`M${col + 4} ${row + 4}h1v1h-1z`);
     }
   }
-  return <Svg width={248} height={248} viewBox={`0 0 ${size} ${size}`} accessibilityLabel="Relay 配对二维码">
+  return <Svg width={248} height={248} viewBox={`0 0 ${size} ${size}`} accessibilityLabel={label}>
     <Rect width={size} height={size} fill="#fff" /><Path d={dots.join("")} fill="#000" />
   </Svg>;
 }

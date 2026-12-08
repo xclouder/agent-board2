@@ -51,7 +51,17 @@ defmodule AgentBoard2Relay.RuntimeConfigTest do
     fields = Config.defaults() |> Map.from_struct() |> Map.keys()
 
     assert Enum.sort(Config.boot_only()) ==
-             [:acceptors, :cluster_query, :cookie, :host, :ip, :node_name, :port]
+             [
+               :acceptors,
+               :cluster_query,
+               :cookie,
+               :groups_create_key,
+               :groups_file,
+               :host,
+               :ip,
+               :node_name,
+               :port
+             ]
 
     assert Enum.sort(Config.live_keys() ++ Config.boot_only()) == Enum.sort(fields)
     assert Enum.sort(Map.keys(@changes)) == Enum.sort(Config.live_keys())

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BackHandler, Keyboard, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { BackHandler, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
-import { pairingLinkPrefix, stages, type Project, type Stage, type Task } from "@agentboard2/protocol";
+import { pairingLinkPrefix, relayGroupLinkPrefix, stages, type Project, type Stage, type Task } from "@agentboard2/protocol";
 import { canChat, ChatWorkspace, preferredProvider } from "./ChatWorkspace";
 import { desktopBridge } from "./connectionStorage";
 import { BackgroundDictationStatus } from "./DesktopDictation";
@@ -40,7 +40,11 @@ function saveStartupProject(scope?: Scope) {
 }
 
 export default function App() {
-  return <SafeAreaProvider><Workspace /></SafeAreaProvider>;
+  return <SafeAreaProvider>
+    <KeyboardAvoidingView behavior={Platform.OS === "android" ? "padding" : undefined} style={{ flex: 1 }}>
+      <Workspace />
+    </KeyboardAvoidingView>
+  </SafeAreaProvider>;
 }
 
 function Workspace() {
@@ -86,7 +90,8 @@ function Workspace() {
   useEffect(() => {
     let active = true;
     const receive = (url?: string | null) => {
-      if (!active || !url?.startsWith(pairingLinkPrefix) || url.length > 16_384) return;
+      if (!active || !url || url.length > 16_384 ||
+          ![pairingLinkPrefix, relayGroupLinkPrefix].some((prefix) => url.startsWith(prefix))) return;
       cancelStartupRestore();
       setSettings(undefined);
       setShowProjects(false);

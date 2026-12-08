@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { BoardClient } from "@agentboard2/client";
 import { startDaemon } from "@agentboard2/daemon";
+import { createRelayGroupLink, requestRelayGroup } from "@agentboard2/protocol";
 import { exportPublicKey, generateKeyPair } from "@agentboard2/relay-wire/e2ee";
 import { WebSocket } from "ws";
 
@@ -53,3 +54,108 @@ test("pairs two clients with the deployed Elixir relay, authenticates the endpoi
     rmSync(home, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
   }
 }, 30_000);
+
+test.skipIf(!process.env.AGENTBOARD2_TEST_RELAY_GROUPS)(
+  "one group invite discovers multiple hosts and revoking membership closes authenticated sessions",
+  async () => {
+    const endpoint = process.env.AGENTBOARD2_TEST_RELAY!;
+    const home = mkdtempSync(join(tmpdir(), "agentboard2-groups-test-"));
+    const options = { relay: endpoint, port: 0 };
+    const makeClient = (config: ConstructorParameters<typeof BoardClient>[0]) =>
+      new BoardClient(config, {}, (url) => new WebSocket(url) as unknown as globalThis.WebSocket);
+    const daemons: Awaited<ReturnType<typeof startDaemon>>[] = [];
+    const clients: BoardClient[] = [];
+    const createHost = async (name: string) => {
+      const daemon = await startDaemon({ ...options, home: join(home, name), name });
+      daemons.push(daemon);
+      const client = makeClient(daemon.connection.direct);
+      clients.push(client);
+      await client.connect();
+      return client;
+    };
+    try {
+      const first = await createHost("Alpha");
+      const second = await createHost("Bravo");
+      const creationKey = process.env.AGENTBOARD2_RELAY_GROUPS_CREATE_KEY!;
+      await expect(first.call("relay.group.create", { name: "Denied", creationKey: "invalid-creation-key" })).rejects.toThrow();
+      const group = await first.call("relay.group.create", { name: "Test group", creationKey });
+      const admin = { groupId: group.groupId, token: group.token };
+      const hostInvite = await requestRelayGroup(endpoint, "invite", { ...admin, role: "host", ttlSeconds: 60 });
+      const viewerInvite = await requestRelayGroup(endpoint, "invite", { ...admin, role: "viewer", ttlSeconds: 60 });
+      const viewer = await requestRelayGroup(endpoint, "join", {
+        groupId: group.groupId, invite: viewerInvite.invite, memberName: "Mobile", expectedRole: "viewer",
+      });
+      const access = { groupId: viewer.groupId, token: viewer.token };
+      const hostNames = async () =>
+        (await requestRelayGroup(endpoint, "list", access)).members.filter(({ host }) => host?.online).map(({ name }) => name).sort();
+      await expect.poll(hostNames, { timeout: 15_000 }).toEqual(["Alpha"]);
+      await second.call("relay.group.join", { link: createRelayGroupLink({
+        endpoint, groupId: group.groupId, invite: hostInvite.invite, role: hostInvite.role,
+      }) });
+      await expect.poll(hostNames, { timeout: 15_000 }).toEqual(["Alpha", "Bravo"]);
+      const directory = await requestRelayGroup(endpoint, "list", access);
+      expect(directory.invites).toEqual([]);
+      const alpha = directory.members.find(({ name }) => name === "Alpha")!.host!;
+      const bravo = directory.members.find(({ name }) => name === "Bravo")!.host!;
+      const connectTo = (host: typeof alpha, ticket: string) => {
+        const client = makeClient({
+          kind: "relayGroup", url: endpoint, serverId: host.serverId, publicKey: host.publicKey,
+          groupId: group.groupId, ticket,
+        });
+        clients.push(client);
+        return client;
+      };
+      const { ticket: alphaTicket } = await requestRelayGroup(endpoint, "ticket", { ...access, serverId: alpha.serverId });
+      await expect(connectTo(bravo, alphaTicket).connect()).rejects.toThrow(/认证失败/u);
+      const alphaRemote = connectTo(alpha, alphaTicket);
+      expect((await alphaRemote.connect()).host.name).toBe("Alpha");
+      const { ticket: bravoTicket } = await requestRelayGroup(endpoint, "ticket", { ...access, serverId: bravo.serverId });
+      let disconnected = false;
+      const bravoRemote = new BoardClient({
+        kind: "relayGroup", url: endpoint, serverId: bravo.serverId, publicKey: bravo.publicKey,
+        groupId: group.groupId, ticket: bravoTicket,
+      }, { disconnected: () => { disconnected = true; } }, (url) => new WebSocket(url) as unknown as globalThis.WebSocket);
+      clients.push(bravoRemote);
+      expect((await bravoRemote.connect()).host.name).toBe("Bravo");
+      await expect(bravoRemote.call("relay.groups", {})).rejects.toThrow();
+      await daemons[0].close();
+      expect((await bravoRemote.call("board.get", {})).host.name).toBe("Bravo");
+      expect(await hostNames()).toContain("Bravo");
+      const unused = await requestRelayGroup(endpoint, "invite", { ...admin, role: "viewer", ttlSeconds: 60 });
+      await requestRelayGroup(endpoint, "revokeInvite", { ...admin, inviteId: unused.inviteId });
+      await expect(requestRelayGroup(endpoint, "join", {
+        groupId: group.groupId, invite: unused.invite, memberName: "Late", expectedRole: "viewer",
+      })).rejects.toThrow();
+      await requestRelayGroup(endpoint, "removeMember", { ...admin, memberId: viewer.memberId });
+      await expect(requestRelayGroup(endpoint, "join", {
+        groupId: group.groupId, invite: viewerInvite.invite, memberName: "Mobile again", expectedRole: "viewer",
+      })).rejects.toThrow();
+      await expect(requestRelayGroup(endpoint, "ticket", { ...access, serverId: bravo.serverId })).rejects.toMatchObject({ status: 401 });
+      await expect.poll(() => disconnected, { timeout: 16_000 }).toBe(true);
+      await requestRelayGroup(endpoint, "delete", admin);
+      const restarted = await createHost("Alpha");
+      const originalFetch = globalThis.fetch;
+      const proxy = vi.spyOn(globalThis, "fetch").mockImplementation((url, options) => {
+        if (typeof options?.body === "string" && JSON.parse(options.body).name === "Blocked by proxy") {
+          return Promise.resolve(new Response("Forbidden", { status: 403 }));
+        }
+        return originalFetch(url, options);
+      });
+      try {
+        await expect(restarted.call("relay.group.create", { name: "Blocked by proxy" })).rejects.toThrow();
+      } finally {
+        proxy.mockRestore();
+      }
+      const next = await restarted.call("relay.group.create", { name: "Another group" });
+      expect(JSON.parse(readFileSync(join(home, "Alpha", "relay-groups.json"), "utf8"))).toBeInstanceOf(Array);
+      const nextAdmin = { groupId: next.groupId, token: next.token };
+      const invite = await requestRelayGroup(endpoint, "invite", { ...nextAdmin, role: "viewer", ttlSeconds: 60 });
+      expect(invite.role).toBe("viewer");
+      await restarted.call("relay.group.leave", { groupId: next.groupId });
+    } finally {
+      for (const client of clients) client.close();
+      await Promise.all(daemons.map((daemon) => daemon.close()));
+      rmSync(home, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
+    }
+  }, 60_000,
+);

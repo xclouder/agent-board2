@@ -3,8 +3,7 @@ import * as Clipboard from "expo-clipboard";
 import { getRandomValues } from "expo-crypto";
 import { DaemonResponseError } from "@agentboard2/client";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, Keyboard, KeyboardAvoidingView, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, type NativeScrollEvent } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { ActivityIndicator, FlatList, Keyboard, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, type NativeScrollEvent } from "react-native";
 import type { ChatAttachment, ConversationPage, GitHubLinkRepository, Message, ProviderApproval, QueuedMessage, Results, Task } from "@agentboard2/protocol";
 import { acceptedChatPlan, chatOutlineEntries, chatPartId, isChatClearCommand, isChatPlanDocument, isCodexCompactionCommand, isRunningChatPlanDocument, type ChatPlan, type ChatOutlineEntry } from "@agentboard2/protocol";
 import { AndroidChatActions, AndroidChatSheet } from "./AndroidChatSheet";
@@ -112,7 +111,6 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const workspaceVisible = useChatWorkspaceVisible();
   const markNewMessages = useChatMarkNewMessages();
   const scrollOnSend = useChatScrollOnSend();
-  const { top: statusInset } = useSafeAreaInsets();
   const modern = (machine.protocolVersion ?? 1) >= 2;
   const terminal = task.terminal?.active;
   const blank = task.providerId === "blank-terminal";
@@ -1852,9 +1850,9 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       {renderTurnDiff(run.turnDiff)}
     </>;
   };
-  const content = <KeyboardAvoidingView nativeID={paneId} tabIndex={desktopLayout ? -1 : undefined}
+  const taskStage = task.kind === "chat" ? undefined : task.stage === "running" && !task.active ? "等待继续" : stageStyle[task.stage].title;
+  const content = <View nativeID={paneId} tabIndex={desktopLayout ? -1 : undefined}
     {...(desktopLayout && { dataSet: { desktopChatPane: contextPaneActive ? "active" : "inactive" } })}
-    behavior={phoneLayout ? "padding" : undefined} keyboardVerticalOffset={phoneLayout ? statusInset : 0}
     style={{ flex: 1, minHeight: 0 }}>
     {phoneNavigation ? <View style={styles.phoneHeader} {...headerSwipe.panHandlers}>
       <ComposerIconButton icon="back" phone label="返回项目列表" onPress={() => { Keyboard.dismiss(); phoneNavigation.back(); }} />
@@ -1864,7 +1862,9 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           {provider && <ProviderIcon id={provider.id} label={provider.name} size={16} />}
           <Text numberOfLines={1} style={styles.phoneTitle}>{task.title}</Text>
         </View>
-        <Text numberOfLines={1} style={styles.hint}>{online ? phoneNavigation.workspace : `${phoneNavigation.workspace} · 离线`}</Text>
+        <Text numberOfLines={1} style={styles.hint}>
+          {phoneNavigation.workspace}{!online ? " · 离线" : taskStage ? ` · ${taskStage}` : ""}
+        </Text>
       </Pressable>
       <View pointerEvents="none" style={{ flex: 1 }} />
       <ComposerIconButton icon="more" phone label="会话菜单" onPress={() => { Keyboard.dismiss(); setMenu(true); }} />
@@ -1893,7 +1893,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       <View style={{ flex: 1, minWidth: 60 }}>
         <Text numberOfLines={1} style={styles.label}>{task.title}</Text>
         <Text numberOfLines={1} style={styles.hint}>{blank ? "空白终端" : provider?.name ?? task.providerId ?? "Agent"}
-          {task.kind !== "chat" ? ` · ${stageStyle[task.stage].title}` : ""}</Text>
+          {taskStage && ` · ${taskStage}`}</Text>
       </View>
       <Button label="查找消息" kind="ghost" onPress={() => phoneLayout ? setFind(!find) : find ? closeDesktopFind() : openDesktopFind()}>查找</Button>
       {!railRows.length && <Button label="消息导航" kind="ghost" onPress={() => setOutline(!outline)}>目录</Button>}
@@ -2578,7 +2578,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       </View>
     </Dialog>)}
     </>}
-  </KeyboardAvoidingView>;
+  </View>;
   return phoneLayout || terminalChatShown ? content : <DesktopChatImageGallery visible={visible} images={desktopImages}
     loadFile={async (path) => {
       if (!machine.snapshot?.capabilities?.chatImages) throw new Error("当前主机不支持正文图片预览");

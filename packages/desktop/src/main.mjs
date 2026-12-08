@@ -18,7 +18,8 @@ const bundledPreview = app.isPackaged
   ? pathToFileURL(join(process.resourcesPath, "port-preview.cjs"))
   : new URL("../dist/port-preview.cjs", import.meta.url);
 const home = process.env.AGENTBOARD2_HOME || join(homedir(), ".agentboard2");
-const pairingLink = (args) => args.find((arg) => arg.startsWith("agentboard2://pair#offer=") && arg.length <= 16_384);
+const pairingLink = (args) => args.find((arg) => arg.length <= 16_384 &&
+  (arg.startsWith("agentboard2://pair#offer=") || arg.startsWith("agentboard2://group#invite=")));
 let pendingPairing = pairingLink(process.argv);
 const ownsInstance = !app.isPackaged || process.env.AGENTBOARD2_TEST_DESKTOP || app.requestSingleInstanceLock();
 if (!ownsInstance) app.quit();

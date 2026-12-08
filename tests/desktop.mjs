@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { _electron } from "playwright-core";
 import { BoardClient } from "@agentboard2/client";
-import { createPairingLink } from "@agentboard2/protocol";
+import { createPairingLink, requestRelayGroup } from "@agentboard2/protocol";
 import { readConnection, startDaemon } from "@agentboard2/daemon";
 import { WebSocket } from "ws";
 
@@ -99,6 +99,54 @@ try {
     assert.equal(readConnection(localHome).pairing?.connection.url, publicEndpoint.origin);
     await page.getByRole("button", { name: "显示二维码", exact: true }).click();
     await wait(page.getByLabel("Relay 配对二维码", { exact: true }));
+    if (process.env.AGENTBOARD2_TEST_RELAY_GROUPS) {
+      await page.getByLabel("设备组名称", { exact: true }).fill("Desktop group");
+      await page.getByLabel("Relay 创组密钥", { exact: true }).fill(process.env.AGENTBOARD2_RELAY_GROUPS_CREATE_KEY);
+      await page.getByRole("button", { name: "创建设备组", exact: true }).click();
+      await wait(page.getByText("Desktop group", { exact: true }));
+      await page.getByLabel("Relay 创组密钥", { exact: true }).waitFor({ state: "hidden" });
+      await page.getByRole("button", { name: "邀请主机", exact: true }).click();
+      await page.getByRole("button", { name: "显示邀请二维码", exact: true }).click();
+      await wait(page.getByLabel("设备组邀请二维码", { exact: true }));
+      const previousClipboard = await app.evaluate(({ clipboard }) => clipboard.readText());
+      let link;
+      try {
+        await page.getByRole("button", { name: "复制组邀请链接", exact: true }).click();
+        await wait(page.getByRole("button", { name: "已复制邀请", exact: true }));
+        link = await app.evaluate(({ clipboard }) => clipboard.readText());
+      } finally {
+        await app.evaluate(({ clipboard }, previous) => clipboard.writeText(previous), previousClipboard);
+      }
+      const split = await startDaemon({ home: join(home, "group-host"), port: 0, name: "Group fixture",
+        relay: process.env.AGENTBOARD2_TEST_RELAY, publicRelay: publicEndpoint.origin });
+      const splitClient = new BoardClient(split.connection.direct, {}, socket);
+      try {
+        await splitClient.connect();
+        const group = await splitClient.call("relay.group.join", { link });
+        await splitClient.call("project.add", { path: projectPath, name: "Group-only project" });
+        await wait(page.getByText("Group fixture", { exact: true }).first());
+        await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+        await wait(page.getByRole("button", { name: "Group-only project", exact: true }));
+        assert.ok((await requestRelayGroup(group.endpoint, "list", { groupId: group.groupId, token: group.token }))
+          .members.some(({ name }) => name === "Desktop fixture"));
+      } finally {
+        splitClient.close();
+        await split.close();
+      }
+      await page.getByRole("button", { name: "设置", exact: true }).click();
+      await page.getByRole("button", { name: "Relay", exact: true }).click();
+      await page.getByRole("button", { name: "解散设备组", exact: true }).click();
+      await page.getByRole("button", { name: "确认解散设备组", exact: true }).click();
+      await page.getByText("Desktop group", { exact: true }).waitFor({ state: "hidden", timeout: 12_000 });
+      await wait(page.getByText("Relay 已连接", { exact: true }));
+      assert.equal(await page.getByLabel("Relay 创组密钥", { exact: true }).count(), 0);
+      await page.getByLabel("设备组名称", { exact: true }).fill("Another desktop group");
+      await page.getByRole("button", { name: "创建设备组", exact: true }).click();
+      await wait(page.getByText("Another desktop group", { exact: true }));
+      await page.getByRole("button", { name: "解散设备组", exact: true }).click();
+      await page.getByRole("button", { name: "确认解散设备组", exact: true }).click();
+      await page.getByText("Another desktop group", { exact: true }).waitFor({ state: "hidden" });
+    }
     await page.getByLabel("Relay 地址", { exact: true }).fill("");
     await publicField.fill("");
     await page.getByRole("button", { name: "保存并重启 daemon" }).click();

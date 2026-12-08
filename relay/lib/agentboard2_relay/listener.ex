@@ -197,6 +197,7 @@ defmodule AgentBoard2Relay.Listener do
         {:_,
          [
            {"/ws", AgentBoard2Relay.Socket, handler_options},
+           {"/groups/v1", AgentBoard2Relay.GroupHandler, nil},
            {:_, AgentBoard2Relay.Operations, handler_options}
          ]}
       ])

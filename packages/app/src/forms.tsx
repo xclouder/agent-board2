@@ -88,16 +88,20 @@ export function BoardForm({ kind, fleet, machine: requested, project, close, pai
           fleet.clientFor(key).call("project.add", { path, name: title.trim() || undefined }))}>添加项目</Button>
       </>}
       {kind === "relay" && <>
-        <PairingEditor initial={pairingLink} ready={fleet.storageReady} busy={busy}
-          onConnect={(pair) => void run(() => fleet.addPair(pair))} />
-        <ErrorText error={fleet.storageError} />
-        {fleet.machines.filter((item) => item.key !== "local").map((item) => <View key={item.key} style={style.machine}>
+        <PairingEditor key={pairingLink ?? ""} initial={pairingLink} ready={fleet.storageReady} groupsReady={fleet.relayGroups.ready} busy={busy}
+          onConnect={(pair) => void run(() => fleet.addPair(pair))}
+          onJoin={(link, invite, name) => void run(() => fleet.relayGroups.join(link, invite, name))} />
+        <ErrorText error={fleet.storageError ?? fleet.relayGroups.storageError} />
+        {fleet.pairs.map(({ name, connection }) => {
+          const item = fleet.machines.find(({ key }) => key === connection.serverId);
+          return <View key={connection.serverId} style={style.machine}>
           <View style={{ flex: 1 }}>
-            <Text style={style.choiceLabel}>{item.name}</Text>
-            {!!item.error && <Text style={style.hint}>{item.error}</Text>}
+            <Text style={style.choiceLabel}>{item?.name ?? name}</Text>
+            {!!item?.error && <Text style={style.hint}>{item.error}</Text>}
           </View>
-          <Button disabled={busy} onPress={() => void run(() => fleet.removePair(item.key))}>移除连接</Button>
-        </View>)}
+          <Button disabled={busy} onPress={() => void run(() => fleet.removePair(connection.serverId))}>移除连接</Button>
+        </View>;
+        })}
       </>}
       <ErrorText error={error} />
     </ScrollView>

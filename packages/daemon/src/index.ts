@@ -14,6 +14,7 @@ import {
 } from "@agentboard2/relay-wire/e2ee";
 import { builtInProviders, type ProviderPlugin } from "@agentboard2/providers";
 import { startRelayTransport, type RelaySocketLike } from "./relay-transport.js";
+import { RelayGroupHosts } from "./relay-groups.js";
 import { Board } from "./board.js";
 import { ChatBrowserHost, managedBrowserRuntime, type BrowserRuntime } from "./chat-browser-host.js";
 import { PortPreviewHost } from "./port-preview.js";
@@ -92,6 +93,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
   const unlock = lockHome(home);
   let server: WebSocketServer | undefined;
   let relay: ReturnType<typeof startRelayTransport> | undefined;
+  let groups: RelayGroupHosts | undefined;
   let store: Store | undefined;
   let browser: ChatBrowserHost | undefined;
   let preview: PortPreviewHost | undefined;
@@ -111,6 +113,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       name: identity.name.trim().slice(0, 180) || "AgentBoard2",
       connection: validateRelay(options.publicRelay ?? settings.publicRelay ?? remote.url, identity),
     } : undefined;
+    if (remote && pairing) {
+      groups = new RelayGroupHosts(join(home, "relay-groups.json"), remote.url, pairing.connection.url,
+        identity, () => relay?.connected() ?? false);
+    }
     const keys = { publicKey: importPublicKey(identity.publicKey), secretKey: importSecretKey(identity.secretKey) };
     const providers = await loadProviders(home, settings);
     const sockets = new Set<RelaySocketLike>();
@@ -298,6 +304,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       const readResumeHistory = resumeHistoryPages(board, !protectedRelay, peer.signal);
       let version: number | undefined;
       let previewOnly = false;
+      let authenticating = false;
+      let sessionTimer: ReturnType<typeof setTimeout> | undefined;
       const authTimer = setTimeout(() => socket.close(1008, "Authentication timed out"), 20_000);
       const transport: Transport = {
         send: (data) => new Promise<void>((accept, reject) => {
@@ -351,6 +359,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         sockets.delete(socket);
         peers.delete(forward);
         clearTimeout(authTimer);
+        clearTimeout(sessionTimer);
         peer.abort(new Error("客户端连接已关闭"));
         browser?.disconnect(owner);
         preview?.disconnect(owner);
@@ -361,15 +370,24 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         transport.onerror?.(failure instanceof Error ? failure : new Error(String(failure)));
         socket.terminate();
       });
-      const accept = (data: string | ArrayBuffer) => {
+      const accept = async (data: string | ArrayBuffer) => {
         if (typeof data !== "string") return;
         let parsed: ReturnType<typeof requestEnvelope.safeParse>;
         try { parsed = requestEnvelope.safeParse(JSON.parse(data)); } catch { return; }
         if (!parsed.success) return;
         const { id, method, params } = parsed.data;
         if (version === undefined) {
-          const token = params && typeof params === "object" && "token" in params ? params.token : undefined;
-          if (method !== "auth" || !sameToken(identity.token, token)) {
+          if (authenticating) return;
+          authenticating = true;
+          const auth = params && typeof params === "object" ? params as Record<string, unknown> : {};
+          const { groupId, ticket } = auth;
+          let checkSession: (() => Promise<unknown>) | undefined;
+          if (method === "auth" && protectedRelay && groups &&
+              typeof groupId === "string" && groupId.length <= 128 && typeof ticket === "string" && ticket.length <= 2048) {
+            checkSession = await groups.authorize(groupId, ticket, peer.signal).catch(() => undefined);
+          }
+          if (peer.signal.aborted) return;
+          if (method !== "auth" || (!sameToken(identity.token, auth.token) && !checkSession)) {
             send({ id, error: "认证失败" });
             void queue.then(() => socket.close(1008, "Authentication failed"));
             return;
@@ -396,6 +414,18 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           version = selected;
           previewOnly = scope === "preview";
           clearTimeout(authTimer);
+          if (checkSession) {
+            const check = checkSession;
+            const monitor = async () => {
+              try {
+                await check();
+                if (!peer.signal.aborted) sessionTimer = setTimeout(() => void monitor(), 10_000);
+              } catch {
+                socket.close(1008, "Group access ended");
+              }
+            };
+            sessionTimer = setTimeout(() => void monitor(), 10_000);
+          }
           if (previewOnly) {
             send({ id, result: { host: { id: identity.id, name: identity.name }, capabilities: { remotePortPreview: true },
               rpc: { version, supported: rpcVersions } } });
@@ -433,9 +463,29 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
               publicEndpoint: (options.publicRelay ?? settings.publicRelay) ? pairing?.connection.url : undefined,
               managed: managedByDesktop,
               connected: relay?.connected() ?? false,
+              groupCreationAuthorized: groups?.hasCreationAccess,
               pairing,
             };
             send({ id, result: status });
+            return;
+          }
+          if (method === "relay.groups" && !protectedRelay) {
+            send({ id, result: groups?.list() ?? [] });
+            return;
+          }
+          if (!protectedRelay && (method === "relay.group.create" || method === "relay.group.join" || method === "relay.group.leave")) {
+            if (!groups) throw new Error("请先配置 Relay");
+            let result: Promise<unknown>;
+            if (method === "relay.group.create") {
+              const { name, creationKey } = requests[method].parse(params);
+              result = groups.create(name, creationKey);
+            } else if (method === "relay.group.join") {
+              result = groups.join(requests[method].parse(params).link);
+            } else {
+              result = groups.leave(requests[method].parse(params).groupId);
+            }
+            void result.then((value) => send({ id, result: value }),
+              (error: unknown) => send({ id, error: error instanceof Error ? error.message : String(error) }));
             return;
           }
           if ((method === "daemon.shutdown" || method === "relay.configure") && !protectedRelay && managedByDesktop) {
@@ -505,7 +555,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       };
       socket.on("message", (data, binary) => {
         const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
-        if (!protectedRelay && !binary) accept(bytes.toString("utf8"));
+        if (!protectedRelay && !binary) void accept(bytes.toString("utf8"));
         if (protectedRelay) transport.onmessage?.({
           data: binary ? Uint8Array.from(bytes).buffer : bytes.toString("utf8"),
           isBinary: Boolean(binary),
@@ -516,7 +566,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           const channel = await openDaemonSecureChannel(transport, {
             daemonKeyPair: keys,
             minimumMode: "protected",
-            events: { onmessage: accept },
+            events: { onmessage: (message) => { void accept(message); } },
           });
           sender.resolve((value) => channel.send(value));
         } catch (error) {
@@ -561,6 +611,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       browser?.close();
       preview?.close();
       for (const socket of sockets) socket.terminate();
+      await groups?.stop();
       await Promise.all([board.stop(), dictation.close(), cleanup.close()]);
       await relay?.stop();
       await new Promise<void>((done) => listener.close(() => done()));
@@ -574,6 +625,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
   } catch (error) {
     browser?.close();
     preview?.close();
+    await groups?.stop();
     await relay?.stop();
     server?.close();
     try { store?.close(); } finally { unlock(); }

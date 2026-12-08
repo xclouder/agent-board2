@@ -123,7 +123,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
   const hasBrowserTab = workspaceTabs.some(({ kind }) => kind === "browser");
   const remoteBrowser = desktopLayout && machine.key !== "local" && machine.status === "online" &&
     machine.snapshot?.capabilities?.remoteChatBrowser === true;
-  const remotePortPreview = desktopLayout && machine.key !== "local" &&
+  const remotePortPreview = desktopLayout && machine.key !== "local" && !machine.group &&
     machine.snapshot?.capabilities?.remotePortPreview === true && !!desktopBridge?.openPortPreview;
   const embeddedBrowser = remoteBrowser || (!!desktopBridge?.chatBrowserPartition && !!desktopBridge?.prepareChatBrowser &&
     desktopLayout && machine.key === "local");
