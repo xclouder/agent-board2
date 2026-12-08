@@ -38,6 +38,7 @@ function createWindow() {
     backgroundColor: "#f5f6fa",
     autoHideMenuBar: true,
     title: "AgentBoard2",
+    icon: app.isPackaged ? undefined : fileURLToPath(new URL("../build/icon.ico", import.meta.url)),
     webPreferences: {
       preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)),
       contextIsolation: true,

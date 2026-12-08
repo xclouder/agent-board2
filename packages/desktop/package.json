@@ -45,7 +45,7 @@
       { "from": "../../THIRD_PARTY.md", "to": "licenses/THIRD_PARTY.md" }
     ],
     "publish": [{ "provider": "github", "owner": "xclouder", "repo": "agent-board2" }],
-    "win": { "target": ["nsis"], "artifactName": "AgentBoard2-${version}-x64-setup.${ext}" },
+    "win": { "icon": "build/icon.ico", "target": ["nsis"], "artifactName": "AgentBoard2-${version}-x64-setup.${ext}" },
     "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }
   }
 }

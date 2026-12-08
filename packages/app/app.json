@@ -4,10 +4,16 @@
     "slug": "agentboard2",
     "scheme": "agentboard2",
     "version": "0.0.5",
+    "icon": "./assets/branding/icon.png",
     "platforms": ["web", "android"],
     "android": {
       "package": "app.agentboard2.mobile",
-      "versionCode": 5
+      "versionCode": 5,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/branding/adaptive-foreground.png",
+        "monochromeImage": "./assets/branding/adaptive-foreground.png",
+        "backgroundColor": "#5149D4"
+      }
     },
     "plugins": [
       "expo-secure-store",
@@ -15,6 +21,6 @@
       "expo-image-picker",
       ["expo-build-properties", { "android": { "usesCleartextTraffic": true } }]
     ],
-    "web": { "bundler": "metro", "output": "single" }
+    "web": { "bundler": "metro", "output": "single", "favicon": "./assets/branding/icon.png" }
   }
 }

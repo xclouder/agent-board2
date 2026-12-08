@@ -114,6 +114,13 @@ function openApp() {
 
 async function openWindowsProject() {
   await tap("机器与项目");
+  await find("关闭侧边栏");
+  const drawer = await until(async () => (await elements()).find((node) => node["resource-id"] === "project-drawer"),
+    "the project drawer");
+  const [left, , right] = drawer.bounds.match(/-?\d+/gu).map(Number);
+  const [screenWidth] = (await shell("wm", "size")).match(/\d+x\d+/gu).at(-1).split("x").map(Number);
+  assert.equal(left, 0, "the project drawer opens against the left edge");
+  assert.ok(right < screenWidth, "the drawer leaves room to tap the backdrop");
   await tap(projectName);
   await find(projectName);
 }

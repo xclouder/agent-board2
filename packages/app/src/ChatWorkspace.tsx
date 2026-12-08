@@ -525,7 +525,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
         create: (group) => { setCreatingIn(group); setCreating(true); },
       }}
       resize={(id, ratio) => setLayout((current) => resizeChatSplit(current, id, ratio))}
-      leading={compact && <ComposerIconButton compact icon="folder" label="机器与项目" onPress={mobileActions.back} />}
+      leading={compact && <ComposerIconButton compact icon="sidebar" label="机器与项目" onPress={mobileActions.back} />}
       actions={<>
         {canManageLocations && <ComposerIconButton compact icon="computer" label="项目位置" onPress={() => setLocationsOpen(true)} />}
         <ComposerIconButton compact icon="history" label="会话历史" onPress={() => setHistoryOpen(true)} />
@@ -592,7 +592,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
       }}
     /> : <>
       {phoneLayout && !selected && <View style={styles.phoneHeader}>
-        <ComposerIconButton icon="back" phone label="返回项目列表" onPress={mobileActions.back} />
+        <ComposerIconButton icon="sidebar" phone label="机器与项目" onPress={mobileActions.back} />
         <Text accessibilityRole="header" numberOfLines={1} style={styles.phoneTitle}>{project.name}</Text>
         <ComposerIconButton icon="more" phone label="会话与任务" onPress={() => setPhoneProjectActions(true)} />
         <ComposerIconButton icon="plus" phone label="新建对话" onPress={() => setCreating(true)} />

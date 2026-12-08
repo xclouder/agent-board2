@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { BackHandler, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions, type PressableProps } from "react-native";
+import { BackHandler, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions, type PressableProps } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { pairingLinkPrefix, relayGroupLinkPrefix, type Project, type Task } from "@agentboard2/protocol";
 import { canChat, ChatWorkspace, preferredProvider } from "./ChatWorkspace";
+import { ComposerIcon } from "./ComposerIcons";
 import { desktopBridge } from "./connectionStorage";
 import { BackgroundDictationStatus } from "./DesktopDictation";
 import { BoardForm, ChoiceList, type FormName } from "./forms";
+import { ProjectDrawer } from "./ProjectDrawer";
 import { SettingsPanel, useReleaseUpdates } from "./SettingsPanel";
 import { SidebarAction } from "./SidebarAction";
 import { Button, Dialog, ErrorText, Field, palette, stageStyle, taskDisplayStage, type TaskDisplayStage } from "./ui";
@@ -50,7 +52,8 @@ export default function App() {
 
 function Workspace() {
   const fleet = useFleet();
-  const compact = useWindowDimensions().width < 760;
+  const { width } = useWindowDimensions();
+  const compact = width < 760;
   const [showProjects, setShowProjects] = useState(false);
   const [historyBrowserOpen, setHistoryBrowserOpen] = useState(false);
   const [column, setColumn] = useState<TaskDisplayStage>("todo");
@@ -176,6 +179,11 @@ function Workspace() {
     setShowProjects(false);
   }
 
+  function openProjects() {
+    Keyboard.dismiss();
+    setShowProjects(true);
+  }
+
   function openForm(next: FormName) {
     setShowProjects(false);
     setPairingLink(undefined);
@@ -187,19 +195,20 @@ function Workspace() {
   }
 
   const navigation = <View style={[styles.rail, compact && styles.compactRail]}>
-      <View style={styles.brand}>
-        <View style={styles.brandIcon}><Text style={styles.brandGlyph}>A</Text></View>
+      <View style={[styles.brand, compact && styles.drawerBrand]}>
+        <Image source={require("../assets/branding/icon.png")} style={styles.brandIcon} />
         <Text style={styles.brandName}>AgentBoard2</Text>
+        {compact && <SidebarAction icon="close" label="关闭侧边栏" onPress={() => setShowProjects(false)} />}
       </View>
       <Pressable accessibilityRole="button" onPress={() => changeScope()}
         style={[styles.navItem, !scope && styles.navCurrent]}>
-        <Text style={styles.navIcon}>▦</Text><Text style={styles.navText}>全局看板</Text>
+        <ComposerIcon name="board" color="#b7b2ff" /><Text style={styles.navText}>全局看板</Text>
       </Pressable>
       <View style={styles.railHeader}>
         <Text style={styles.railLabel}>机器与项目</Text>
         <View style={styles.railActions}>
           <SidebarAction icon="addProject" label="添加项目" onPress={() => openForm("project")} />
-          <SidebarAction icon="connectMachine" label="连接远程机器" onPress={() => openForm("relay")} />
+          <SidebarAction icon="plus" label="连接远程机器" onPress={() => openForm("relay")} />
         </View>
       </View>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 6, paddingBottom: 12 }}>
@@ -232,7 +241,10 @@ function Workspace() {
     {!compact && navigation}
     <View style={styles.main}>
       {!phoneProject && !desktopProject && <View style={[styles.topbar, compact && styles.compactTopbar]}>
-        {compact && <Button label="机器与项目" onPress={() => setShowProjects(true)}>项目</Button>}
+        {compact && <Pressable accessibilityRole="button" accessibilityLabel="机器与项目" accessibilityState={{ expanded: showProjects }}
+          onPress={openProjects} style={({ pressed }) => [styles.drawerToggle, pressed && styles.drawerTogglePressed]}>
+          <ComposerIcon name="sidebar" size={21} color={palette.ink} />
+        </Pressable>}
         <Text numberOfLines={1} style={styles.breadcrumb}>
           {[compact ? "AgentBoard2" : "工作台", scopedMachine?.name, scopedProject?.name].filter(Boolean).join(" / ")}
         </Text>
@@ -255,7 +267,7 @@ function Workspace() {
           historyBrowserOpen={visible && historyBrowserOpen} setHistoryBrowserOpen={setHistoryBrowserOpen}
           openProjectChat={(machineKey, projectId, taskId) => openChat(machineKey, { projectId, id: taskId })}
           openProjectWorkspace={(machineKey, projectId) => changeScope({ machine: machineKey, project: projectId })}
-          mobileActions={{ back: () => setShowProjects(true), createTask: () => openForm("task") }} />;
+          mobileActions={{ back: openProjects, createTask: () => openForm("task") }} />;
       })}
       {!currentProjectKey && <>
       <View style={[styles.boardHeader, compact && styles.compactBoardHeader]}>
@@ -307,7 +319,9 @@ function Workspace() {
       </ScrollView>
       </>}
     </View>
-    {showProjects && <Dialog title="机器与项目" close={() => setShowProjects(false)}>{navigation}</Dialog>}
+    {compact && <ProjectDrawer open={showProjects} width={Math.min(336, width - 48)} close={() => setShowProjects(false)}>
+      {navigation}
+    </ProjectDrawer>}
     {removeProject && <RemoveProjectDialog project={removeProject.project} close={() => setRemoveProject(undefined)}
       remove={async () => {
         await fleet.clientFor(removeProject.machine).call("project.remove", { projectId: removeProject.project.id });
@@ -331,7 +345,7 @@ function SidebarProject({ project, selected, open, remove }: {
     {...(Platform.OS === "web" && selected ? { "aria-current": "page" } : {})}
     options={remove ? [{ label: "删除项目", run: remove, destructive: true }] : undefined}
     onPress={open} style={[styles.navProject, selected && styles.navCurrent]}>
-    <Text style={styles.projectIcon}>▱</Text>
+    <ComposerIcon name="folder" size={15} color="#aea8fb" />
     <Text numberOfLines={1} style={styles.projectText}>{project.name}</Text>
   </ContextMenuButton>;
 }
@@ -495,14 +509,13 @@ const styles = StyleSheet.create({
   updateNotice: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 6, backgroundColor: palette.accentSoft },
   shell: { flex: 1, flexDirection: "row", backgroundColor: palette.canvas },
   rail: { width: 226, backgroundColor: palette.dark, padding: 14, paddingTop: 19 },
-  compactRail: { width: "100%", height: 410, maxHeight: "76%", paddingTop: 7, borderRadius: 11 },
+  compactRail: { width: "100%", flex: 1, paddingHorizontal: 16, paddingTop: 14 },
   brand: { flexDirection: "row", alignItems: "center", gap: 10, padding: 5, marginBottom: 25 },
-  brandIcon: { backgroundColor: "#8278ee", width: 33, height: 33, borderRadius: 9, alignItems: "center", justifyContent: "center" },
-  brandGlyph: { color: "#ffffff", fontSize: 18, fontWeight: "800" },
-  brandName: { color: palette.onDark, fontWeight: "700", fontSize: 19, letterSpacing: -0.7 },
+  drawerBrand: { marginBottom: 16 },
+  brandIcon: { width: 33, height: 33 },
+  brandName: { flex: 1, color: palette.onDark, fontWeight: "700", fontSize: 19, letterSpacing: -0.7 },
   navItem: { flexDirection: "row", minHeight: 38, paddingHorizontal: 10, alignItems: "center", borderRadius: 8, gap: 9 },
   navCurrent: { backgroundColor: "#333757" },
-  navIcon: { color: "#b7b2ff", fontSize: 17 },
   navText: { color: palette.onDark, fontSize: 14, fontWeight: "600" },
   railHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 10, marginTop: 26, marginBottom: 6 },
   railActions: { flexDirection: "row", alignItems: "center", gap: 4 },
@@ -517,12 +530,13 @@ const styles = StyleSheet.create({
   contextMenuItem: { borderRadius: 5, paddingHorizontal: 10, paddingVertical: 8 },
   contextMenuLabel: { color: palette.ink, fontSize: 14 },
   removeActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
-  projectIcon: { color: "#aea8fb", fontSize: 16 },
   projectText: { color: "#d6daf0", fontSize: 13, flex: 1 },
   railFooter: { flexDirection: "row", alignItems: "center", paddingTop: 6, borderTopWidth: 1, borderTopColor: "#333a58" },
   main: { flex: 1, minWidth: 0 },
   topbar: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 25, height: 59, borderBottomWidth: 1, borderBottomColor: palette.edge, backgroundColor: palette.paper },
-  compactTopbar: { paddingHorizontal: 13, height: 54, gap: 10 },
+  compactTopbar: { paddingHorizontal: 10, height: 54, gap: 9 },
+  drawerToggle: { width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: 10 },
+  drawerTogglePressed: { backgroundColor: palette.accentSoft },
   breadcrumb: { color: palette.secondary, fontWeight: "600", fontSize: 13, flex: 1, paddingRight: 12 },
   connected: { flexDirection: "row", alignItems: "center", gap: 7 },
   connectedText: { color: palette.secondary, fontSize: 13 },
