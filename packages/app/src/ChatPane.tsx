@@ -7,7 +7,7 @@ import { ActivityIndicator, FlatList, Keyboard, PanResponder, Platform, Pressabl
 import type { ChatAttachment, ConversationPage, GitHubLinkRepository, Message, ProviderApproval, QueuedMessage, Results, Task } from "@agentboard2/protocol";
 import { acceptedChatPlan, chatOutlineEntries, chatPartId, isChatClearCommand, isChatPlanDocument, isCodexCompactionCommand, isRunningChatPlanDocument, type ChatPlan, type ChatOutlineEntry } from "@agentboard2/protocol";
 import { AndroidChatActions, AndroidChatSheet } from "./AndroidChatSheet";
-import { AndroidChatImageThumbnail } from "./AndroidChatImageViewer";
+import { ChatDraftImageThumbnail } from "./AndroidChatImageViewer";
 import { AndroidDictationButton, AndroidDictationMeter, useAndroidDictation } from "./AndroidDictation";
 import { DictationSetup } from "./DictationSetup";
 import { DesktopDictationButton, DesktopDictationStatus, useDesktopDictation } from "./DesktopDictation";
@@ -2262,7 +2262,10 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         {!recording && draft.attachments.length > 0 && <View style={styles.actions}>{draft.attachments.map((attachment, index) => {
           const remove = () => setDraft((current) => ({ ...current, attachments: current.attachments.filter((_, offset) => offset !== index) }));
           const attachmentKey = `${attachment.name}/${index}`;
-          return phoneLayout && attachment.kind === "image" ? <AndroidChatImageThumbnail key={attachmentKey} image={attachment} remove={remove} /> :
+          return attachment.kind === "image" ? <ChatDraftImageThumbnail key={attachmentKey} image={attachment} remove={remove} open={() => {
+            if (phoneLayout) { Keyboard.dismiss(); setPreview(attachment); }
+            else setFileImage(attachedChatImage(attachment, task.id, index));
+          }} /> :
             <View key={attachmentKey} style={styles.attachment}>
             <Button kind="ghost" onPress={() => { if (phoneLayout) Keyboard.dismiss(); setPreview(attachment); }}>{attachment.name.slice(0, 24)}</Button>
             <Button kind="ghost" label={`移除附件 ${attachment.name}`} onPress={remove}>×</Button>

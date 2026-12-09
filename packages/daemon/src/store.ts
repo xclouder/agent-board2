@@ -34,6 +34,7 @@ export interface StoredTask {
 export interface State {
   version: 1;
   projects: Project[];
+  removedProjectIds?: string[];
   tasks: StoredTask[];
   providers: Record<string, ProviderConfig>;
   defaultProvider?: string;

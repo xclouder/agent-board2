@@ -168,6 +168,8 @@ export class Board {
   }
 
   snapshot(): Snapshot {
+    const projects = this.registeredProjects();
+    const entries = this.store.state.tasks.filter(({ task }) => !this.store.state.removedProjectIds?.includes(task.projectId));
     return {
       host: this.host,
       capabilities: { providerDetection: true, providerSettings: true, providerModels: true, chatProviderSwitch: true,
@@ -175,7 +177,7 @@ export class Board {
         chatWorkspace: true, chatWorkspaceWrite: true, chatQueueActions: true, chatQueueEditReceipts: true,
         chatRewindReceipts: true, chatForkFromReply: true, chatCompaction: true, chatContextClear: true,
         chatResumeHistory: true, chatResumeScopes: true, chatResumeHostWide: true, chatResumePreview: true, chatResumeSummaries: true, chatResumeDepth: true, chatResumeActions: true, chatMessageOutline: true, chatFindOccurrences: true, chatFindOrdered: true, chatFindProse: true, chatFindFileEdits: true,
-        projectAssociations: true, dictationVocabulary: true,
+        projectAssociations: true, projectRemoval: true, dictationVocabulary: true,
         hostDictation: supportsHostDictation, workspaceDocuments: true, workspaceFileLinks: true, workspaceNativePaths: true, workspaceDownload: true,
         chatImages: true, chatWorkers: true, chatLinkPreview: true, chatGitHubLinkPreview: true,
         remoteChatBrowser: this.remoteChatBrowser, remotePortPreview: this.remotePortPreview,
@@ -184,9 +186,9 @@ export class Board {
       providerDefaults: this.store.state.providerDefaults,
       resumeSearch: { enabled: this.store.state.resumeSearchEnabled === true, nativeProviders: nativeSearchProviders },
       defaultProvider: this.store.state.defaultProvider,
-      projects: this.store.state.projects,
-      tasks: this.store.state.tasks.filter(({ task }) => task.kind !== "chat").map((entry) => this.visibleTask(entry)),
-      chats: this.store.state.tasks.filter(({ task }) => task.kind === "chat" || task.stage !== "todo")
+      projects,
+      tasks: entries.filter(({ task }) => task.kind !== "chat").map((entry) => this.visibleTask(entry)),
+      chats: entries.filter(({ task }) => task.kind === "chat" || task.stage !== "todo")
         .map((entry) => this.visibleTask(entry)),
       providers: [...this.providers.values()].map((provider) => this.providerInfo(provider)),
     };
@@ -696,9 +698,12 @@ export class Board {
   }
 
   private workspaceWorking(cwd: string) {
-    return this.store.state.tasks.some(({ task }) => insideWorkspace(cwd, task.cwd) &&
-        (task.active || this.opening.has(task.id) || this.adopting.has(task.id) || this.terminalOpening.has(task.id) ||
-          this.terminals.state(task.id)?.active || [...this.queueSending.values()].some((request) => request.taskId === task.id)));
+    return this.store.state.tasks.some(({ task }) => insideWorkspace(cwd, task.cwd) && this.taskWorking(task));
+  }
+
+  private taskWorking(task: Task) {
+    return task.active || this.opening.has(task.id) || this.adopting.has(task.id) || this.terminalOpening.has(task.id) ||
+      this.terminals.state(task.id)?.active || [...this.queueSending.values()].some((request) => request.taskId === task.id);
   }
 
   async switchWorkspaceBranch(input: Params<"chat.workspace.switchBranch">) {
@@ -968,12 +973,36 @@ export class Board {
     const saved = this.store.state.projects.find((project) => project.path === root);
     if (saved) {
       if (logicalId && logicalProjectId(saved, this.host.id) !== logicalId) throw new Error("该目录已添加，请从已有项目中选择");
-      return saved;
+      if (!this.store.state.removedProjectIds?.includes(saved.id)) return saved;
+      const restored = this.store.update((state) => {
+        state.removedProjectIds = state.removedProjectIds?.filter((id) => id !== saved.id);
+        const project = state.projects.find(({ id }) => id === saved.id)!;
+        if (name !== undefined) project.name = name;
+        return project;
+      });
+      this.publishBoard();
+      return restored;
     }
     const project = { id: randomUUID(), name: name ?? (basename(root) || root), path: root, ...(logicalId && { logicalId }) };
     this.store.update((state) => state.projects.push(project));
     this.publishBoard();
     return project;
+  }
+
+  removeProject(projectId: string): boolean {
+    this.project(projectId);
+    if (this.store.state.removedProjectIds?.includes(projectId)) return true;
+    if (this.store.state.tasks.some(({ task }) => task.projectId === projectId && this.taskWorking(task))) {
+      throw new Error("请先结束此项目中正在执行的会话或关闭终端");
+    }
+    this.store.update((state) => { (state.removedProjectIds ??= []).push(projectId); });
+    this.publishBoard();
+    return true;
+  }
+
+  private registeredProjects() {
+    const { projects, removedProjectIds } = this.store.state;
+    return removedProjectIds?.length ? projects.filter(({ id }) => !removedProjectIds.includes(id)) : projects;
   }
 
   associateProject({ projectId, logicalId, expectedLogicalId }: Params<"project.associate">) {
@@ -1185,7 +1214,7 @@ export class Board {
   }
 
   private newChatTask({ projectId, providerId, title, cwd }: Params<"chat.create">): Task {
-    const project = this.project(projectId);
+    const project = this.registeredProject(projectId);
     const blank = providerId === "blank-terminal";
     if (!blank && !this.providerInfo(this.provider(providerId)).enabled) throw new Error("此 Provider 未启用");
     return {
@@ -1196,26 +1225,26 @@ export class Board {
   }
 
   private resumeProjects(source: Task | undefined, ids?: string[], expectedLogicalId?: string) {
-    const origin = source ? this.project(source.projectId) : undefined;
-    const requested = ids ? [...new Set(ids)].map((id) => this.project(id)) : undefined;
+    const origin = source ? this.registeredProject(source.projectId) : undefined;
+    const requested = ids ? [...new Set(ids)].map((id) => this.registeredProject(id)) : undefined;
     const representative = origin ?? requested?.[0];
     if (!representative) return [];
     const key = logicalProjectId(representative, this.host.id);
     if (expectedLogicalId && expectedLogicalId !== key) throw new Error("项目关联已更新，请重新选择");
     if (requested?.some((project) => logicalProjectId(project, this.host.id) !== key)) throw new Error("所选目录不属于同一个项目");
-    return requested ?? this.store.state.projects.filter((project) => logicalProjectId(project, this.host.id) === key);
+    return requested ?? this.registeredProjects().filter((project) => logicalProjectId(project, this.host.id) === key);
   }
 
   private resumeMembershipCurrent(projects: Pick<Snapshot["projects"][number], "id" | "logicalId">[]) {
-    const current = new Map(this.store.state.projects.map((project) => [project.id, logicalProjectId(project, this.host.id)]));
+    const current = new Map(this.registeredProjects().map((project) => [project.id, logicalProjectId(project, this.host.id)]));
     return projects.every((project) => current.get(project.id) === logicalProjectId(project, this.host.id));
   }
 
   async resumeWorkspaces({ taskId, projectIds, logicalId, scope }: Params<"chat.resume.workspaces">): Promise<Results["chat.resume.workspaces"]> {
     const task = taskId ? this.entry(taskId).task : undefined;
-    const origin = task && this.project(task.projectId);
+    const origin = task && this.registeredProject(task.projectId);
     if (task && origin && await historyWorkDirectory(origin.path, task.cwd) !== task.cwd) throw new Error("当前工作区已经移动");
-    const registered = this.store.state.projects;
+    const registered = this.registeredProjects();
     const projects = scope === "project" ? this.resumeProjects(task, projectIds, logicalId)
       : origin ? [origin, ...registered.filter(({ id }) => id !== origin.id)] : registered;
     const pathKey = (path: string) => process.platform === "win32" ? path.toLowerCase() : path;
@@ -1252,7 +1281,7 @@ export class Board {
         workspaces.push(workspace);
       }
     }
-    const latest = this.store.state.projects;
+    const latest = this.registeredProjects();
     const sameRegistry = latest.length === registered.length && latest.every(({ id, path }) => registeredRoots.get(pathKey(path)) === id);
     return sameRegistry && (scope !== "project" || this.resumeMembershipCurrent(projects)) ? workspaces : [];
   }
@@ -1281,6 +1310,7 @@ export class Board {
     const terms = query.toLowerCase().split(/\s+/u);
     const scopedProjects = projects ? new Set(projects.map(({ id }) => id)) : undefined;
     const entries = this.store.state.tasks.filter(({ task }) => (task.kind === "chat" || task.stage !== "todo") &&
+      !this.store.state.removedProjectIds?.includes(task.projectId) &&
       (!providerId || task.providerId === providerId) && (!providerIds || (task.providerId && providerIds.includes(task.providerId))) &&
       (scope === "all" || (scope === "project" ? scopedProjects?.has(task.projectId) :
         task.projectId === source?.projectId && task.cwd === source?.cwd)));
@@ -2126,8 +2156,7 @@ export class Board {
   }
 
   create({ projectId, title, description, cwd }: Params<"task.create">): Task {
-    const project = this.store.state.projects.find((item) => item.id === projectId);
-    if (!project) throw new Error("项目不存在");
+    const project = this.registeredProject(projectId);
     const task: Task = {
       id: randomUUID(), projectId, title, description, cwd: workDirectory(project.path, cwd),
       stage: "todo", active: false, createdAt: now(), updatedAt: now(),
@@ -3005,8 +3034,13 @@ export class Board {
     return project;
   }
 
+  private registeredProject(id: string) {
+    if (this.store.state.removedProjectIds?.includes(id)) throw new Error("项目已移除，请重新添加该目录");
+    return this.project(id);
+  }
+
   private validateWorkspace(task: Task) {
-    const project = this.project(task.projectId);
+    const project = this.registeredProject(task.projectId);
     if (directory(project.path) !== project.path || workDirectory(project.path, task.cwd) !== task.cwd) {
       throw new Error("项目目录或工作区已经移动");
     }

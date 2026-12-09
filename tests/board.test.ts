@@ -17,6 +17,30 @@ const temp: string[] = [];
 const daemons: Array<Awaited<ReturnType<typeof startDaemon>>> = [];
 const clients: BoardClient[] = [];
 
+test("removes a project from the board and restores its original records when re-added", async () => {
+  const home = scratch();
+  const daemon = await start({ home });
+  const client = await connect(daemon.connection.direct);
+  const cwd = scratch();
+  const file = join(cwd, "keep.txt");
+  writeFileSync(file, "keep");
+  const project = await client.call("project.add", { path: cwd, name: "Removable project" });
+  const task = await client.call("task.create", { projectId: project.id, title: "Saved task", description: "Preserve this" });
+  const chat = await client.call("chat.create", { projectId: project.id, providerId: "blank-terminal" });
+  expect(await client.call("project.remove", { projectId: project.id })).toBe(true);
+  expect(await client.call("project.remove", { projectId: project.id })).toBe(true);
+  expect(await client.call("board.get", {})).toMatchObject({ projects: [], tasks: [], chats: [] });
+  await expect(client.call("task.create", { projectId: project.id, title: "Another", description: "Another" }))
+    .rejects.toThrow("项目已移除");
+  expect(readFileSync(file, "utf8")).toBe("keep");
+  client.close();
+  await daemon.close();
+  const restoredClient = await connect((await start({ home })).connection.direct);
+  expect((await restoredClient.call("board.get", {})).projects).toEqual([]);
+  expect(await restoredClient.call("project.add", { path: cwd })).toEqual(project);
+  expect(await restoredClient.call("board.get", {})).toMatchObject({ projects: [project], tasks: [task], chats: [chat] });
+});
+
 test("preserves the original journal when clearing a fork, rewinding its new first turn, and restarting", async () => {
   const home = scratch();
   const daemon = await start({ home });

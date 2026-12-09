@@ -1,6 +1,6 @@
 {
   "name": "@agentboard2/cli",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "private": true,
   "type": "module",
   "exports": {
@@ -10,9 +10,9 @@
     }
   },
   "dependencies": {
-    "@agentboard2/client": "0.0.3",
-    "@agentboard2/protocol": "0.0.3",
-    "@agentboard2/daemon": "0.0.3",
+    "@agentboard2/client": "0.0.4",
+    "@agentboard2/protocol": "0.0.4",
+    "@agentboard2/daemon": "0.0.4",
     "commander": "12.1.0",
     "ws": "^8.18.3"
   },

@@ -168,12 +168,49 @@ try {
   });
   // Relay reconfiguration can finish before the board reconnects to the new daemon.
   await wait(page.getByText("1 台在线", { exact: true }));
+  await page.getByRole("button", { name: /全局看板/u }).click();
+  const [taskFilterBox, createTaskBox] = await Promise.all([
+    page.getByRole("textbox", { name: "筛选任务", exact: true }).boundingBox(),
+    page.getByRole("button", { name: "新建任务", exact: true }).boundingBox(),
+  ]);
+  assert.ok(taskFilterBox && createTaskBox);
+  assert.ok(Math.abs(taskFilterBox.y + taskFilterBox.height / 2 - createTaskBox.y - createTaskBox.height / 2) <= 1);
   const addProject = page.getByRole("button", { name: "添加项目", exact: true });
+  const connectMachine = page.getByRole("button", { name: "连接远程机器", exact: true });
   const settings = page.getByRole("button", { name: "设置", exact: true });
-  for (const control of [addProject, settings]) {
+  for (const control of [addProject, connectMachine, settings]) {
     assert.equal((await control.textContent()).trim(), "");
     assert.equal(await control.locator("svg").count(), 1);
   }
+  const [projectButton, machineButton] = await Promise.all([addProject.boundingBox(), connectMachine.boundingBox()]);
+  assert.deepEqual([machineButton.y, machineButton.width, machineButton.height],
+    [projectButton.y, projectButton.width, projectButton.height]);
+  const removablePath = join(home, "removable");
+  mkdirSync(removablePath);
+  const removable = await client.call("project.add", { path: removablePath, name: "Removable project" });
+  const removableProject = page.getByRole("button", { name: removable.name, exact: true });
+  const removeProject = page.getByRole("menuitem", { name: "删除项目", exact: true });
+  await removableProject.click();
+  assert.equal(await removeProject.count(), 0);
+  await removableProject.click({ button: "right" });
+  await removeProject.click();
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await removableProject.click({ button: "right" });
+  await removeProject.click();
+  await page.getByRole("button", { name: "确认移除", exact: true }).click();
+  await removableProject.waitFor({ state: "hidden" });
+  assert.ok(!(await client.call("board.get", {})).projects.some(({ id }) => id === removable.id));
+  await page.getByRole("button", { name: /全局看板/u }).click();
+  await settings.click();
+  await page.getByRole("button", { name: "聊天", exact: true }).click();
+  await wait(page.getByRole("radiogroup", { name: "聊天宽度", exact: true }));
+  const [scrollSwitch, previewSwitch] = await Promise.all([
+    page.getByRole("switch", { name: "发送时滚动到最新消息", exact: true }).boundingBox(),
+    page.getByRole("switch", { name: "切换链接预览", exact: true }).boundingBox(),
+  ]);
+  assert.equal(scrollSwitch?.x, previewSwitch?.x);
+  assert.ok(previewSwitch.y > scrollSwitch.y + scrollSwitch.height);
+  await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
   await addProject.click();
   await page.getByLabel("项目目录", { exact: true }).fill(projectPath);
   await page.getByLabel("显示名称（可选）", { exact: true }).fill("UI Checkout");
@@ -266,6 +303,22 @@ try {
   await wait(page.getByRole("menuitem", { name: "手动审批", exact: true }));
   await page.keyboard.press("Escape");
   assert.equal(await page.getByRole("menuitem", { name: "手动审批", exact: true }).count(), 0);
+  const composer = page.getByLabel("继续对话", { exact: true });
+  await composer.evaluate((input) => {
+    const data = new DataTransfer();
+    const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1sAAAAASUVORK5CYII="),
+      (character) => character.charCodeAt(0));
+    data.items.add(new File([png], "draft.png", { type: "image/png" }));
+    input.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: data, cancelable: true }));
+  });
+  const thumbnail = page.getByRole("button", { name: "预览图片 draft.png", exact: true });
+  await wait(thumbnail);
+  assert.equal(await thumbnail.locator("img").evaluate((image) => image.decode().then(() => image.naturalWidth)), 1);
+  await thumbnail.click();
+  await wait(page.getByRole("dialog", { name: "图片预览", exact: true }));
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "移除 draft.png", exact: true }).click();
+  assert.equal(await thumbnail.count(), 0);
   await page.getByLabel("继续对话", { exact: true }).fill("Standalone conversation");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   await wait(page.getByText(/fixture session.*Standalone conversation/u));

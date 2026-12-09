@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BackHandler, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { BackHandler, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { pairingLinkPrefix, relayGroupLinkPrefix, stages, type Project, type Stage, type Task } from "@agentboard2/protocol";
 import { canChat, ChatWorkspace, preferredProvider } from "./ChatWorkspace";
@@ -72,6 +72,7 @@ function Workspace() {
     });
   }, []);
   const [selection, setSelection] = useState<Selection>();
+  const [removeProject, setRemoveProject] = useState<{ machine: string; project: Project }>();
   const [focus, setFocus] = useState<string>();
   const [form, setForm] = useState<FormName>();
   const [pairingLink, setPairingLink] = useState<string>();
@@ -131,6 +132,14 @@ function Workspace() {
   }, [startupProject, startupSnapshot, cancelStartupRestore]);
   const scopedMachine = fleet.machines.find((machine) => machine.key === scope?.machine);
   const scopedProject = scopedMachine?.snapshot?.projects.find((project) => project.id === scope?.project);
+  const projectRemoved = Boolean(scope?.project && scopedMachine?.status === "online" && scopedMachine.snapshot && !scopedProject);
+  useEffect(() => {
+    if (!projectRemoved || !scope) return;
+    saveStartupProject();
+    setScope({ machine: scope.machine });
+    setFocus(undefined);
+    setSelection(undefined);
+  }, [projectRemoved, scope]);
   const phoneProject = compact && Platform.OS === "android" && Boolean(scopedProject);
   const desktopProject = Platform.OS === "web" && Boolean(scopedProject);
   const currentProjectKey = scopedMachine && scopedProject ? `${scopedMachine.key}/${scopedProject.id}` : undefined;
@@ -183,9 +192,7 @@ function Workspace() {
         <Text style={styles.railLabel}>机器与项目</Text>
         <View style={styles.railActions}>
           <SidebarAction icon="addProject" label="添加项目" onPress={() => openForm("project")} />
-          <Pressable accessibilityRole="button" accessibilityLabel="连接远程机器" onPress={() => openForm("relay")}>
-            <Text style={styles.railAdd}>＋</Text>
-          </Pressable>
+          <SidebarAction icon="connectMachine" label="连接远程机器" onPress={() => openForm("relay")} />
         </View>
       </View>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 6, paddingBottom: 12 }}>
@@ -199,14 +206,13 @@ function Workspace() {
           </Pressable>
           {machine.error && <Text numberOfLines={2} style={styles.machineError}>{machine.error}</Text>}
           {machine.updateRequired === "client" && <Button onPress={() => setSettings("updates")}>检查客户端更新</Button>}
-          {machine.snapshot?.projects.map((project) => <Pressable key={project.id} accessibilityRole="button" accessibilityLabel={project.name}
-            accessibilityState={{ selected: scope?.machine === machine.key && scope.project === project.id }}
-            {...(Platform.OS === "web" && scope?.machine === machine.key && scope.project === project.id ? { "aria-current": "page" } : {})}
-            onPress={() => changeScope({ machine: machine.key, project: project.id })}
-            style={[styles.navProject, scope?.machine === machine.key && scope.project === project.id && styles.navCurrent]}>
-            <Text style={styles.projectIcon}>▱</Text>
-            <Text numberOfLines={1} style={styles.projectText}>{project.name}</Text>
-          </Pressable>)}
+          {machine.snapshot?.projects.map((project) => <SidebarProject key={project.id} project={project}
+            selected={scope?.machine === machine.key && scope.project === project.id}
+            open={() => changeScope({ machine: machine.key, project: project.id })}
+            remove={machine.status === "online" && machine.snapshot?.capabilities?.projectRemoval ? () => {
+              setShowProjects(false);
+              setRemoveProject({ machine: machine.key, project });
+            } : undefined} />)}
         </View>)}
       </ScrollView>
       <View style={styles.railFooter}>
@@ -252,12 +258,12 @@ function Workspace() {
           </Text>
           <Text style={styles.summary}>{cards.length} 项任务</Text>
         </View>
-        <View style={styles.actions}>
-          {!compact && <View style={styles.search}><Field label="筛选任务" value={filter} onChange={setFilter} placeholder="标题或项目" /></View>}
-          {compact && fleet.machines.length === 0
+        {compact ? (
+          fleet.machines.length === 0
             ? <Button kind="primary" onPress={() => openForm("relay")}>连接远程机器</Button>
-            : <Button kind="primary" onPress={() => openForm("task")}>＋ 新建任务</Button>}
-        </View>
+            : <Button kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>
+        ) : <Field label="筛选任务" value={filter} onChange={setFilter} placeholder="标题或项目" inputStyle={styles.search}
+          trailing={<Button kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>} />}
       </View>
       {compact && <View style={styles.tabs}>
         {stages.map((stage) => <Pressable key={stage} accessibilityRole="button" accessibilityLabel={stageStyle[stage].title}
@@ -293,6 +299,11 @@ function Workspace() {
       </>}
     </View>
     {showProjects && <Dialog title="机器与项目" close={() => setShowProjects(false)}>{navigation}</Dialog>}
+    {removeProject && <RemoveProjectDialog project={removeProject.project} close={() => setRemoveProject(undefined)}
+      remove={async () => {
+        await fleet.clientFor(removeProject.machine).call("project.remove", { projectId: removeProject.project.id });
+        retainProject(removeProject.machine, removeProject.project.id, false);
+      }} />}
     {selection && <TodoDetail key={`${selection.machine}/${selection.task}`} selection={selection}
       fleet={fleet} close={() => setSelection(undefined)} openChat={(task) => openChat(selection.machine, task)} />}
     {form && <BoardForm key={`${form}:${pairingLink ?? ""}`} kind={form} fleet={fleet} machine={scopedMachine} project={scopedProject}
@@ -301,6 +312,67 @@ function Workspace() {
       connect={() => { setSettings(undefined); openForm("relay"); }}
       primaryMachine={scopedMachine?.key} project={scopedProject} updates={updates} initial={settings} />}
   </SafeAreaView>;
+}
+
+function SidebarProject({ project, selected, open, remove }: {
+  project: Project; selected: boolean; open(): void; remove?(): void;
+}) {
+  const [point, setPoint] = useState<{ x: number; y: number }>();
+  const { width, height } = useWindowDimensions();
+  const close = () => setPoint(undefined);
+  const web = Platform.OS === "web" && remove ? {
+    onContextMenu(event: MouseEvent<HTMLElement>) {
+      event.preventDefault();
+      const { left, bottom } = event.currentTarget.getBoundingClientRect();
+      setPoint({ x: event.clientX || left, y: event.clientY || bottom });
+    },
+  } : {};
+  return <>
+    <Pressable accessibilityRole="button" accessibilityLabel={project.name} accessibilityState={{ selected }}
+      {...(Platform.OS === "web" && selected ? { "aria-current": "page" } : {})}
+      {...web} onPress={open} onLongPress={Platform.OS !== "web" && remove
+        ? ({ nativeEvent }) => setPoint({ x: nativeEvent.pageX, y: nativeEvent.pageY }) : undefined}
+      style={[styles.navProject, selected && styles.navCurrent]}>
+      <Text style={styles.projectIcon}>▱</Text>
+      <Text numberOfLines={1} style={styles.projectText}>{project.name}</Text>
+    </Pressable>
+    {point && remove && <Modal transparent animationType="none" onRequestClose={close}>
+      <View style={{ flex: 1 }}>
+        <Pressable accessibilityLabel="关闭项目菜单" onPress={close} style={StyleSheet.absoluteFill} />
+        <View accessibilityRole="menu" style={[styles.projectMenu, {
+          left: Math.max(8, Math.min(point.x, width - 144)),
+          top: Math.max(8, Math.min(point.y, height - 56)),
+        }]}>
+          <Pressable accessibilityRole="menuitem" onPress={() => { close(); remove(); }}
+            style={({ pressed }) => [styles.projectMenuItem, pressed && { backgroundColor: palette.errorBg }]}>
+            <Text style={styles.projectRemoveLabel}>删除项目</Text>
+          </Pressable>
+        </View>
+      </View>
+    </Modal>}
+  </>;
+}
+
+function RemoveProjectDialog({ project, close, remove }: { project: Project; close(): void; remove(): Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  async function confirm() {
+    setBusy(true);
+    setError(undefined);
+    try { await remove(); close(); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+    finally { setBusy(false); }
+  }
+  return <Dialog title="移除项目" close={() => { if (!busy) close(); }}>
+    <Text style={styles.cardTitle}>{project.name}</Text>
+    <Text selectable style={styles.cardDescription}>{project.path}</Text>
+    <Text style={styles.cardDescription}>文件会保留。重新添加同一目录可恢复任务和会话。</Text>
+    <ErrorText error={error} />
+    <View style={styles.removeActions}>
+      <Button disabled={busy} onPress={close}>取消</Button>
+      <Button kind="primary" disabled={busy} onPress={() => void confirm()}>确认移除</Button>
+    </View>
+  </Dialog>;
 }
 
 function TaskCard({ item: { task, machine, project }, open }: { item: Card; open(): void }) {
@@ -373,11 +445,16 @@ const styles = StyleSheet.create({
   railHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 10, marginTop: 26, marginBottom: 6 },
   railActions: { flexDirection: "row", alignItems: "center", gap: 4 },
   railLabel: { color: palette.darkMuted, fontWeight: "600", fontSize: 12 },
-  railAdd: { color: "#c5c0ff", fontWeight: "700", fontSize: 22 },
   dot: { width: 8, height: 8, borderRadius: 4, flexShrink: 0 },
   offline: { color: palette.darkMuted, fontSize: 10 },
   machineError: { color: palette.darkMuted, paddingLeft: 14, fontSize: 11 },
   navProject: { flexDirection: "row", paddingHorizontal: 10, alignItems: "center", marginLeft: 9, borderRadius: 8, minHeight: 34, gap: 8 },
+  projectMenu: { position: "absolute", width: 136, padding: 4, borderRadius: 8, backgroundColor: palette.paper,
+    borderWidth: 1, borderColor: palette.edge, elevation: 6, shadowColor: "#000", shadowOpacity: 0.15, shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 } },
+  projectMenuItem: { borderRadius: 5, paddingHorizontal: 10, paddingVertical: 8 },
+  projectRemoveLabel: { color: palette.danger, fontSize: 14 },
+  removeActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
   projectIcon: { color: "#aea8fb", fontSize: 16 },
   projectText: { color: "#d6daf0", fontSize: 13, flex: 1 },
   railFooter: { flexDirection: "row", alignItems: "center", paddingTop: 6, borderTopWidth: 1, borderTopColor: "#333a58" },
@@ -392,7 +469,6 @@ const styles = StyleSheet.create({
   title: { fontSize: 34, color: palette.ink, fontWeight: "700", letterSpacing: -1.2 },
   compactTitle: { fontSize: 26, letterSpacing: -0.5 },
   summary: { fontSize: 13, marginTop: 4, color: palette.secondary },
-  actions: { alignItems: "flex-end", flexDirection: "row", gap: 10, paddingBottom: 2 },
   search: { width: 190 },
   columns: { gap: 12, paddingHorizontal: 24, paddingBottom: 22, flexGrow: 1 },
   compactColumns: { paddingHorizontal: 13, paddingBottom: 13 },

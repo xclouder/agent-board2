@@ -24,15 +24,21 @@ const imageCache = () => new Directory(Paths.cache, "agentboard2-chat-images");
 
 const chatImageSource = (image: ChatImage) => ({ uri: `data:${image.mimeType};base64,${image.data}` });
 
-export function AndroidChatImageThumbnail({ image, ...actions }: { image: ChatImage } & ({ open(): void } | { remove(): void })) {
+export function AndroidChatImageThumbnail({ image, open }: { image: ChatImage; open(): void }) {
   const source = useMemo(() => chatImageSource(image), [image]);
-  if ("open" in actions) return <Pressable accessibilityRole="imagebutton" accessibilityLabel={`查看图片 ${image.name}`}
-    onPress={actions.open} style={styles.transcriptThumbnail}>
+  return <Pressable accessibilityRole="imagebutton" accessibilityLabel={`查看图片 ${image.name}`}
+    onPress={open} style={styles.transcriptThumbnail}>
     <Image accessible={false} source={source} style={StyleSheet.absoluteFill} resizeMode="contain" />
   </Pressable>;
+}
+
+export function ChatDraftImageThumbnail({ image, open, remove }: { image: ChatImage; open(): void; remove(): void }) {
+  const source = useMemo(() => chatImageSource(image), [image]);
   return <View style={styles.draftThumbnail}>
-    <Image accessibilityLabel={image.name} source={source} style={[StyleSheet.absoluteFill, styles.draftImage]} resizeMode="cover" />
-    <Pressable accessibilityRole="button" accessibilityLabel={`移除 ${image.name}`} onPress={actions.remove} style={styles.remove}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`预览图片 ${image.name}`} onPress={open} style={StyleSheet.absoluteFill}>
+      <Image accessible={false} source={source} style={[StyleSheet.absoluteFill, styles.draftImage]} resizeMode="cover" />
+    </Pressable>
+    <Pressable accessibilityRole="button" accessibilityLabel={`移除 ${image.name}`} onPress={remove} style={styles.remove}>
       <ComposerIcon name="close" size={13} color="#171717" />
     </Pressable>
   </View>;

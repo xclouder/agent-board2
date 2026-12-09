@@ -1,6 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { nativeApplicationVersion } from "expo-application";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions } from "react-native";
 import type { AntigravityChatAccount, AntigravityChatAuth, Project, ProviderAccount, ProviderAccounts, ProviderInfo } from "@agentboard2/protocol";
 import { desktopBridge } from "./connectionStorage";
@@ -15,7 +15,7 @@ import { checkAndroidUpdate, releasePage, type UpdateState } from "./updates";
 import type { useFleet } from "./useFleet";
 
 type Fleet = ReturnType<typeof useFleet>;
-const installed = nativeApplicationVersion ?? "0.0.3";
+const installed = nativeApplicationVersion ?? "0.0.4";
 const ignoreKey = "agentboard2:update-ignore";
 
 export function useReleaseUpdates() {
@@ -124,6 +124,27 @@ export function SettingsPanel({ fleet, close, primaryMachine, project, updates, 
   </Dialog>;
 }
 
+function ChatSettingsRow({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+  return <View style={[ui.groupRow, styles.chatSettingsRow]}>
+    <View style={styles.chatSettingCopy}>
+      <Text style={ui.label}>{title}</Text>
+      {hint && <Text style={ui.hint}>{hint}</Text>}
+    </View>
+    {children}
+  </View>;
+}
+
+const chatSwitchColors = { true: palette.accent, false: palette.edge };
+
+function ChatSettingsSwitch({ title, hint, label = title, value, onChange, disabled }: {
+  title: string; hint?: string; label?: string; value: boolean; onChange(value: boolean): void; disabled?: boolean;
+}) {
+  return <ChatSettingsRow title={title} hint={hint}>
+    <Switch accessibilityLabel={label} value={value} onValueChange={onChange} disabled={disabled}
+      trackColor={chatSwitchColors} thumbColor={palette.paper} />
+  </ChatSettingsRow>;
+}
+
 function ChatSettings({ fleet }: { fleet: Fleet }) {
   const visible = useChatDiffVisible();
   const workspaceVisible = useChatWorkspaceVisible();
@@ -144,11 +165,7 @@ function ChatSettings({ fleet }: { fleet: Fleet }) {
   }
   return <>
     {Platform.OS === "web" && <SettingsGroup title="布局">
-      <View style={[styles.actions, { justifyContent: "space-between" }]}>
-        <View style={{ flexGrow: 1 }}>
-          <Text style={styles.title}>宽度</Text>
-          <Text style={styles.hint}>消息和输入框在宽窗格中可以扩展到的最大宽度</Text>
-        </View>
+      <ChatSettingsRow title="聊天宽度" hint="设置宽窗格中消息和输入框的最大宽度。">
         <View accessibilityRole="radiogroup" accessibilityLabel="聊天宽度" style={styles.widthChoices}>
           {chatWidths.map(({ id, label }, index) => <button key={id} type="button" role="radio"
             aria-checked={id === width} tabIndex={id === width ? 0 : -1}
@@ -165,69 +182,31 @@ function ChatSettings({ fleet }: { fleet: Fleet }) {
               event.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
             }}>{label}</button>)}
         </View>
-      </View>
+      </ChatSettingsRow>
     </SettingsGroup>}
     <SettingsGroup title="消息区">
-    {Platform.OS === "web" && <>
-      <View style={styles.row}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.title}>发送时滚动到最新消息</Text>
-          <Text style={styles.hint}>向上滚动时发送消息会跳到最新消息并跟随回复。关闭后将保持当前位置</Text>
-        </View>
-        <Switch accessibilityLabel="发送时滚动到最新消息" value={scrollOnSend} onValueChange={setChatScrollOnSend}
-          trackColor={{ true: palette.accent, false: palette.edge }} />
-      </View>
-      <View style={styles.row}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.title}>返回聊天时标记新消息</Text>
-          <Text style={styles.hint}>返回聊天时，在你离开期间收到的内容上方显示「新消息」分隔线。如果你之前在看最新消息，会滚动到该处。</Text>
-        </View>
-        <Switch accessibilityLabel="返回聊天时标记新消息" value={markNewMessages} onValueChange={setChatMarkNewMessages}
-          trackColor={{ true: palette.accent, false: palette.edge }} />
-      </View>
-      <View style={styles.row}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.title}>链接预览</Text>
-          <Text style={styles.hint}>悬停在网页链接上时显示预览。会话所在主机会向该网站请求页面内容。</Text>
-        </View>
-        <Switch accessibilityLabel="切换链接预览" value={linkPreviews} onValueChange={setChatLinkPreviews}
-          trackColor={{ true: palette.accent, false: palette.edge }} />
-      </View>
-    </>}
-    <View style={styles.row}>
-      <Text style={[styles.title, { flex: 1 }]}>显示每轮文件变更汇总</Text>
-      <Switch accessibilityLabel="显示每轮文件变更汇总" value={visible} onValueChange={setChatDiffVisible}
-        trackColor={{ true: palette.accent, false: palette.edge }} />
-    </View>
+      {Platform.OS === "web" && <>
+        <ChatSettingsSwitch title="发送时滚动到最新消息" hint="发送后跳到最新消息并跟随回复。关闭后保持当前位置。"
+          value={scrollOnSend} onChange={setChatScrollOnSend} />
+        <ChatSettingsSwitch title="返回聊天时标记新消息" hint="用「新消息」分隔线标记离开期间收到的消息。"
+          value={markNewMessages} onChange={setChatMarkNewMessages} />
+        <ChatSettingsSwitch title="链接预览" label="切换链接预览" hint="悬停时由会话所在主机请求网页并显示预览。"
+          value={linkPreviews} onChange={setChatLinkPreviews} />
+      </>}
+      <ChatSettingsSwitch title="显示每轮文件变更汇总" value={visible} onChange={setChatDiffVisible} />
     </SettingsGroup>
     {Platform.OS === "web" && desktopBridge?.chatBrowserPartition && <SettingsGroup title="浏览器">
-      <View style={styles.row}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.title}>在内置浏览器打开聊天链接</Text>
-          <Text style={styles.hint}>Ctrl+点击使用首选浏览器，Ctrl+Shift+点击使用另一个浏览器</Text>
-        </View>
-        <Switch accessibilityLabel="在内置浏览器打开聊天链接" value={linksInApp} onValueChange={setChatLinksInApp}
-          trackColor={{ true: palette.accent, false: palette.edge }} />
-      </View>
+      <ChatSettingsSwitch title="在内置浏览器打开聊天链接" hint="Ctrl＋点击使用首选浏览器，Ctrl＋Shift＋点击使用另一个浏览器。"
+        value={linksInApp} onChange={setChatLinksInApp} />
     </SettingsGroup>}
     {Platform.OS === "web" && <SettingsGroup title="输入框">
-      <View style={styles.row}>
-        <Text style={[styles.title, { flex: 1 }]}>显示工作区详情</Text>
-        <Switch accessibilityLabel="显示工作区详情" value={workspaceVisible} onValueChange={setChatWorkspaceVisible}
-          trackColor={{ true: palette.accent, false: palette.edge }} />
-      </View>
+      <ChatSettingsSwitch title="显示工作区详情" value={workspaceVisible} onChange={setChatWorkspaceVisible} />
     </SettingsGroup>}
     {local?.snapshot?.resumeSearch && <SettingsGroup title="会话历史">
-      <View style={styles.row}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.title}>全文搜索</Text>
-          <Text style={styles.hint}>搜索本机的应用会话和支持的 CLI 会话正文，允许已配对设备搜索。</Text>
-        </View>
-        <Switch accessibilityLabel="会话全文搜索" value={local.snapshot.resumeSearch.enabled}
-          disabled={saving || local.status !== "online"} onValueChange={(enabled) => void configureSearch(enabled)}
-          trackColor={{ true: palette.accent, false: palette.edge }} />
-      </View>
-      <ErrorText error={error} />
+      <ChatSettingsSwitch title="全文搜索" label="会话全文搜索" hint="为本机应用会话及支持的 CLI 会话建立索引，已配对设备也可搜索。"
+        value={local.snapshot.resumeSearch.enabled} disabled={saving || local.status !== "online"}
+        onChange={(enabled) => void configureSearch(enabled)} />
+      {error && <View style={styles.chatSettingsError}><ErrorText error={error} /></View>}
     </SettingsGroup>}
   </>;
 }
@@ -491,7 +470,10 @@ const styles = StyleSheet.create({
   accountContent: { padding: 10, borderTopWidth: 1, borderColor: palette.edge, gap: 7 },
   row: { flexDirection: "row", alignItems: "center", gap: 7 },
   actions: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 7 },
-  widthChoices: { flexDirection: "row", gap: 2, borderRadius: 8, padding: 2, backgroundColor: palette.canvas },
+  chatSettingsRow: { flexWrap: "nowrap", gap: 16, paddingVertical: 10, minHeight: 46 },
+  chatSettingCopy: { flex: 1, minWidth: 0, gap: 3 },
+  chatSettingsError: { paddingHorizontal: 14, paddingBottom: 10 },
+  widthChoices: { flexDirection: "row", flexShrink: 0, gap: 2, borderRadius: 8, padding: 3, backgroundColor: palette.canvas },
   title: { fontSize: 14, fontWeight: "700", color: palette.ink },
   hint: { fontSize: 12, color: palette.secondary },
   editor: { padding: 12, gap: 8, backgroundColor: palette.canvas, borderRadius: 8 },

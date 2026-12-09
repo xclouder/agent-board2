@@ -33,7 +33,8 @@ export function Button({ children, onPress, kind = "secondary", disabled = false
   </Pressable>;
 }
 
-export function Field({ label, value, onChange, placeholder, multiline = false, secret = false, autoFocus, selectTextOnFocus, onKeyPress, inputRef, inputStyle }: {
+export function Field({ label, value, onChange, placeholder, multiline = false, secret = false, autoFocus, selectTextOnFocus,
+  onKeyPress, inputRef, inputStyle, trailing }: {
   label: string;
   value: string;
   onChange(value: string): void;
@@ -45,13 +46,15 @@ export function Field({ label, value, onChange, placeholder, multiline = false, 
   onKeyPress?: TextInputProps["onKeyPress"];
   inputRef?: Ref<TextInput>;
   inputStyle?: TextInputProps["style"];
+  trailing?: ReactNode;
 }) {
+  const input = <TextInput ref={inputRef} accessibilityLabel={label} value={value} onChangeText={onChange} placeholder={placeholder}
+    autoFocus={autoFocus} selectTextOnFocus={selectTextOnFocus} onKeyPress={onKeyPress}
+    placeholderTextColor={palette.muted} multiline={multiline} secureTextEntry={secret}
+    autoCapitalize="none" style={[styles.input, multiline && styles.multiline, inputStyle]} />;
   return <View style={{ gap: 6 }}>
     <Text style={styles.label}>{label}</Text>
-    <TextInput ref={inputRef} accessibilityLabel={label} value={value} onChangeText={onChange} placeholder={placeholder}
-      autoFocus={autoFocus} selectTextOnFocus={selectTextOnFocus} onKeyPress={onKeyPress}
-      placeholderTextColor={palette.muted} multiline={multiline} secureTextEntry={secret}
-      autoCapitalize="none" style={[styles.input, multiline && styles.multiline, inputStyle]} />
+    {trailing ? <View style={styles.fieldRow}>{input}{trailing}</View> : input}
   </View>;
 }
 
@@ -112,6 +115,7 @@ export const styles = StyleSheet.create({
   disabled: { opacity: 0.42 },
   buttonText: { fontWeight: "600", color: palette.ink, fontSize: 13 },
   label: { color: palette.secondary, fontWeight: "600", fontSize: 13 },
+  fieldRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   input: { borderWidth: 1, borderColor: palette.edge, borderRadius: 8, color: palette.ink, fontSize: 14, minHeight: 40, padding: 10, backgroundColor: palette.paper },
   multiline: { minHeight: 84, textAlignVertical: "top" },
   backdrop: { flex: 1, padding: 20, backgroundColor: "#161a3566", alignItems: "center", justifyContent: "center" },

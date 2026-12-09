@@ -158,6 +158,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       },
       "board.get": () => board.snapshot(),
       "project.add": (input: unknown) => board.addProject(requests["project.add"].parse(input)),
+      "project.remove": (input: unknown) => board.removeProject(requests["project.remove"].parse(input).projectId),
       "project.associate": (input: unknown) => board.associateProject(requests["project.associate"].parse(input)),
       "project.dictation.terms": (input: unknown) => board.updateProjectDictationTerms(requests["project.dictation.terms"].parse(input)),
       "provider.set": (input: unknown) => board.setProvider(requests["provider.set"].parse(input)),
