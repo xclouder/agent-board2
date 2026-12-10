@@ -1,6 +1,6 @@
 {
   "name": "@agentboard2/client",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "private": true,
   "type": "module",
   "exports": {
@@ -10,7 +10,7 @@
     }
   },
   "dependencies": {
-    "@agentboard2/protocol": "0.0.5",
-    "@agentboard2/relay-wire": "0.0.5"
+    "@agentboard2/protocol": "0.0.6",
+    "@agentboard2/relay-wire": "0.0.6"
   }
 }
