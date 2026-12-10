@@ -17,6 +17,30 @@ const temp: string[] = [];
 const daemons: Array<Awaited<ReturnType<typeof startDaemon>>> = [];
 const clients: BoardClient[] = [];
 
+test("edits and deletes board tasks while protecting live execution and standalone chats", async () => {
+  const home = scratch();
+  const daemon = await start({ home });
+  const client = await connect(daemon.connection.direct);
+  const project = await client.call("project.add", { path: scratch() });
+  await client.call("provider.set", { providerId: "codex", config: { command: process.execPath, args: [fixture, "codex"] } });
+  const task = await client.call("task.create", { projectId: project.id, title: "Draft", description: "Original brief" });
+  const edited = await client.call("task.update", { taskId: task.id, title: "Revised", description: "Submit updated brief" });
+  expect(edited).toMatchObject({ title: "Revised", description: "Submit updated brief", stage: "todo" });
+  await client.call("task.start", { taskId: task.id, providerId: "codex" });
+  await expect(client.call("task.delete", { taskId: task.id })).rejects.toThrow("请先结束当前执行");
+  const finished = await waitTask(client, task.id, "review");
+  expect(finished.messages[0].text).toBe("Submit updated brief");
+  const chat = await client.call("chat.create", { projectId: project.id, providerId: "codex" });
+  await expect(client.call("task.delete", { taskId: chat.id })).rejects.toThrow("此操作仅支持看板任务");
+  expect(await client.call("task.delete", { taskId: task.id })).toBe(true);
+  expect(await client.call("task.delete", { taskId: task.id })).toBe(true);
+  expect(await client.call("board.get", {})).toMatchObject({ tasks: [], chats: [expect.objectContaining({ id: chat.id })] });
+  await expect(client.call("task.get", { taskId: task.id })).rejects.toThrow("任务不存在");
+  const db = new DatabaseSync(join(home, "board.db"), { readOnly: true });
+  try { expect(db.prepare("SELECT count(*) AS count FROM messages WHERE task_id = ?").get(task.id)?.count).toBe(0); }
+  finally { db.close(); }
+});
+
 test("removes a project from the board and restores its original records when re-added", async () => {
   const home = scratch();
   const daemon = await start({ home });

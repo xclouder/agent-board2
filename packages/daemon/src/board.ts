@@ -177,7 +177,7 @@ export class Board {
         chatWorkspace: true, chatWorkspaceWrite: true, chatQueueActions: true, chatQueueEditReceipts: true,
         chatRewindReceipts: true, chatForkFromReply: true, chatCompaction: true, chatContextClear: true,
         chatResumeHistory: true, chatResumeScopes: true, chatResumeHostWide: true, chatResumePreview: true, chatResumeSummaries: true, chatResumeDepth: true, chatResumeActions: true, chatMessageOutline: true, chatFindOccurrences: true, chatFindOrdered: true, chatFindProse: true, chatFindFileEdits: true,
-        projectAssociations: true, projectRemoval: true, dictationVocabulary: true,
+        projectAssociations: true, projectRemoval: true, taskEditing: true, dictationVocabulary: true,
         hostDictation: supportsHostDictation, workspaceDocuments: true, workspaceFileLinks: true, workspaceNativePaths: true, workspaceDownload: true,
         chatImages: true, chatWorkers: true, chatLinkPreview: true, chatGitHubLinkPreview: true,
         remoteChatBrowser: this.remoteChatBrowser, remotePortPreview: this.remotePortPreview,
@@ -2170,6 +2170,27 @@ export class Board {
     const { task } = this.entry(taskId);
     if (task.stage !== "todo") throw new Error("只能启动待办任务");
     return this.queue(taskId, providerId, task.description);
+  }
+
+  updateTask({ taskId, title, description }: Params<"task.update">): Task {
+    const { task } = this.entry(taskId);
+    if (task.kind === "chat") throw new Error("此操作仅支持看板任务");
+    const changed = this.change(taskId, ({ task }) => { Object.assign(task, { title, description }); });
+    this.publishTask(taskId);
+    return this.visibleTask(changed);
+  }
+
+  deleteTask(taskId: string): boolean {
+    const entry = this.store.state.tasks.find(({ task }) => task.id === taskId);
+    if (!entry) return true;
+    if (entry.task.kind === "chat") throw new Error("此操作仅支持看板任务");
+    if (this.taskWorking(entry.task) || entry.queued?.some(({ id }) => this.queueEdits.has(this.queueEditKey(taskId, id)))) {
+      throw new Error("请先结束当前执行、关闭终端或完成队列编辑");
+    }
+    this.store.update((state) => { state.tasks = state.tasks.filter(({ task }) => task.id !== taskId); });
+    this.track(this.closeSession(taskId));
+    this.publishBoard();
+    return true;
   }
 
   send({ taskId, text, attachments }: Params<"task.message">): Task {

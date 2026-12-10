@@ -58,7 +58,7 @@ import { ChatWorkingLine, MobileChatTurnStatus } from "./MobileChatTurnStatus";
 import { chatRowMessages, findMobileChatRow, isChatTurn, isDesktopChatWorkRun, isRunningChatTool, markMobileFork, mobileChatRows,
   restoreRewoundDraft, rewindMessageIds, chatRowFindOrder, type DesktopChatWorkRun, type MobileChatMessage, type MobileChatRow } from "./mobileChatTurns";
 import { PromptField, type PromptFieldHandle } from "./PromptField";
-import { Button, Dialog, ErrorText, Field, palette, Pending, stageStyle } from "./ui";
+import { Button, Dialog, ErrorText, Field, palette, Pending, stageStyle, taskDisplayStage } from "./ui";
 import type { Machine, useFleet } from "./useFleet";
 import { AndroidChatQueue } from "./AndroidChatQueue";
 import { DesktopChatQueue, type DesktopChatQueueHandle } from "./DesktopChatQueue";
@@ -1850,7 +1850,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       {renderTurnDiff(run.turnDiff)}
     </>;
   };
-  const taskStage = task.kind === "chat" ? undefined : task.stage === "running" && !task.active ? "等待继续" : stageStyle[task.stage].title;
+  const taskStage = task.kind === "chat" ? undefined : stageStyle[taskDisplayStage(task)].title;
   const content = <View nativeID={paneId} tabIndex={desktopLayout ? -1 : undefined}
     {...(desktopLayout && { dataSet: { desktopChatPane: contextPaneActive ? "active" : "inactive" } })}
     style={{ flex: 1, minHeight: 0 }}>

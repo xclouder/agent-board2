@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { BackHandler, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { BackHandler, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions, type PressableProps } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
-import { pairingLinkPrefix, relayGroupLinkPrefix, stages, type Project, type Stage, type Task } from "@agentboard2/protocol";
+import { pairingLinkPrefix, relayGroupLinkPrefix, type Project, type Task } from "@agentboard2/protocol";
 import { canChat, ChatWorkspace, preferredProvider } from "./ChatWorkspace";
 import { desktopBridge } from "./connectionStorage";
 import { BackgroundDictationStatus } from "./DesktopDictation";
 import { BoardForm, ChoiceList, type FormName } from "./forms";
 import { SettingsPanel, useReleaseUpdates } from "./SettingsPanel";
 import { SidebarAction } from "./SidebarAction";
-import { Button, Dialog, ErrorText, Field, palette, stageStyle } from "./ui";
+import { Button, Dialog, ErrorText, Field, palette, stageStyle, taskDisplayStage, type TaskDisplayStage } from "./ui";
 import { useFleet, type Machine } from "./useFleet";
 
 type Scope = { machine: string; project?: string };
@@ -19,6 +19,7 @@ type Fleet = ReturnType<typeof useFleet>;
 
 const date = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const startupProjectKey = "agentboard2:last-desktop-project";
+const boardColumns = ["todo", "running", "waiting", "review", "done"] as const satisfies readonly TaskDisplayStage[];
 
 function readStartupProject(): ProjectScope | undefined {
   if (Platform.OS !== "web") return;
@@ -52,7 +53,7 @@ function Workspace() {
   const compact = useWindowDimensions().width < 760;
   const [showProjects, setShowProjects] = useState(false);
   const [historyBrowserOpen, setHistoryBrowserOpen] = useState(false);
-  const [column, setColumn] = useState<Stage>("todo");
+  const [column, setColumn] = useState<TaskDisplayStage>("todo");
   const [scope, setScope] = useState<Scope>();
   const [startupProject, setStartupProject] = useState(readStartupProject);
   const startupRestoreCancelled = useRef(false);
@@ -73,6 +74,7 @@ function Workspace() {
   }, []);
   const [selection, setSelection] = useState<Selection>();
   const [removeProject, setRemoveProject] = useState<{ machine: string; project: Project }>();
+  const [taskAction, setTaskAction] = useState<{ kind: "edit" | "delete"; item: Card }>();
   const [focus, setFocus] = useState<string>();
   const [form, setForm] = useState<FormName>();
   const [pairingLink, setPairingLink] = useState<string>();
@@ -158,6 +160,11 @@ function Workspace() {
       return searchable.includes(filter.trim().toLowerCase()) ? [{ task, machine, project }] : [];
     });
   }).sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt)), [fleet.machines, scope, filter]);
+  const cardsByColumn = useMemo(() => {
+    const columns: Record<TaskDisplayStage, Card[]> = { todo: [], running: [], waiting: [], review: [], done: [] };
+    for (const card of cards) columns[taskDisplayStage(card.task)].push(card);
+    return columns;
+  }, [cards]);
 
   function changeScope(next?: Scope, taskId?: string) {
     cancelStartupRestore();
@@ -266,19 +273,20 @@ function Workspace() {
           trailing={<Button kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>} />}
       </View>
       {compact && <View style={styles.tabs}>
-        {stages.map((stage) => <Pressable key={stage} accessibilityRole="button" accessibilityLabel={stageStyle[stage].title}
+        {boardColumns.map((stage) => <Pressable key={stage} accessibilityRole="button" accessibilityLabel={stageStyle[stage].title}
           accessibilityState={{ selected: stage === column }} onPress={() => setColumn(stage)}
           style={[styles.tab, stage === column && { backgroundColor: stageStyle[stage].soft }]}>
           <Text style={[styles.tabLabel, stage === column && { color: stageStyle[stage].color }]}>
-            {stageStyle[stage].title} {cards.filter(({ task }) => task.stage === stage).length}
+            {stageStyle[stage].title}
           </Text>
+          <Text style={[styles.tabCount, stage === column && { color: stageStyle[stage].color }]}>{cardsByColumn[stage].length}</Text>
         </Pressable>)}
       </View>}
       <ScrollView horizontal={!compact} style={{ flex: 1 }} contentContainerStyle={[styles.columns, compact && styles.compactColumns]} accessibilityLabel="全局任务看板">
-        {(compact ? [column] : stages).map((stage) => {
+        {(compact ? [column] : boardColumns).map((stage) => {
           const theme = stageStyle[stage];
-          const items = cards.filter(({ task }) => task.stage === stage);
-          return <View style={styles.column} key={stage}>
+          const items = cardsByColumn[stage];
+          return <View style={styles.column} key={stage} testID={`task-column-${stage}`}>
             <View style={styles.columnHeader}>
               <View style={[styles.dot, { backgroundColor: theme.color }]} />
               <Text accessibilityRole="header" style={styles.columnTitle}>{theme.title}</Text>
@@ -288,6 +296,7 @@ function Workspace() {
             </View>
             <ScrollView nestedScrollEnabled={compact} contentContainerStyle={styles.columnBody}>
               {items.length ? items.map((item) => <TaskCard key={`${item.machine.key}/${item.task.id}`} item={item}
+                act={(kind) => setTaskAction({ kind, item })}
                 open={() => item.task.stage === "todo"
                   ? setSelection({ machine: item.machine.key, task: item.task.id })
                   : openChat(item.machine.key, item.task)} />)
@@ -304,6 +313,7 @@ function Workspace() {
         await fleet.clientFor(removeProject.machine).call("project.remove", { projectId: removeProject.project.id });
         retainProject(removeProject.machine, removeProject.project.id, false);
       }} />}
+    {taskAction && <TaskActionDialog action={taskAction} fleet={fleet} close={() => setTaskAction(undefined)} />}
     {selection && <TodoDetail key={`${selection.machine}/${selection.task}`} selection={selection}
       fleet={fleet} close={() => setSelection(undefined)} openChat={(task) => openChat(selection.machine, task)} />}
     {form && <BoardForm key={`${form}:${pairingLink ?? ""}`} kind={form} fleet={fleet} machine={scopedMachine} project={scopedProject}
@@ -317,36 +327,44 @@ function Workspace() {
 function SidebarProject({ project, selected, open, remove }: {
   project: Project; selected: boolean; open(): void; remove?(): void;
 }) {
+  return <ContextMenuButton accessibilityLabel={project.name} accessibilityState={{ selected }}
+    {...(Platform.OS === "web" && selected ? { "aria-current": "page" } : {})}
+    options={remove ? [{ label: "删除项目", run: remove, destructive: true }] : undefined}
+    onPress={open} style={[styles.navProject, selected && styles.navCurrent]}>
+    <Text style={styles.projectIcon}>▱</Text>
+    <Text numberOfLines={1} style={styles.projectText}>{project.name}</Text>
+  </ContextMenuButton>;
+}
+
+function ContextMenuButton({ options, ...props }: PressableProps & {
+  options?: Array<{ label: string; run(): void; destructive?: boolean }>;
+}) {
   const [point, setPoint] = useState<{ x: number; y: number }>();
   const { width, height } = useWindowDimensions();
   const close = () => setPoint(undefined);
-  const web = Platform.OS === "web" && remove ? {
+  const web = Platform.OS === "web" && options ? {
     onContextMenu(event: MouseEvent<HTMLElement>) {
       event.preventDefault();
+      event.stopPropagation();
       const { left, bottom } = event.currentTarget.getBoundingClientRect();
       setPoint({ x: event.clientX || left, y: event.clientY || bottom });
     },
   } : {};
   return <>
-    <Pressable accessibilityRole="button" accessibilityLabel={project.name} accessibilityState={{ selected }}
-      {...(Platform.OS === "web" && selected ? { "aria-current": "page" } : {})}
-      {...web} onPress={open} onLongPress={Platform.OS !== "web" && remove
-        ? ({ nativeEvent }) => setPoint({ x: nativeEvent.pageX, y: nativeEvent.pageY }) : undefined}
-      style={[styles.navProject, selected && styles.navCurrent]}>
-      <Text style={styles.projectIcon}>▱</Text>
-      <Text numberOfLines={1} style={styles.projectText}>{project.name}</Text>
-    </Pressable>
-    {point && remove && <Modal transparent animationType="none" onRequestClose={close}>
+    <Pressable {...props} {...web} accessibilityRole="button" onLongPress={Platform.OS !== "web" && options
+      ? ({ nativeEvent }) => setPoint({ x: nativeEvent.pageX, y: nativeEvent.pageY }) : undefined} />
+    {point && options && <Modal transparent animationType="none" onRequestClose={close}>
       <View style={{ flex: 1 }}>
-        <Pressable accessibilityLabel="关闭项目菜单" onPress={close} style={StyleSheet.absoluteFill} />
-        <View accessibilityRole="menu" style={[styles.projectMenu, {
+        <Pressable accessibilityLabel="关闭菜单" onPress={close} style={StyleSheet.absoluteFill} />
+        <View accessibilityRole="menu" style={[styles.contextMenu, {
           left: Math.max(8, Math.min(point.x, width - 144)),
-          top: Math.max(8, Math.min(point.y, height - 56)),
+          top: Math.max(8, Math.min(point.y, height - options.length * 36 - 18)),
         }]}>
-          <Pressable accessibilityRole="menuitem" onPress={() => { close(); remove(); }}
-            style={({ pressed }) => [styles.projectMenuItem, pressed && { backgroundColor: palette.errorBg }]}>
-            <Text style={styles.projectRemoveLabel}>删除项目</Text>
-          </Pressable>
+          {options.map(({ label, run, destructive }) => <Pressable key={label} accessibilityRole="menuitem"
+            onPress={() => { close(); run(); }}
+            style={({ pressed }) => [styles.contextMenuItem, pressed && { backgroundColor: destructive ? palette.errorBg : palette.canvas }]}>
+            <Text style={[styles.contextMenuLabel, destructive && { color: palette.danger }]}>{label}</Text>
+          </Pressable>)}
         </View>
       </View>
     </Modal>}
@@ -375,9 +393,53 @@ function RemoveProjectDialog({ project, close, remove }: { project: Project; clo
   </Dialog>;
 }
 
-function TaskCard({ item: { task, machine, project }, open }: { item: Card; open(): void }) {
+function TaskActionDialog({ action, fleet, close }: {
+  action: { kind: "edit" | "delete"; item: Card }; fleet: Fleet; close(): void;
+}) {
+  const { kind, item: { machine, task } } = action;
+  const editing = kind === "edit";
+  const [title, setTitle] = useState(task.title);
+  const [description, setDescription] = useState(task.description);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  async function submit() {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const client = fleet.clientFor(machine.key);
+      if (editing) await client.call("task.update", { taskId: task.id, title, description });
+      else await client.call("task.delete", { taskId: task.id });
+      close();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally { setBusy(false); }
+  }
+  return <Dialog title={editing ? "编辑任务" : "删除任务"} close={() => { if (!busy) close(); }} confirmation={!editing}>
+    {editing ? <>
+      <Field label="任务描述" value={description} onChange={setDescription} multiline />
+      <Field label="任务标题" value={title} onChange={setTitle} />
+    </> : <>
+      <Text style={styles.cardTitle}>{task.title}</Text>
+      <Text style={styles.cardDescription}>将删除此任务及其在看板中的对话记录。</Text>
+    </>}
+    <ErrorText error={error} />
+    <View style={styles.removeActions}>
+      <Button disabled={busy} onPress={close}>取消</Button>
+      <Button kind="primary" disabled={busy || (editing && (!title.trim() || !description.trim()))}
+        onPress={() => void submit()}>{editing ? "保存修改" : "确认删除"}</Button>
+    </View>
+  </Dialog>;
+}
+
+function TaskCard({ item: { task, machine, project }, open, act }: {
+  item: Card; open(): void; act(kind: "edit" | "delete"): void;
+}) {
   const provider = machine.snapshot?.providers.find((value) => value.id === task.providerId);
-  return <Pressable accessibilityRole="button" accessibilityLabel={task.title} onPress={open}
+  const options = machine.status === "online" && machine.snapshot?.capabilities?.taskEditing ? [
+    { label: "编辑", run: () => act("edit") },
+    { label: "删除", run: () => act("delete"), destructive: true },
+  ] : undefined;
+  return <ContextMenuButton options={options} accessibilityLabel={task.title} onPress={open}
     style={({ pressed }) => [styles.card, pressed && { backgroundColor: palette.accentSoft }]}>
     <Text style={styles.cardScope} numberOfLines={1}>{[machine.name, project?.name].filter(Boolean).join(" / ")}</Text>
     <Text style={styles.cardTitle} numberOfLines={2}>{task.title}</Text>
@@ -387,7 +449,7 @@ function TaskCard({ item: { task, machine, project }, open }: { item: Card; open
       <Text style={styles.cardDate}>{date.format(new Date(task.updatedAt))}</Text>
     </View>
     {(task.permission || task.error) && <Text style={styles.cardAttention}>{task.permission ? "等待权限" : "执行遇到问题"}</Text>}
-  </Pressable>;
+  </ContextMenuButton>;
 }
 
 function TodoDetail({ selection, close, fleet, openChat }: {
@@ -449,11 +511,11 @@ const styles = StyleSheet.create({
   offline: { color: palette.darkMuted, fontSize: 10 },
   machineError: { color: palette.darkMuted, paddingLeft: 14, fontSize: 11 },
   navProject: { flexDirection: "row", paddingHorizontal: 10, alignItems: "center", marginLeft: 9, borderRadius: 8, minHeight: 34, gap: 8 },
-  projectMenu: { position: "absolute", width: 136, padding: 4, borderRadius: 8, backgroundColor: palette.paper,
+  contextMenu: { position: "absolute", width: 136, padding: 4, borderRadius: 8, backgroundColor: palette.paper,
     borderWidth: 1, borderColor: palette.edge, elevation: 6, shadowColor: "#000", shadowOpacity: 0.15, shadowRadius: 8,
     shadowOffset: { width: 0, height: 3 } },
-  projectMenuItem: { borderRadius: 5, paddingHorizontal: 10, paddingVertical: 8 },
-  projectRemoveLabel: { color: palette.danger, fontSize: 14 },
+  contextMenuItem: { borderRadius: 5, paddingHorizontal: 10, paddingVertical: 8 },
+  contextMenuLabel: { color: palette.ink, fontSize: 14 },
   removeActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
   projectIcon: { color: "#aea8fb", fontSize: 16 },
   projectText: { color: "#d6daf0", fontSize: 13, flex: 1 },
@@ -475,6 +537,7 @@ const styles = StyleSheet.create({
   tabs: { flexDirection: "row", gap: 4, paddingHorizontal: 13, marginBottom: 11 },
   tab: { flex: 1, minHeight: 43, justifyContent: "center", alignItems: "center", backgroundColor: palette.paper, borderRadius: 8 },
   tabLabel: { fontSize: 12, fontWeight: "700", color: palette.secondary },
+  tabCount: { fontSize: 11, color: palette.muted },
   column: { backgroundColor: "#eef0f6", flex: 1, minWidth: 216, borderRadius: 12, borderWidth: 1, borderColor: "#e5e8f2" },
   columnHeader: { flexDirection: "row", marginHorizontal: 13, height: 50, alignItems: "center", gap: 8 },
   columnTitle: { fontSize: 15, fontWeight: "700", color: palette.ink, flex: 1 },

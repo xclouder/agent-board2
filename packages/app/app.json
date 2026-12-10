@@ -3,11 +3,11 @@
     "name": "AgentBoard2",
     "slug": "agentboard2",
     "scheme": "agentboard2",
-    "version": "0.0.4",
+    "version": "0.0.5",
     "platforms": ["web", "android"],
     "android": {
       "package": "app.agentboard2.mobile",
-      "versionCode": 4
+      "versionCode": 5
     },
     "plugins": [
       "expo-secure-store",

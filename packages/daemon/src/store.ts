@@ -271,6 +271,7 @@ export class Store {
       // Conversation messages are appended in the same transaction as stage and session changes.
       for (const { task, messages, epoch, messageOffset = 0 } of state.tasks) {
         const prior = oldTasks.get(task.id);
+        oldTasks.delete(task.id);
         const changedHistory = prior && (epoch !== prior.epoch || messageOffset !== (prior.messageOffset ?? 0) || messages.length < prior.messages.length);
         const rewriteFrom = history?.taskId === task.id ? history.from : undefined;
         // A cleared context advances the persisted floor, preserving the earlier journal rows.
@@ -285,6 +286,7 @@ export class Store {
           if (index >= 0) insertMessage.run(task.id, messageOffset + index, JSON.stringify(messages[index]));
         }
       }
+      for (const id of oldTasks.keys()) removeMessages.run(id, 0);
       if (this.resumeIndexAvailable && Boolean(state.resumeSearchEnabled) !== Boolean(this.state.resumeSearchEnabled)) {
         this.configureResumeIndex(Boolean(state.resumeSearchEnabled));
       }

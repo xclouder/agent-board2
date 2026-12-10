@@ -236,7 +236,34 @@ try {
   assert.equal(queued.tasks.find(({ title }) => title === "Desktop workflow")?.projectId,
     queued.projects.find(({ name }) => name === "UI Checkout")?.id);
   await page.getByRole("button", { name: /全局看板/u }).click();
-  await page.getByRole("button", { name: "Desktop workflow", exact: true }).click();
+  const workflowCard = page.getByRole("button", { name: "Desktop workflow", exact: true });
+  await workflowCard.click({ button: "right" });
+  await wait(page.getByRole("menuitem", { name: "删除", exact: true }));
+  await page.getByRole("menuitem", { name: "编辑", exact: true }).click();
+  await page.getByLabel("任务描述", { exact: true }).fill("Submit the edited briefing");
+  await page.getByRole("button", { name: "保存修改", exact: true }).click();
+  await wait(page.getByText("Submit the edited briefing", { exact: true }));
+  const disposable = await client.call("task.create", {
+    projectId: queued.projects.find(({ name }) => name === "UI Checkout").id,
+    title: "Disposable task", description: "Wait forever",
+  });
+  const disposableCard = page.getByRole("button", { name: disposable.title, exact: true });
+  const runningTasks = page.getByTestId("task-column-running");
+  const waitingTasks = page.getByTestId("task-column-waiting");
+  await client.call("task.start", { taskId: disposable.id, providerId: "codex" });
+  await wait(runningTasks.getByRole("button", { name: disposable.title, exact: true }));
+  await client.call("task.cancel", { taskId: disposable.id });
+  await wait(waitingTasks.getByRole("button", { name: disposable.title, exact: true }));
+  assert.equal(await runningTasks.getByRole("button", { name: disposable.title, exact: true }).count(), 0);
+  await disposableCard.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await wait(disposableCard);
+  await disposableCard.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+  await page.getByRole("button", { name: "确认删除", exact: true }).click();
+  await disposableCard.waitFor({ state: "hidden" });
+  await workflowCard.click();
   await page.getByRole("button", { name: "启动任务", exact: true }).click();
   await wait(page.getByText("fixture session", { exact: false }));
   await page.getByLabel("审核反馈", { exact: true }).fill("Submit the revised result");

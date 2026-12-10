@@ -2,7 +2,7 @@ import type { ReactNode, Ref } from "react";
 import {
   ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type TextInputProps,
 } from "react-native";
-import type { Stage } from "@agentboard2/protocol";
+import type { Stage, Task } from "@agentboard2/protocol";
 
 export const palette = {
   canvas: "#f5f6fa", paper: "#ffffff", ink: "#1b2134", secondary: "#526077",
@@ -11,9 +11,16 @@ export const palette = {
   danger: "#a63646", errorBg: "#fff1f2",
 };
 
-export const stageStyle: Record<Stage, { title: string; color: string; soft: string; empty: string }> = {
+export type TaskDisplayStage = Stage | "waiting";
+
+export function taskDisplayStage(task: Pick<Task, "stage" | "active">): TaskDisplayStage {
+  return task.stage === "running" && !task.active ? "waiting" : task.stage;
+}
+
+export const stageStyle: Record<TaskDisplayStage, { title: string; color: string; soft: string; empty: string }> = {
   todo: { title: "待办", color: "#5a657a", soft: "#e9edf5", empty: "暂无待办任务" },
   running: { title: "执行中", color: "#3451b0", soft: "#e7ecff", empty: "暂无执行中的任务" },
+  waiting: { title: "等待继续", color: "#596984", soft: "#e9edf5", empty: "暂无等待继续的任务" },
   review: { title: "待审核", color: "#905219", soft: "#fff0da", empty: "暂无待审核任务" },
   done: { title: "已完成", color: "#247453", soft: "#e0f3e9", empty: "暂无已完成任务" },
 };
