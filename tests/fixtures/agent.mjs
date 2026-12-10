@@ -176,9 +176,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       respond(id, { thread: { id: idForFork, historyMode: "paginated" } });
       break;
     }
-    case "thread/turns/list":
-      respond(id, { data: (readTurns(params.threadId)).slice().reverse().slice(0, params.limit).map((id) => ({ id })) });
+    case "thread/turns/list": {
+      const history = params.itemsView === "full" ? nativeTurns(params.threadId) : [];
+      const turns = history.length
+        ? history.map((turn, index) => ({ ...turn, id: `native-turn-${index}` }))
+        : readTurns(params.threadId).map((id) => ({ id }));
+      if (params.sortDirection !== "asc") turns.reverse();
+      respond(id, { data: turns.slice(0, params.limit) });
       break;
+    }
     case "thread/revert": {
       const source = readTurns(params.threadId);
       saveTurns(params.threadId, source.slice(0, source.indexOf(params.beforeTurnId)));
@@ -221,8 +227,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         send({ id, error: { code: -32600, message: `no rollout found for thread id ${params.threadId}` } });
         break;
       }
+      if (params.excludeTurns !== true) {
+        send({ id, error: { code: -32602, message: "Codex resume must request metadata only" } });
+        break;
+      }
       resume(params.threadId);
-      respond(id, { thread: { id: sessionId, turns: nativeTurns(sessionId), historyMode: "paginated" } });
+      respond(id, { thread: { id: sessionId, turns: [], historyMode: "paginated" } });
       break;
     case "session/set_config_option":
       cursorModel = params.value;

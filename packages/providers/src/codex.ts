@@ -211,7 +211,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         : launch.approval === "manual" ? "read-only" : "workspace-write",
     };
     const response = record(await rpc.request(previousId ? "thread/resume" : "thread/start", {
-      ...(previousId && { threadId: previousId, ...(launch.captureHistory && { excludeTurns: true }) }),
+      ...(previousId && { threadId: previousId, excludeTurns: true }),
       cwd: launch.cwd,
       ...approval,
     }));
