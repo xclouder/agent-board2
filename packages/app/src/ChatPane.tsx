@@ -1855,7 +1855,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     {...(desktopLayout && { dataSet: { desktopChatPane: contextPaneActive ? "active" : "inactive" } })}
     style={{ flex: 1, minHeight: 0 }}>
     {phoneNavigation ? <View style={styles.phoneHeader} {...headerSwipe.panHandlers}>
-      <ComposerIconButton icon="back" phone label="返回项目列表" onPress={() => { Keyboard.dismiss(); phoneNavigation.back(); }} />
+      <ComposerIconButton icon="sidebar" phone label="机器与项目" onPress={phoneNavigation.back} />
       <Pressable accessibilityRole="button" accessibilityLabel={task.title} style={styles.phoneHeading}
         onPress={() => { Keyboard.dismiss(); setMenu(true); }}>
         <View style={styles.phoneTitleRow}>
