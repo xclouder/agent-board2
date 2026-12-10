@@ -179,10 +179,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "thread/turns/list": {
       const history = params.itemsView === "full" ? nativeTurns(params.threadId) : [];
       const turns = history.length
-        ? history.map((turn, index) => ({ ...turn, id: `native-turn-${index}` }))
+        ? history.map((turn, index) => ({ ...turn, id: turn.id ?? `native-turn-${index}` }))
         : readTurns(params.threadId).map((id) => ({ id }));
       if (params.sortDirection !== "asc") turns.reverse();
-      respond(id, { data: turns.slice(0, params.limit) });
+      const start = Number(params.cursor ?? 0);
+      const end = start + (params.limit ?? turns.length);
+      respond(id, { data: turns.slice(start, end), ...(end < turns.length && { nextCursor: String(end) }) });
       break;
     }
     case "thread/revert": {
