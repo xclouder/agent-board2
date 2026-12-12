@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Clipboard from "expo-clipboard";
 import { getRandomValues } from "expo-crypto";
-import { DaemonResponseError } from "@agentboard2/client";
+import { DaemonResponseError, ProtocolUpgradeError } from "@agentboard2/client";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, Keyboard, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, type NativeScrollEvent } from "react-native";
 import type { ChatAttachment, ConversationPage, GitHubLinkRepository, Message, ProviderApproval, QueuedMessage, Results, Task } from "@agentboard2/protocol";
@@ -51,6 +51,8 @@ import { DesktopChatToast } from "./DesktopChatToast";
 import { createChatFileLookup } from "./desktopChatFileLookup";
 import { copyChatText, reserveClipboardWrite } from "./chatWorkspaceClipboard";
 import { attachedChatImage, chatMessageImages, type ChatGalleryImage } from "./chatImageEntries";
+import { ChatMediaContext, ChatMediaPreview } from "./ChatMediaPreview";
+import { chatMedia, type ChatMedia } from "./chatMedia";
 import { copyMarkdownMathSelection } from "./chatMathSelection";
 import { insertDictationText, type DictationAnchor } from "./dictationText";
 import { ModelPicker } from "./ModelPicker";
@@ -74,6 +76,7 @@ type Fleet = ReturnType<typeof useFleet>;
 type Split = "right" | "down";
 const emptyMessages: Message[] = [];
 const emptyOutline: ChatOutlineEntry[] = [];
+const unconfirmedSend = "未收到主机的发送确认。草稿已保留，可以重试。";
 const ignoreQueueRetention = () => {};
 const desktopChatGutter = 16;
 
@@ -145,6 +148,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const [queueVoice, setQueueVoice] = useState(false);
   const [preview, setPreview] = useState<ChatAttachment>();
   const [fileImage, setFileImage] = useState<ChatGalleryImage>();
+  const [mediaPreview, setMediaPreview] = useState<ChatMedia>();
   const [terminalInput, setTerminalInput] = useState("");
   const [terminalShown, setTerminalShown] = useState(true);
   const [terminalHistory, setTerminalHistory] = useState<Results["chat.terminal.history"]>();
@@ -888,6 +892,29 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     setQueueRecovery((current) => current.filter((item) => !queueRecovery.includes(item)));
   }, [loaded, busy, draft, conversation, queueRecovery]);
 
+  const pendingDelivery = delivery.current?.draft === draft ? delivery.current : undefined;
+  const deliveryVisible = !!pendingDelivery && (conversation?.queued?.some(({ id }) => id === pendingDelivery.id) ||
+    conversation?.messages.some(({ id, role, timeline }) => id === pendingDelivery.id &&
+      (role === "user" || timeline?.kind === "context-clear")));
+  const sendStatusSupported = modern && machine.snapshot?.chatSendStatus;
+  useEffect(() => {
+    if (!loaded || busy || !pendingDelivery) return;
+    let live = true;
+    const confirm = (accepted: boolean) => {
+      if (!live || !accepted || delivery.current !== pendingDelivery || latestDraft.current !== draft) return;
+      delivery.current = undefined;
+      setDraft((current) => current === draft ? emptyDraft : current);
+      setRecall(undefined);
+      setError((current) => current === unconfirmedSend ? undefined : current);
+    };
+    if (deliveryVisible) confirm(true);
+    else if (online && sendStatusSupported) {
+      void calls.current.connectedClient(machine.key)?.call("chat.send.status", { taskId: task.id, messageId: pendingDelivery.id })
+        .then(confirm).catch(() => undefined);
+    }
+    return () => { live = false; };
+  }, [loaded, busy, pendingDelivery, draft, deliveryVisible, online, sendStatusSupported, machine.key, task.id, currentConnection]);
+
   useEffect(() => {
     if (!online) return;
     let current = true;
@@ -1116,7 +1143,12 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         else delivery.current.intent = intent;
         const pending = { id: delivery.current.id, intent: delivery.current.intent, command: delivery.current.command };
         await writeDraft(draftKey, { ...draft, delivery: pending, rewind: pendingRewind.current, queueRecovery });
-        await client().call("chat.send", { taskId: task.id, messageId: pending.id, draft, intent: pending.intent, expectedTurn, command: pending.command });
+        try {
+          await client().call("chat.send", { taskId: task.id, messageId: pending.id, draft, intent: pending.intent, expectedTurn, command: pending.command });
+        } catch (error) {
+          if (error instanceof DaemonResponseError || error instanceof ProtocolUpgradeError) throw error;
+          throw new Error(unconfirmedSend);
+        }
       } else await client().call("task.message", { taskId: task.id, text: draft.text.trim() || "请查看附件", attachments: draft.attachments });
       afterOwnSend(atEnd);
       if (phoneLayout && latestDraft.current === draft) Keyboard.dismiss();
@@ -1650,6 +1682,8 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     });
   };
   const openFile = (path: string) => {
+    const media = chatMedia(path, undefined, false, true);
+    if (media?.kind === "video") { setMediaPreview(media); return; }
     if (modern && online) void act(async () => {
       const file = await client().call("chat.file", { taskId: task.id, path });
       if (!phoneLayout && file.kind === "image") setFileImage(attachedChatImage(file, task.id, 0));
@@ -2267,7 +2301,12 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
             else setFileImage(attachedChatImage(attachment, task.id, index));
           }} /> :
             <View key={attachmentKey} style={styles.attachment}>
-            <Button kind="ghost" onPress={() => { if (phoneLayout) Keyboard.dismiss(); setPreview(attachment); }}>{attachment.name.slice(0, 24)}</Button>
+            <Button kind="ghost" onPress={() => {
+              if (phoneLayout) Keyboard.dismiss();
+              const media = attachment.kind === "reference" && chatMedia(attachment.path, attachment.name, false, true);
+              if (media) setMediaPreview(media);
+              else setPreview(attachment);
+            }}>{attachment.name.slice(0, 24)}</Button>
             <Button kind="ghost" label={`移除附件 ${attachment.name}`} onPress={remove}>×</Button>
           </View>;
         })}</View>}
@@ -2438,6 +2477,8 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     </Dialog>}
     {preview && <AttachmentPreview attachment={preview} close={() => setPreview(undefined)} />}
     {fileImage && <DesktopSingleChatImage entry={fileImage} close={() => setFileImage(undefined)} />}
+    {visible && mediaPreview && <ChatMediaPreview media={mediaPreview} client={fleet.connectedClient(machine.key)}
+      taskId={task.id} cwd={task.cwd} close={() => setMediaPreview(undefined)} />}
     {edit && <Dialog title="编辑排队消息" close={() => setEdit(undefined)}>
       <Field label="排队消息" multiline value={edit.text} onChange={(text) => setEdit({ ...edit, text })} />
       <View style={styles.actions}>
@@ -2582,11 +2623,12 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     </Dialog>)}
     </>}
   </View>;
-  return phoneLayout || terminalChatShown ? content : <DesktopChatImageGallery visible={visible} images={desktopImages}
+  return <ChatMediaContext.Provider value={setMediaPreview}>{phoneLayout || terminalChatShown ? content :
+    <DesktopChatImageGallery visible={visible} images={desktopImages}
     loadFile={async (path) => {
       if (!machine.snapshot?.capabilities?.chatImages) throw new Error("当前主机不支持正文图片预览");
       return client().call("chat.image", { taskId: task.id, path });
-    }}>{content}</DesktopChatImageGallery>;
+    }}>{content}</DesktopChatImageGallery>}</ChatMediaContext.Provider>;
 }
 
 function AddRow({ icon, title, disabled, onPress }: {

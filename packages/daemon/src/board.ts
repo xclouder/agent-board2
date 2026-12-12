@@ -172,6 +172,7 @@ export class Board {
     const entries = this.store.state.tasks.filter(({ task }) => !this.store.state.removedProjectIds?.includes(task.projectId));
     return {
       host: this.host,
+      chatSendStatus: true,
       capabilities: { providerDetection: true, providerSettings: true, providerModels: true, chatProviderSwitch: true,
         chatContextCopy: true, chatQuickCommands: true, chatQuickCommandToolbar: true,
         chatWorkspace: true, chatWorkspaceWrite: true, chatQueueActions: true, chatQueueEditReceipts: true,
@@ -2201,9 +2202,14 @@ export class Board {
     return this.queue(taskId, task.providerId, text, attachments);
   }
 
-  async submitChat({ taskId, messageId, draft, intent, expectedTurn, command }: Params<"chat.send">): Promise<Task> {
+  chatSendStatus({ taskId, messageId }: Params<"chat.send.status">): boolean {
+    return this.hasAcceptedMessage(this.entry(taskId), messageId);
+  }
+
+  async submitChat({ taskId, messageId, draft, intent, expectedTurn, command }: Params<"chat.send">,
+    acknowledge?: (task: Task) => void): Promise<Task> {
     const entry = this.entry(taskId);
-    if (entry.accepted?.includes(messageId)) return this.visibleTask(entry);
+    if (this.hasAcceptedMessage(entry, messageId)) return this.visibleTask(entry);
     const inFlight = this.queueSending.get(`${taskId}/${messageId}`);
     if (inFlight) return inFlight.result;
     if (command && draft.attachments?.length) throw new Error("使用聊天会话命令前，请先移除附件");
@@ -2233,10 +2239,12 @@ export class Board {
         row.queued = next;
         this.acceptMessage(row, messageId);
       });
+      const task = this.visibleTask(updated);
+      acknowledge?.(task);
       this.publishTask(taskId);
-      return this.visibleTask(updated);
+      return task;
     }
-    return this.queue(taskId, providerId, queued.text, queued.attachments, messageId, false, command);
+    return this.queue(taskId, providerId, queued.text, queued.attachments, messageId, false, command, acknowledge);
   }
 
   private async clearChatContext(entry: StoredTask, messageId: string): Promise<Task> {
@@ -2473,6 +2481,11 @@ export class Board {
     entry.accepted = [...(entry.accepted ?? []), id].slice(-256);
   }
 
+  private hasAcceptedMessage(entry: StoredTask, id: string): boolean {
+    return Boolean(entry.accepted?.includes(id) || entry.messages.some((row) => row.id === id &&
+      (row.role === "user" || row.timeline?.kind === "context-clear")) || entry.queued?.some((row) => row.id === id));
+  }
+
   private replyProvider(task: Task): string {
     if (this.stopping || (task.stage !== "running" && task.stage !== "review") || !task.providerId) {
       throw new Error("当前阶段无法继续对话");
@@ -2620,7 +2633,7 @@ export class Board {
   }
 
   private queue(taskId: string, providerId: string, text: string, attachments: ChatAttachment[] = [],
-    messageId?: string, dequeue = false, command?: QueuedMessage["command"]): Task {
+    messageId?: string, dequeue = false, command?: QueuedMessage["command"], acknowledge?: (task: Task) => void): Task {
     const { task } = this.entry(taskId);
     if (this.stopping || task.active || this.adopting.has(taskId)) throw new Error("任务正在执行");
     if (this.entry(taskId).pendingRewind) throw new Error("请先确认上一次回退");
@@ -2649,6 +2662,7 @@ export class Board {
       }
       messages.push({ ...message("user", text), ...(messageId && { id: messageId }), ...(attachments.length && { attachments }), command });
     });
+    acknowledge?.(entry.task);
     this.track(this.run(entry, plugin, text, attachments, command));
     this.publishTask(taskId);
     return entry.task;

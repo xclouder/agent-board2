@@ -24,6 +24,7 @@
     "expo-file-system": "~57.0.7",
     "expo-image-picker": "~57.0.22",
     "expo-secure-store": "~57.0.4",
+    "expo-video": "~57.0.5",
     "katex": "0.18.10",
     "lowlight": "3.3.0",
     "markdown-it": "^15.0.3",

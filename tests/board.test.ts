@@ -8,7 +8,8 @@ import { pathToFileURL } from "node:url";
 import { afterEach, expect, test } from "vitest";
 import { BoardClient, ProtocolUpgradeError } from "@agentboard2/client";
 import { startDaemon } from "@agentboard2/daemon";
-import { logicalProjectId, negotiateRpc, type Connection, type Conversation, type ConversationPage, type Stage } from "@agentboard2/protocol";
+import { logicalProjectId, negotiateRpc, type Connection, type Conversation, type ConversationPage, type ServerFrame,
+  type Snapshot, type Stage } from "@agentboard2/protocol";
 import { WebSocket } from "ws";
 import { withVerifiedBranch } from "../packages/daemon/src/workspace-inspection.js";
 
@@ -622,6 +623,63 @@ test("chooses the highest shared RPC version and identifies the endpoint that mu
   expect(negotiateRpc({ min: 3, max: 4 }, { min: 1, max: 2 })).toBe("daemon");
 });
 
+test("confirms a saved send before streaming updates, with opt-in board deltas", async () => {
+  const daemon = await start();
+  const frames: ServerFrame[] = [];
+  const boards: Snapshot[] = [];
+  const client = new BoardClient(daemon.connection.direct, { board: (snapshot) => boards.push(snapshot) }, (url) => {
+    const connection = socket(url);
+    connection.addEventListener("message", (event) => frames.push(JSON.parse(event.data) as ServerFrame));
+    return connection;
+  });
+  const legacyFrames: ServerFrame[] = [];
+  const legacy = new BoardClient(daemon.connection.direct, {}, (url) => {
+    const connection = socket(url);
+    const send = connection.send.bind(connection);
+    connection.send = (data) => {
+      const request = JSON.parse(String(data));
+      if (request.method === "auth") delete request.params.boardDelta;
+      send(JSON.stringify(request));
+    };
+    connection.addEventListener("message", (event) => legacyFrames.push(JSON.parse(event.data) as ServerFrame));
+    return connection;
+  });
+  clients.push(client, legacy);
+  expect((await client.connect()).chatSendStatus).toBe(true);
+  expect((await legacy.connect()).rpc?.version).toBe(2);
+  const project = await client.call("project.add", { path: scratch() });
+  await client.call("provider.set", { providerId: "codex", config: { command: process.execPath, args: [fixture, "codex"] } });
+  const { id: taskId } = await client.call("chat.create", { projectId: project.id, providerId: "codex" });
+  const controls = await client.call("chat.controls", { taskId });
+  expect((await client.call("chat.page", { taskId })).task.controls).toEqual(controls);
+  frames.length = 0;
+  legacyFrames.length = 0;
+  const send = { taskId, messageId: "first", draft: { text: "Wait forever" } };
+  const acknowledged = await client.call("chat.send", send);
+  expect(frames[0]).toMatchObject({ id: expect.any(Number), result: acknowledged });
+  await expect.poll(() => frames.find((frame) => "event" in frame && frame.event === "board.delta"))
+    .toMatchObject({ data: { chats: { upserts: [expect.objectContaining({ id: taskId, active: true })] } } });
+  await expect.poll(() => frames.some((frame) => "event" in frame && frame.event === "chat.page")).toBe(true);
+  await expect.poll(() => legacyFrames.find((frame) => "event" in frame && frame.event === "board" &&
+    frame.data.chats?.some(({ id, active }) => id === taskId && active)))
+    .toMatchObject({ data: { projects: [project], chats: [expect.objectContaining({ id: taskId, active: true, controls })] } });
+  expect(legacyFrames.some((frame) => "event" in frame && frame.event === "board.delta")).toBe(false);
+  expect(boards.at(-1)).toMatchObject({ projects: [project], providers: expect.any(Array), rpc: { version: 2 } });
+  expect(boards.at(-1)?.chats?.[0]).not.toHaveProperty("controls");
+
+  frames.length = 0;
+  const next = { taskId, messageId: "queued", draft: { text: "Next message" } };
+  await client.call("chat.send", next);
+  const acknowledgement = frames.findIndex((frame) => "result" in frame);
+  expect(acknowledgement).toBeGreaterThanOrEqual(0);
+  await expect.poll(() => frames.findIndex((frame) => "event" in frame && frame.event === "chat.page" &&
+    frame.data.queued?.some(({ id }) => id === next.messageId))).toBeGreaterThan(acknowledgement);
+  await client.call("task.cancel", { taskId });
+  await waitTask(client, taskId, "running");
+  await client.call("project.remove", { projectId: project.id });
+  await expect.poll(() => boards.at(-1)).toMatchObject({ projects: [], tasks: [], chats: [] });
+});
+
 test("persists a paused queue, de-duplicates retries, and sends edited messages in queue order", async () => {
   const home = scratch();
   const daemon = await start({ home });
@@ -652,6 +710,10 @@ test("persists a paused queue, de-duplicates retries, and sends edited messages 
   await daemon.close();
   const restart = await start({ home });
   const reconnected = await connect(restart.connection.direct);
+  for (const messageId of ["initial", "second", "third"]) {
+    await expect(reconnected.call("chat.send.status", { taskId: task.id, messageId })).resolves.toBe(true);
+  }
+  await expect(reconnected.call("chat.send.status", { taskId: task.id, messageId: "missing" })).resolves.toBe(false);
   await reconnected.call("chat.send", second);
   expect((await reconnected.call("chat.page", { taskId: task.id })).queued?.map(({ id }) => id)).toEqual(["third", "second"]);
   await reconnected.call("chat.queue.resume", { taskId: task.id });

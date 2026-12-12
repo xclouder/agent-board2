@@ -523,7 +523,7 @@ export function protocolUpgradeMessage(side: UpgradeSide) {
 }
 
 export const rpcV2Methods: ReadonlySet<string> = new Set([
-  "chat.page", "chat.send", "chat.queue.edit", "chat.queue.move", "chat.queue.remove",
+  "chat.page", "chat.send", "chat.send.status", "chat.queue.edit", "chat.queue.move", "chat.queue.remove",
   "chat.context.copy", "chat.quick.list", "chat.quick.get", "chat.quick.save", "chat.quick.remove", "chat.quick.run",
   "chat.queue.send", "chat.queue.resume", "chat.queue.editLease", "chat.queue.editStatus", "chat.question", "chat.find", "chat.find.occurrences",
   "chat.outline",
@@ -572,6 +572,7 @@ export type DictationCleanupResult = { status: "cleaned"; text: string } |
   { status: "off" | "failed" | "timed-out" | "canceled" };
 
 export interface Snapshot {
+  chatSendStatus?: boolean;
   resumeSearch?: { enabled: boolean; nativeProviders?: string[] };
   host: { id: string; name: string };
   rpc?: { version: number; supported: RpcVersionRange; localBuild?: string };
@@ -582,6 +583,21 @@ export interface Snapshot {
   capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
+}
+
+export type BoardMetadata = Omit<Snapshot, "projects" | "tasks" | "chats" | "providers">;
+
+export interface BoardCollectionDelta<T> {
+  upserts?: T[];
+  order?: string[];
+}
+
+export interface BoardDelta {
+  metadata?: BoardMetadata;
+  projects?: BoardCollectionDelta<Project>;
+  tasks?: BoardCollectionDelta<Task>;
+  chats?: BoardCollectionDelta<Task>;
+  providers?: BoardCollectionDelta<ProviderInfo>;
 }
 
 export const relayEndpointSchema = z.string().trim().max(512).transform((value, ctx) => {
@@ -804,6 +820,7 @@ export const requests = {
     .refine(({ from, to }) => to >= from && to - from <= 16_384),
   "chat.send": z.object({ taskId: id, messageId: id, draft: chatDraft, intent: z.enum(["queue", "steer"]).optional(),
     expectedTurn: id.optional(), command: z.enum(["compact", "clear"]).optional() }),
+  "chat.send.status": z.object({ taskId: id, messageId: id }),
   "chat.queue.edit": z.object({ taskId: id, messageId: id, draft: chatDraft, leaseId: id.optional() }),
   "chat.queue.move": z.discriminatedUnion("direction", [
     z.object({ taskId: id, messageId: id, direction: z.enum(["up", "down"]) }),
@@ -986,6 +1003,7 @@ export interface Results {
   "chat.find": { matches: Array<{ id: string; excerpt: string; index: number }>; next?: number };
   "chat.find.occurrences": ChatFindPage;
   "chat.send": Task;
+  "chat.send.status": boolean;
   "chat.queue.edit": Task;
   "chat.queue.move": Task;
   "chat.queue.remove": Task;
@@ -1047,6 +1065,7 @@ export type ServerFrame =
   | { id: number; result: unknown }
   | { id: number; error: string; upgrade?: UpgradeSide }
   | { event: "board"; data: Snapshot }
+  | { event: "board.delta"; data: BoardDelta }
   | { event: "conversation"; data: Conversation; dirtyIndex?: number }
   | { event: "chat.page"; data: ConversationPage };
 

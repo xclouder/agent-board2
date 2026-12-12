@@ -11,6 +11,8 @@ import { ComposerIcon, ComposerIconButton } from "./ComposerIcons";
 import { ComposerPopover } from "./ComposerPopover";
 import { ChatPlanSteps, workerStatus } from "./ChatWorkDock";
 import { DesktopChatImageTile } from "./DesktopChatImageGallery";
+import { ChatMediaContext, ChatMediaTile } from "./ChatMediaPreview";
+import { chatMedia, type ChatMedia } from "./chatMedia";
 import { DesktopChatMath } from "./DesktopChatMath";
 import { DesktopChatMermaid } from "./DesktopChatMermaid";
 import { attachedChatImage, chatMarkdown, desktopChatMarkdown, markdownChatImage, type ChatMarkdownToken as Token } from "./chatImageEntries";
@@ -47,24 +49,36 @@ type PathReferences = { byToken: ReturnType<typeof chatPathReferences>["byToken"
 function inline(tokens: Token[], openFile: (path: string) => void, nativeFontSize?: number,
   renderImage?: (token: Token, index: number) => ReactNode, desktop?: boolean,
   activateLink?: NonNullable<React.ContextType<typeof DesktopChatContext>>["activateLink"], paths?: PathReferences,
-  github?: GitHubLinkRepository): ReactNode[] {
+  github?: GitHubLinkRepository, showMedia?: (media: ChatMedia) => void): ReactNode[] {
   let index = 0;
-  function link(key: string | number, destination: string, label: ReactNode) {
+  function link(key: string | number, destination: string, label: ReactNode, imageLabel?: string) {
+    const media = showMedia && chatMedia(destination, imageLabel, imageLabel !== undefined);
     const web = isChatWebLink(destination);
     const target = desktop && !web ? parseChatFileLink(destination) : undefined;
     const file = web ? undefined : desktop ? target && chatFileRequestPath(target) : destination;
-    if (!web && !file) return <Fragment key={key}>{label}</Fragment>;
-    const direct = () => file ? openFile(file) : void openChatWebLink(destination).catch(() => {});
+    if (!web && !file && !media) return <Fragment key={key}>{label}</Fragment>;
+    const direct = () => {
+      if (media) showMedia?.(media);
+      else if (file) openFile(file);
+      else void openChatWebLink(destination).catch(() => {});
+    };
     if (!desktop) return <Text key={key} style={styles.link} onPress={direct}>{label}</Text>;
     return <a key={key} role="link" tabIndex={0} data-chat-link={destination}
-      aria-haspopup={activateLink ? "menu" : undefined}
+      aria-haspopup={media ? "dialog" : activateLink ? "menu" : undefined}
       style={{ color: palette.accent, textDecoration: "underline", cursor: "pointer", overflowWrap: "anywhere" }}
-      onClick={(event) => activateLink ? activateLink(event, destination) : direct()}
+      onClick={(event) => {
+        if (media && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+          event.preventDefault();
+          event.stopPropagation();
+          direct();
+        } else if (activateLink) activateLink(event, destination);
+        else direct();
+      }}
       onKeyDown={(event) => {
         if (event.key === "Enter" && !event.nativeEvent.isComposing) {
           event.preventDefault();
           event.stopPropagation();
-          if (activateLink) activateLink(event, destination);
+          if (activateLink && !media) activateLink(event, destination);
           else direct();
         }
       }}>{label}</a>;
@@ -101,10 +115,13 @@ function inline(tokens: Token[], openFile: (path: string) => void, nativeFontSiz
         case "hardbreak": children.push("\n"); break;
         case "code_inline": {
           const path = !inLink && paths?.byToken.get(token)?.find((item) => paths.verified.has(item.path));
+          const mediaPath = !inLink && !desktop && showMedia && chatMedia(token.content, undefined, false, true);
           const value = <Text style={[styles.code,
             nativeFontSize ? [styles.chatInlineCode, { fontSize: nativeFontSize * 0.88 }] : null,
             path && { color: palette.accent }]}>{token.content}</Text>;
-          children.push(path ? link(key, path.href, value) : <Fragment key={key}>{value}</Fragment>);
+          children.push(path ? link(key, path.href, value) : mediaPath ?
+            <Text key={key} style={styles.link} onPress={() => showMedia?.(mediaPath)}>{value}</Text> :
+            <Fragment key={key}>{value}</Fragment>);
           break;
         }
         case "strong_open": children.push(<Text key={key} style={styles.strong}>{run(inLink)}</Text>); break;
@@ -124,7 +141,7 @@ function inline(tokens: Token[], openFile: (path: string) => void, nativeFontSiz
           const preview = renderImage?.(token, key - 1);
           if (preview) { children.push(preview); break; }
           const src = String(token.attrGet("src") ?? "");
-          children.push(link(key, src, `图像 · ${token.content || src}`));
+          children.push(link(key, src, `媒体 · ${token.content || src}`, token.content.trim()));
           break;
         }
         default:
@@ -142,6 +159,7 @@ export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageM
   text: string; fontSize?: number; openFile(path: string): void; nativeChat?: NativeChatMarkdown; imageMessageId?: string;
 }) {
   const chatContext = useContext(DesktopChatContext);
+  const showMedia = useContext(ChatMediaContext);
   const lookup = nativeChat?.desktop ? chatContext?.fileLookup : undefined;
   const activateLink = chatContext?.activateLink;
   const github = nativeChat?.desktop ? chatContext?.githubReference : undefined;
@@ -176,11 +194,18 @@ export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageM
         case "inline": {
           const children = token.children ?? [];
           const figure = imageMessageId && children.length === 1 ? markdownChatImage(children[0], imageMessageId, key - 1, 0) : undefined;
+          const image = children.length === 1 && children[0].type === "image" ? children[0] : undefined;
+          const link = children.length === 3 && children[0].type === "link_open" && children[1].type === "text" &&
+            children[2].type === "link_close" ? children[0] : undefined;
+          const media = showMedia && !figure && (image
+            ? chatMedia(String(image.attrGet("src") ?? ""), image.content.trim(), true)
+            : link ? chatMedia(String(link.attrGet("href") ?? ""), children[1].content) : undefined);
           if (figure) nodes.push(<DesktopChatImageTile key={figure.id} entry={figure} prose />);
+          else if (media) nodes.push(<ChatMediaTile key={key} media={media} open={() => showMedia?.(media)} />);
           else nodes.push(<ChatFindText key={key} enabled={nativeChat?.desktop}><Text selectable style={[styles.text, { fontSize: paragraphSize, lineHeight: paragraphSize + 8 },
             nativeChat && (nativeChat.desktop ? styles.desktopProse : styles.chatText), headingLevel !== undefined && styles.chatHeadingText,
             quoted && (nativeChat?.desktop ? styles.desktopQuote : styles.chatQuoteText)]}>
-            {inline(children, openFile, nativeChat && paragraphSize, renderInlineImage(key - 1), nativeChat?.desktop, activateLink, paths, github)}
+            {inline(children, openFile, nativeChat && paragraphSize, renderInlineImage(key - 1), nativeChat?.desktop, activateLink, paths, github, showMedia)}
           </Text></ChatFindText>);
           break;
         }
@@ -257,7 +282,7 @@ export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageM
                 {widths.map((width, column) => <ChatFindText key={column} enabled={nativeChat.desktop}><Text selectable style={[styles.chatCell,
                   rowIndex === 0 && styles.chatTableHeader, nativeChat.desktop && styles.desktopTableCell,
                   { width, fontSize: cellFont, lineHeight: cellFont + 6, textAlign: row[column]?.align ?? "left" }]}>
-                  {inline(row[column]?.inline ?? [], openFile, cellFont, renderInlineImage(row[column]?.blockIndex ?? -1), nativeChat.desktop, activateLink, paths, github)}
+                  {inline(row[column]?.inline ?? [], openFile, cellFont, renderInlineImage(row[column]?.blockIndex ?? -1), nativeChat.desktop, activateLink, paths, github, showMedia)}
                 </Text></ChatFindText>)}
               </View>)}
             </View>

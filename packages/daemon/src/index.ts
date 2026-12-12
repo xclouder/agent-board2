@@ -16,6 +16,7 @@ import { builtInProviders, type ProviderPlugin } from "@agentboard2/providers";
 import { startRelayTransport, type RelaySocketLike } from "./relay-transport.js";
 import { RelayGroupHosts } from "./relay-groups.js";
 import { Board } from "./board.js";
+import { boardUpdates } from "./board-delta.js";
 import { ChatBrowserHost, managedBrowserRuntime, type BrowserRuntime } from "./chat-browser-host.js";
 import { PortPreviewHost } from "./port-preview.js";
 import { getLinkPreview } from "./link-preview/index.js";
@@ -256,7 +257,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "chat.find": (input: unknown) => board.findMessages(requests["chat.find"].parse(input)),
       "chat.find.occurrences": (input: unknown) => board.findOccurrences(requests["chat.find.occurrences"].parse(input)),
       "chat.outline": (input: unknown) => board.conversationOutline(requests["chat.outline"].parse(input).taskId),
-      "chat.send": (input: unknown) => board.submitChat(requests["chat.send"].parse(input)),
+      "chat.send.status": (input: unknown) => board.chatSendStatus(requests["chat.send.status"].parse(input)),
       "chat.queue.edit": (input: unknown) => board.editQueued(requests["chat.queue.edit"].parse(input)),
       "chat.queue.move": (input: unknown) => board.moveQueued(requests["chat.queue.move"].parse(input)),
       "chat.queue.remove": (input: unknown) => board.removeQueued(requests["chat.queue.remove"].parse(input)),
@@ -323,7 +324,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         onclose: null,
         onerror: null,
       };
-      const sender = Promise.withResolvers<(data: string) => void | Promise<void>>();
+      let write: ((data: string) => void | Promise<void>) | undefined;
+      const sender = Promise.withResolvers<NonNullable<typeof write>>();
       void sender.promise.catch(() => undefined);
       let queue = Promise.resolve();
       let queuedBytes = 0;
@@ -335,13 +337,22 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           socket.terminate();
           return;
         }
+        const idle = queuedBytes === 0;
         queuedBytes += bytes;
-        queue = queue.then(async () => (await sender.promise)(value))
+        // Start writing immediately on an idle socket so synchronous publishers cannot delay the reply.
+        const deliver = async () => (write ?? await sender.promise)(value);
+        queue = (idle ? deliver() : queue.then(deliver))
           .catch(() => socket.terminate())
           .finally(() => { queuedBytes -= bytes; });
       };
       const viewed = new Map<string, { total: number; epoch: number }>();
+      let updates: ReturnType<typeof boardUpdates> | undefined;
       const forward = (frame: ServerFrame) => {
+        if (updates && "event" in frame && frame.event === "board") {
+          const delta = updates.update(frame.data);
+          if (delta) send({ event: "board.delta", data: delta });
+          return;
+        }
         if (version === 2 && "event" in frame && frame.event === "conversation") {
           const { id } = frame.data.task;
           const previous = viewed.get(id);
@@ -435,7 +446,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             return;
           }
           peers.add(forward);
-          const snapshot = board.snapshot();
+          const initial = board.snapshot();
+          if (version >= 2 && auth.boardDelta === true) updates = boardUpdates(initial);
+          const snapshot = updates?.snapshot ?? initial;
           send({ id, result: {
             ...snapshot,
             capabilities: protectedRelay ? snapshot.capabilities : { ...snapshot.capabilities, relaySettings: true },
@@ -514,6 +527,21 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             send({ id, result: page });
             return;
           }
+          if (method === "chat.send") {
+            const input = requests[method].parse(params);
+            let acknowledged = false;
+            try {
+              const result = await board.submitChat(input, (task) => {
+                send({ id, result: task });
+                acknowledged = true;
+              });
+              if (!acknowledged) send({ id, result });
+            } catch (error) {
+              if (!acknowledged) throw error;
+              log.error({ err: error, taskId: input.taskId }, "Chat update failed after message was saved");
+            }
+            return;
+          }
           if (method === "chat.resume.search.configure") {
             if (protectedRelay) throw new Error("请在运行 daemon 的电脑上设置会话全文搜索");
             const { enabled } = requests[method].parse(params);
@@ -571,14 +599,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             minimumMode: "protected",
             events: { onmessage: (message) => { void accept(message); } },
           });
-          sender.resolve((value) => channel.send(value));
+          sender.resolve(write = (value) => channel.send(value));
         } catch (error) {
           sender.reject(error);
           if (error instanceof SecureChannelRejectedError) socket.close(error.closeCode, error.closeReason);
           else socket.close(1008, "Secure channel failed");
         }
       } else {
-        sender.resolve(transport.send);
+        sender.resolve(write = transport.send);
       }
     }
 

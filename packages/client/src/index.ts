@@ -1,6 +1,7 @@
 import {
   legacyRpcVersions, negotiateRpc, protocolUpgradeMessage, relayUrl, rpcV2Methods, rpcVersionRange, rpcVersions,
   type RpcVersionRange, type UpgradeSide,
+  type BoardCollectionDelta, type BoardDelta,
   type Connection,
   type Conversation, type ConversationPage,
   type Method,
@@ -48,10 +49,37 @@ export class ProtocolUpgradeError extends Error {
 
 export class DaemonResponseError extends Error {}
 
+function mergeBoardCollection<T extends { id: string }>(current: T[], delta?: BoardCollectionDelta<T>): T[] {
+  if (!delta) return current;
+  const rows = new Map(current.map((row) => [row.id, row]));
+  for (const row of delta.upserts ?? []) rows.set(row.id, row);
+  if (!delta.order) return [...rows.values()];
+  return delta.order.flatMap((id) => {
+    const row = rows.get(id);
+    return row ? [row] : [];
+  });
+}
+
+function mergeBoard(snapshot: Snapshot, delta: BoardDelta): Snapshot {
+  const { metadata } = delta;
+  return {
+    ...(metadata ?? snapshot),
+    rpc: snapshot.rpc,
+    capabilities: metadata && snapshot.capabilities?.relaySettings
+      ? { ...metadata.capabilities, relaySettings: true }
+      : (metadata ?? snapshot).capabilities,
+    projects: mergeBoardCollection(snapshot.projects, delta.projects),
+    tasks: mergeBoardCollection(snapshot.tasks, delta.tasks),
+    chats: delta.chats ? mergeBoardCollection(snapshot.chats ?? [], delta.chats) : snapshot.chats,
+    providers: mergeBoardCollection(snapshot.providers, delta.providers),
+  };
+}
+
 export class BoardClient {
   private socket?: WebSocket;
   private sequence = 0;
   private protocol?: number;
+  private board?: Snapshot;
   private pending = new Map<number, PendingRequest>();
   private send?: (data: string) => void | Promise<void>;
 
@@ -88,6 +116,7 @@ export class BoardClient {
       opening.reject(error);
       this.send = undefined;
       this.protocol = undefined;
+      this.board = undefined;
       for (const request of this.pending.values()) {
         clearTimeout(request.timer);
         request.reject(error);
@@ -122,13 +151,14 @@ export class BoardClient {
         }
         const auth = config.kind === "relayGroup"
           ? { groupId: config.groupId, ticket: config.ticket } : { token: config.token };
-        const snapshot = await this.request("auth", { ...auth, rpc: this.versions, ...(this.scope && { scope: this.scope }) }) as Snapshot;
+        const snapshot = await this.request("auth", { ...auth, rpc: this.versions, boardDelta: true,
+          ...(this.scope && { scope: this.scope }) }) as Snapshot;
         const supported = snapshot.rpc ? rpcVersionRange.parse(snapshot.rpc.supported) : legacyRpcVersions;
         const version = negotiateRpc(this.versions, supported);
         if (typeof version !== "number") throw new ProtocolUpgradeError(version);
         if (snapshot.rpc && snapshot.rpc.version !== version) throw new Error("业务协议协商失败");
         this.protocol = version;
-        opening.resolve(snapshot);
+        opening.resolve(this.board ?? snapshot);
       } catch (error) {
         opening.reject(error);
         this.close();
@@ -163,7 +193,14 @@ export class BoardClient {
       method === "chat.workspace.commit" || method === "chat.workspace.stage" || method === "chat.workspace.switchBranch" ? 90_000 :
       method === "provider.detect" || method === "provider.models" || method === "chat.switchProvider" || method === "chat.history" ||
         method.startsWith("chat.workspace.pr.") ? 60_000 : 20_000);
-    this.pending.set(id, { resolve: promise.resolve, reject: promise.reject, timer });
+    this.pending.set(id, {
+      resolve: (value) => {
+        if (method === "auth") this.board = value as Snapshot;
+        promise.resolve(value);
+      },
+      reject: promise.reject,
+      timer,
+    });
     try {
       void Promise.resolve(send(JSON.stringify({ id, method, params }))).catch((error: Error) => {
         clearTimeout(timer);
@@ -184,6 +221,10 @@ export class BoardClient {
     if (!frame || typeof frame !== "object") return;
     if ("event" in frame) {
       if (frame.event === "board") this.events.board?.(frame.data);
+      if (frame.event === "board.delta" && this.board) {
+        this.board = mergeBoard(this.board, frame.data);
+        this.events.board?.(this.board);
+      }
       if (frame.event === "conversation") this.events.conversation?.(frame.data);
       if (frame.event === "chat.page") this.events.chatPage?.(frame.data);
       return;
