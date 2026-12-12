@@ -1,6 +1,16 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("agentboard2", {
+  video: {
+    open: (id, size, mime) => ipcRenderer.invoke("agentboard2:video-open", id, size, mime),
+    close: (id) => ipcRenderer.send("agentboard2:video-close", id),
+    reply: (id, request, data) => ipcRenderer.send("agentboard2:video-reply", id, request, data),
+    addListener: (_, listener) => {
+      const handle = (_, event) => listener(event);
+      ipcRenderer.on("agentboard2:video-read", handle);
+      return { remove: () => ipcRenderer.removeListener("agentboard2:video-read", handle) };
+    },
+  },
   localConnection: () => ipcRenderer.invoke("agentboard2:local"),
   relaySettings: (settings) => ipcRenderer.invoke("agentboard2:relay", settings),
   takePairingLink: () => ipcRenderer.invoke("agentboard2:pairing-link"),

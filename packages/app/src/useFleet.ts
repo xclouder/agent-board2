@@ -1,3 +1,4 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useEffect, useRef, useState } from "react";
 import { BoardClient, ProtocolUpgradeError } from "@agentboard2/client";
 import {
@@ -11,11 +12,25 @@ export interface Machine {
   name: string;
   status: "connecting" | "online" | "offline";
   snapshot?: Snapshot;
+  initialChatIds?: ReadonlySet<string>;
   error?: string;
   protocolVersion?: number;
   connectionEpoch?: number;
   updateRequired?: UpgradeSide;
   group?: boolean;
+}
+
+// Seed all projects at first connection, even when the user is looking at the board.
+async function initialChats(snapshot: Snapshot) {
+  const key = "agentboard2:initial-chats:" + snapshot.host.id;
+  const ids = (snapshot.chats ?? []).map(({ id }) => id);
+  try {
+    const value = await AsyncStorage.getItem(key);
+    const saved = value && JSON.parse(value);
+    if (Array.isArray(saved) && saved.every((id) => typeof id === "string")) return new Set<string>(saved);
+    await AsyncStorage.setItem(key, JSON.stringify(ids));
+  } catch { /* Keep the session baseline when local storage is unavailable. */ }
+  return new Set(ids);
 }
 
 const hostIdentity = (serverId: string, publicKey: string) => JSON.stringify([serverId, publicKey]);
@@ -53,6 +68,7 @@ export function useFleet() {
   const clients = useRef(new Map<string, BoardClient>());
   const pushedRevisions = useRef(new Map<string, number>());
   const connectionEpoch = useRef(0);
+  const baselines = useRef(new Map<string, Promise<ReadonlySet<string>>>());
   const agents = useRef(new Map<string, { signature: string; stop(): void }>());
   const relayGroups = useRelayGroups(clients.current.get("local"));
   const groups = relayGroups.groups;
@@ -168,6 +184,11 @@ export function useFleet() {
           if (stopped || client !== next) return;
           attempt = 0;
           clients.current.set(source.key, next);
+          const baseline = baselines.current.get(snapshot.host.id) ?? initialChats(snapshot);
+          baselines.current.set(snapshot.host.id, baseline);
+          void baseline.then((initialChatIds) => {
+            if (client === next) update({ initialChatIds });
+          });
           update({ status: "online", snapshot, name: snapshot.host.name, error: undefined,
             protocolVersion: snapshot.rpc?.version ?? 1, updateRequired: undefined, connectionEpoch: ++connectionEpoch.current });
         } catch (error) {

@@ -1,9 +1,10 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { copyChatText } from "./chatWorkspaceClipboard";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AppState, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { NativeConversation, Project, Task } from "@agentboard2/protocol";
+import { reconcileChats, syncDesktopTabs, syncPhoneTabs, type ChatReceipts, type PhoneTabs as Tabs } from "./chatTabSync";
 import { ChatPane } from "./ChatPane";
 import { ChatSplitLanding } from "./ChatSplitLanding";
 import { DesktopChatGroups } from "./DesktopChatGroups";
@@ -28,7 +29,6 @@ import { Button, Dialog, ErrorText, Field, Pending, palette } from "./ui";
 import type { Machine, useFleet } from "./useFleet";
 
 type Fleet = ReturnType<typeof useFleet>;
-type Tabs = { ids: string[]; selected?: string };
 type WorkspaceTab = ({ kind: "log" } & HistoryLogTab | { kind: "browser" } & ChatBrowserTab) & { group: string };
 
 function newTab(tabs: Tabs, id: string): Tabs {
@@ -58,6 +58,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
   const [hasOpenFiles, setHasOpenFiles] = useState(false);
   const [tabs, setTabs] = useState<Tabs>({ ids: [] });
   const [layout, setLayout] = useState(emptyChatLayout);
+  const [receipts, setReceipts] = useState<ChatReceipts>();
   const [queueEditors, setQueueEditors] = useState<ReadonlySet<string>>(new Set());
   const movedQueueEditors = useRef(new Map<string, { groupId: string; snapshot: QueueEditorSnapshot }>());
   const retainQueueEditor = useCallback((id: string, retain: boolean) => {
@@ -105,8 +106,8 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
   const [pinnedClose, setPinnedClose] = useState<{ kind: "chat" | "group"; id: string }>();
   const [bulkClose, setBulkClose] = useState<{ groupId: string; keep: string; chats: string[]; logs: string[] }>();
   const [busy, setBusy] = useState(false);
-  const chats = (machine.snapshot?.chats ?? machine.snapshot?.tasks?.filter((task) => task.stage !== "todo") ?? [])
-    .filter((task) => task.projectId === project.id);
+  const chats = useMemo(() => (machine.snapshot?.chats ?? machine.snapshot?.tasks?.filter((task) => task.stage !== "todo") ?? [])
+    .filter((task) => task.projectId === project.id), [machine.snapshot, project.id]);
   const usable = machine.snapshot?.providers.filter((item) => item.enabled) ?? [];
   const client = () => fleet.clientFor(machine.key);
   const hasQueueEditor = desktopLayout && chats.some(({ id }) => queueEditors.has(id));
@@ -175,7 +176,11 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
       if (!live) return;
       const saved = parse(value);
       const legacy: Tabs | undefined = Array.isArray(saved?.ids) && saved.ids.every((id: unknown) => typeof id === "string") ? saved : undefined;
-      if (desktopLayout) setLayout(restoreChatLayout(parse(paneValue), legacy));
+      const persisted = desktopLayout ? parse(paneValue) : saved;
+      const seen = persisted?.receipts;
+      if (seen && typeof seen === "object" && !Array.isArray(seen) &&
+          Object.values(seen).every((id) => id === null || typeof id === "string")) setReceipts(seen);
+      if (desktopLayout) setLayout(restoreChatLayout(persisted, legacy));
       else if (legacy) setTabs(legacy);
       setReady(true);
     });
@@ -184,15 +189,31 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
   useEffect(() => {
     if (ready && focus) openChat(focus, undefined, undefined, true);
   }, [focus, ready, openChat]);
-  useEffect(() => {
-    if (ready && !desktopLayout) void AsyncStorage.setItem(key, JSON.stringify(tabs)).catch(() => {});
-  }, [key, tabs, ready, desktopLayout]);
-  useEffect(() => {
-    if (ready && desktopLayout) void AsyncStorage.setItem(layoutKey, JSON.stringify(layout)).catch(() => {});
-  }, [layoutKey, layout, ready, desktopLayout]);
-
   const activeGroup = desktopLayout ? getChatGroup(layout) : undefined;
   const selected = chats.find((task) => task.id === (desktopLayout ? activeGroup?.selected : tabs.selected));
+  const [foreground, setForeground] = useState(AppState.currentState === "active");
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => setForeground(state === "active"));
+    return () => subscription.remove();
+  }, []);
+  const viewing = visible && foreground && !(activeGroup && selectedWorkspaceTabs[activeGroup.id]) ? selected?.id : undefined;
+  const baseline = machine.initialChatIds;
+  const canSync = ready && machine.status === "online" && !!machine.snapshot?.chats;
+  const sync = useMemo(() => canSync && baseline ? reconcileChats(chats, receipts, baseline, viewing) : undefined,
+    [canSync, chats, receipts, baseline, viewing]);
+  const unread = sync?.unread ?? new Set<string>();
+  useLayoutEffect(() => {
+    if (!sync || sync.receipts === receipts) return;
+    setReceipts(sync.receipts);
+    if (!sync.added.length && !sync.archived.length) return;
+    if (desktopLayout) setLayout((current) => syncDesktopTabs(current, sync));
+    else setTabs((current) => syncPhoneTabs(current, sync));
+  }, [desktopLayout, receipts, sync]);
+  useEffect(() => {
+    if (!ready || (sync && sync.receipts !== receipts)) return;
+    const state = desktopLayout ? layout : tabs;
+    void AsyncStorage.setItem(desktopLayout ? layoutKey : key, JSON.stringify({ ...state, receipts })).catch(() => {});
+  }, [key, layoutKey, tabs, layout, ready, desktopLayout, receipts, sync?.receipts]);
   const phoneLayout = Platform.OS === "android" && compact;
   const inlineHistory = Platform.OS === "web" && width >= 980;
   const openTabs = tabs.ids.flatMap((id) => chats.find((task) => task.id === id) ?? []);
@@ -368,7 +389,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
     try {
       const cwd = chats.find(({ id }) => id === group?.selected)?.cwd ?? group?.cwd;
       const task = await client().call("chat.create", { projectId: project.id, providerId, cwd });
-      openChat(task.id, group?.id, undefined, true);
+      openChat(task.id, group?.id, group ? null : undefined, true);
       setCreating(false);
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
@@ -506,6 +527,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
         },
       }}
       events={{
+        unread,
         focus: (id) => setLayout((current) => focusChatGroup(current, id)),
         openChat: (groupId, id, before, navigate) => openChat(id, groupId, before, navigate),
         splitWithChat, closeOthers: closeOtherTabs,
@@ -605,6 +627,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
               <Pressable accessibilityRole="button" accessibilityLabel={chat.title}
                 accessibilityState={{ selected: selected?.id === chat.id }}
                 onPress={() => openChat(chat.id)} style={styles.tabHit}>
+                {unread.has(chat.id) && <View accessibilityLabel="未读消息" style={styles.unreadDot} />}
                 {chat.forkedFrom && <ComposerIcon name="branch" size={13} />}
                 <Text numberOfLines={1} style={[styles.label, styles.tabLabel]}>{chat.active && "● "}{chat.title}</Text>
               </Pressable>
@@ -617,7 +640,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
       {selected ? <View style={[styles.chatSurface, phoneLayout && phoneTabsOpen && [styles.drawerPreview,
         { transform: [{ translateX: -(drawerWidth - width * 0.025) }, { scale: 0.91 }] }]]}>
         <ChatPane key={selected.id} machine={machine} fleet={fleet} task={selected}
-          phoneNavigation={phoneLayout ? { workspace: project.name, tabs: openTabs.length, codeWrapChoices: codeWrapChoices.current,
+          phoneNavigation={phoneLayout ? { workspace: project.name, tabs: openTabs.length, unread: openTabs.some(({ id }) => unread.has(id)), codeWrapChoices: codeWrapChoices.current,
             back: mobileActions.back, openTabs: openPhoneTabs, switchTab: switchPhoneTab } : undefined}
           chooseCliHistory={(task) => setCliHistory({ task })} open={openChat} resumeHistory={setResumeHistory} />
       </View> : <View style={styles.empty}>
@@ -663,6 +686,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
           return <View key={task.id} style={[styles.phoneTab, active && styles.phoneTabActive]}>
             <Pressable accessibilityRole="tab" accessibilityState={{ selected: active }} style={styles.phoneTabHit}
               onPress={() => { setTabs((current) => newTab(current, task.id)); setPhoneTabsOpen(false); }}>
+              {unread.has(task.id) && <View accessibilityLabel="未读消息" style={styles.unreadDot} />}
               {provider && <ProviderIcon id={provider.id} label={provider.name} size={16} />}
               <Text numberOfLines={1} style={[styles.label, { flex: 1 }]}>{task.title}</Text>
             </Pressable>
@@ -832,6 +856,7 @@ function CliHistoryDialog({ machine, project, task, client, close, open }: {
 }
 
 const styles = StyleSheet.create({
+  unreadDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: palette.accent },
   workspace: { flex: 1, minHeight: 0, backgroundColor: palette.paper },
   workspaceBody: { flex: 1, minWidth: 0, minHeight: 0, flexDirection: "row" },
   historyActivityBar: { flexDirection: "row", alignItems: "center", minHeight: 38, paddingHorizontal: 8, borderBottomWidth: 1,

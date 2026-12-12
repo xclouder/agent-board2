@@ -19,6 +19,7 @@ type QuickCommandProject = {
   reportError(error: string): void;
 };
 type TabEvents = {
+  unread: ReadonlySet<string>;
   focus(group: string): void;
   openChat(group: string, id: string, before?: string | null, navigate?: boolean): void;
   splitWithChat(group: string, id: string, edge: PaneEdge): void;
@@ -54,9 +55,9 @@ function dropZone(event: DragEvent<HTMLElement>): DropZone {
   return "center";
 }
 
-function ChatTab({ chat, current, focused, provider, appearance, canMove, canCloseOthers, activate, split, close, closeOthers,
+function ChatTab({ chat, unread, current, focused, provider, appearance, canMove, canCloseOthers, activate, split, close, closeOthers,
   closeGroup, rename, copy, update, onDrop }: {
-  chat: Task; current: boolean; focused: boolean; provider?: ProviderInfo; appearance?: ChatTabAppearance;
+  chat: Task; unread: boolean; current: boolean; focused: boolean; provider?: ProviderInfo; appearance?: ChatTabAppearance;
   canMove: boolean; canCloseOthers: boolean; activate(): void; split(edge: PaneEdge): void; close(): void; closeOthers(): void;
   closeGroup?: () => void; rename(title: string): void; copy(): void; update(patch: ChatTabAppearance): void;
   onDrop(event: DragEvent<HTMLDivElement>): void;
@@ -119,6 +120,8 @@ function ChatTab({ chat, current, focused, provider, appearance, canMove, canClo
         setAnchor({ x: rect.left, y: rect.bottom });
       }}>
       {provider && <ProviderIcon id={provider.id} label={provider.name} size={13} />}
+      {unread && <span aria-label="未读消息" title="未读消息" data-chat-unread-dot=""
+        style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, background: palette.accent }} />}
       {chat.forkedFrom && <ComposerIcon name="branch" size={13} />}
       <span style={titleStyle}>{chat.active && "● "}{chat.title}</span>
       {appearance?.color && <span data-chat-tab-color={appearance.color} aria-hidden
@@ -168,7 +171,7 @@ function GroupTabs({ group, chats, workspaceTabs, workspaceTab, providers, layou
       {chats.map((chat, index) => {
         const provider = providers.find(({ id }) => id === chat.providerId);
         const current = !workspaceTab && group.selected === chat.id;
-        return <ChatTab key={chat.id} chat={chat} current={current} focused={focused} provider={provider} appearance={chatTabAppearance(layout, chat.id)}
+        return <ChatTab key={chat.id} chat={chat} unread={events.unread.has(chat.id)} current={current} focused={focused} provider={provider} appearance={chatTabAppearance(layout, chat.id)}
           canMove={chats.length + workspaceTabs.length > 1}
           canCloseOthers={chats.some(({ id }) => id !== chat.id && !chatTabAppearance(layout, id)?.pinned) || workspaceTabs.length > 0}
           activate={() => events.openChat(group.id, chat.id)} split={(edge) => events.splitWithChat(group.id, chat.id, edge)}

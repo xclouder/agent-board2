@@ -664,7 +664,7 @@ export function ChatMessage({ entry, highlighted, searchMatch, searchQuery, reve
       accessibilityLabel={attachment.name} onPress={() => richTranscript && attachment.kind === "reference" ? openFile(attachment.path) : setPreview(attachment)}>
       {attachment.kind === "image"
         ? <Image accessibilityLabel={attachment.name} source={{ uri: `data:${attachment.mimeType};base64,${attachment.data}` }}
-          style={{ width: 160, height: 104 }} resizeMode="contain" />
+          style={{ width: 120, height: 90 }} resizeMode="contain" />
         : <Text style={styles.link}>📎 {attachment.name}</Text>}
     </Pressable>)}
     {preview && <AttachmentPreview attachment={preview} close={() => setPreview(undefined)} />}
@@ -835,7 +835,7 @@ const styles = StyleSheet.create({
   userFoldText: { color: "#333", fontSize: 13, fontWeight: "600" },
   selectBody: { padding: 16 },
   selectText: { color: "#171717", fontSize: 14, lineHeight: 22 },
-  imageAttachments: { gap: 8, alignItems: "flex-start" },
+  imageAttachments: { gap: 8, flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start" },
   desktopImageAttachments: { gap: 6, flexDirection: "row", flexWrap: "wrap", alignSelf: "flex-start", maxWidth: "100%" },
   attachmentActions: { flexDirection: "row", paddingHorizontal: 14, paddingTop: 7 },
   attachmentCopy: { paddingHorizontal: 12, minHeight: 37, flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: "#f3f3f3", borderRadius: 19 },

@@ -2,7 +2,7 @@
   "name": "@agentboard2/desktop",
   "productName": "AgentBoard2",
   "description": "Manage agent conversations and tasks across machines",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "private": true,
   "type": "module",
   "main": "src/bootstrap.mjs",

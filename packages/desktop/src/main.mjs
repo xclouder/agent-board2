@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, net, protocol, session, shell } from "electron";
+import { installVideoStreams } from "./video-stream.mjs";
 import { desktopUpdates } from "./updates.mjs";
 import { withWorkspaceShellTarget } from "./workspace-shell.mjs";
 import { workspaceDownloadHandler } from "./workspace-download.mjs";
@@ -242,6 +243,7 @@ if (ownsInstance) void app.whenReady().then(() => {
     if (!within || isAbsolute(within) || within.startsWith("..")) return new Response(null, { status: 404 });
     return net.fetch(pathToFileURL(file).toString());
   });
+  installVideoStreams(ipcMain, assertRenderer);
   ipcMain.handle("agentboard2:local", (event) => {
     assertRenderer(event);
     return startDaemon();

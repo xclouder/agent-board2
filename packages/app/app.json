@@ -3,12 +3,12 @@
     "name": "AgentBoard2",
     "slug": "agentboard2",
     "scheme": "agentboard2",
-    "version": "0.0.8",
+    "version": "0.0.9",
     "icon": "./assets/branding/icon.png",
     "platforms": ["web", "android"],
     "android": {
       "package": "app.agentboard2.mobile",
-      "versionCode": 8,
+      "versionCode": 9,
       "permissions": ["android.permission.REQUEST_INSTALL_PACKAGES"],
       "adaptiveIcon": {
         "foregroundImage": "./assets/branding/adaptive-foreground.png",

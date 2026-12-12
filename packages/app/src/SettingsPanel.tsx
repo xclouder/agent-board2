@@ -18,7 +18,7 @@ import type { File } from "expo-file-system";
 import type { useFleet } from "./useFleet";
 
 type Fleet = ReturnType<typeof useFleet>;
-const installed = nativeApplicationVersion ?? "0.0.8";
+const installed = nativeApplicationVersion ?? "0.0.9";
 const ignoreKey = "agentboard2:update-ignore";
 
 export function useReleaseUpdates() {

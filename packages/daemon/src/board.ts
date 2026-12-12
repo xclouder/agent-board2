@@ -191,7 +191,7 @@ export class Board {
       projects,
       tasks: entries.filter(({ task }) => task.kind !== "chat").map((entry) => this.visibleTask(entry)),
       chats: entries.filter(({ task }) => task.kind === "chat" || task.stage !== "todo")
-        .map((entry) => this.visibleTask(entry)),
+        .map((entry) => ({ ...this.visibleTask(entry), lastChatMessageId: entry.messages.at(-1)?.id ?? "" })),
       providers: [...this.providers.values()].map((provider) => this.providerInfo(provider)),
     };
   }

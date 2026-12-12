@@ -296,6 +296,31 @@ try {
   await wait(page.getByText(/fixture session.*Submit the revised result/u));
   await page.getByRole("button", { name: "验收完成", exact: true }).click();
   await wait(page.getByRole("button", { name: "关闭页签 Desktop workflow" }));
+  // A second client creates a chat without stealing the desktop's active tab.
+  const otherDevice = await client.call("chat.create", {
+    projectId: disposable.projectId, providerId: "codex", title: "Other device",
+  });
+  const otherTab = page.getByRole("button", { name: "Other device", exact: true });
+  await wait(otherTab);
+  const originalTab = page.getByRole("button", { name: "Desktop workflow", exact: true });
+  assert.equal(await originalTab.getAttribute("aria-current"), "page");
+  await client.call("chat.send", { taskId: otherDevice.id, messageId: crypto.randomUUID(), draft: { text: "Remote hello" } });
+  await wait(otherTab.locator("[data-chat-unread-dot]"));
+  await otherTab.click();
+  await wait(page.getByText(/fixture session.*Remote hello/u));
+  await otherTab.locator("[data-chat-unread-dot]").waitFor({ state: "hidden" });
+  await originalTab.click();
+  await client.call("chat.rename", { taskId: otherDevice.id, title: "Other device renamed" });
+  const renamedTab = page.getByRole("button", { name: "Other device renamed", exact: true });
+  await wait(renamedTab);
+  assert.equal(await renamedTab.locator("[data-chat-unread-dot]").count(), 0);
+  await client.call("chat.archive", { taskId: otherDevice.id, archived: true });
+  await renamedTab.waitFor({ state: "hidden" });
+  const localClose = await client.call("chat.create", {
+    projectId: disposable.projectId, providerId: "codex", title: "Close locally",
+  });
+  await page.getByRole("button", { name: "关闭页签 Close locally", exact: true }).click();
+  await client.call("chat.rename", { taskId: localClose.id, title: "Keep closed" });
   await client.call("provider.defaults", { surface: "cli" });
   await client.call("provider.default", { providerId: "blank-terminal" });
   await page.getByRole("button", { name: "新建对话", exact: true }).click();
@@ -499,6 +524,7 @@ try {
   await wait(reopened.getByRole("button", { name: "关闭页签 Desktop workflow", exact: true }));
   await wait(reopened.getByRole("button", { name: "关闭页签 Standalone conversation", exact: true }));
   await wait(reopened.getByRole("button", { name: "关闭页签 Desktop native conversation", exact: true }));
+  assert.equal(await reopened.getByRole("button", { name: "关闭页签 Keep closed", exact: true }).count(), 0);
   await closeApp(app);
   app = undefined;
   assert.equal(readConnection(localHome).managedByDesktop, true);

@@ -1,8 +1,29 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ActivityIndicator, Animated, Easing, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import Svg, { Circle } from "react-native-svg";
 import { ComposerIcon } from "./ComposerIcons";
 import { chatDuration, isDesktopChatWorkRun, isRunningChatTool, type DesktopChatWorkRun, type MobileChatMessage, type MobileChatTurn } from "./mobileChatTurns";
 import { palette } from "./ui";
+
+// Match the rotating arc in react-native-web's ActivityIndicator.
+function AndroidWorkingSpinner() {
+  const progress = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(Animated.timing(progress, {
+      toValue: 1, duration: 750, easing: Easing.linear, useNativeDriver: true, isInteraction: false,
+    }));
+    loop.start();
+    return () => loop.stop();
+  }, [progress]);
+
+  const rotate = progress.interpolate({ inputRange: [0, 1], outputRange: ["0deg", "360deg"] });
+  return <Animated.View accessible={false} style={{ transform: [{ rotate }] }}>
+    <Svg width={16} height={16} viewBox="0 0 32 32" fill="none">
+      <Circle cx={16} cy={16} r={14} stroke={palette.muted} strokeWidth={4} opacity={0.2} />
+      <Circle cx={16} cy={16} r={14} stroke={palette.muted} strokeWidth={4} strokeDasharray={[20, 80]} />
+    </Svg>
+  </Animated.View>;
+}
 
 export function ChatWorkingLine({ command, editing, planning, compacting, stopping, desktop, maxWidth }: {
   command: boolean; editing?: boolean; planning?: boolean; compacting?: boolean; stopping?: boolean; desktop?: boolean; maxWidth?: number;
@@ -11,7 +32,8 @@ export function ChatWorkingLine({ command, editing, planning, compacting, stoppi
     : editing ? "正在编辑文件" : "处理中…";
   return <View style={[styles.working, desktop && styles.desktopWorking, desktop && { maxWidth }]}
     role={desktop ? "status" : undefined} accessibilityLiveRegion="polite">
-    <ActivityIndicator size={desktop ? 16 : "small"} color={desktop ? palette.muted : "#696969"} />
+    {Platform.OS === "android" ? <AndroidWorkingSpinner />
+      : <ActivityIndicator size={desktop ? 16 : "small"} color={desktop ? palette.muted : "#696969"} />}
     <Text style={styles.label}>{activity}</Text>
   </View>;
 }
@@ -95,7 +117,7 @@ function ToolRun({ run, working, renderEntry, highlight, searchMatch }: {
 }
 
 const styles = StyleSheet.create({
-  working: { minHeight: 40, flexDirection: "row", alignItems: "center", paddingHorizontal: 4, gap: 11 },
+  working: { minHeight: 40, flexDirection: "row", alignItems: "center", paddingHorizontal: 4, gap: Platform.OS === "android" ? 6 : 11 },
   desktopWorking: { minHeight: 24, width: "100%", alignSelf: "center", gap: 6, paddingHorizontal: 5 },
   bar: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 32, marginHorizontal: -16,
     paddingHorizontal: 16, borderBottomColor: "#e2e2e2", borderBottomWidth: StyleSheet.hairlineWidth },

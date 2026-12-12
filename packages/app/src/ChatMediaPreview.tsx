@@ -1,22 +1,34 @@
-import { Buffer } from "buffer";
-import { useEvent } from "expo";
+import { useEvent, requireOptionalNativeModule } from "expo";
 import { randomUUID } from "expo-crypto";
-import { File, FileMode, Paths } from "expo-file-system";
 import { useVideoPlayer, VideoView } from "expo-video";
-import { createContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { Image, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
 import type { ChatMedia } from "./chatMedia";
 import { chatWorkspaceFilePath } from "./desktopChatFileLink";
-import { workspaceFileChunks } from "./downloadChatWorkspaceFile";
+import { desktopBridge } from "./connectionStorage";
+import { openWorkspaceVideo, type VideoBridge } from "./workspaceVideo";
 import { ComposerIcon } from "./ComposerIcons";
 import { Dialog, ErrorText, palette, Pending } from "./ui";
 
+const videoBridge = Platform.OS === "android"
+  ? requireOptionalNativeModule<VideoBridge>("AgentBoardWorkspaceVideo") : desktopBridge?.video;
+
+export const ChatThumbnailContext = createContext<((path: string) => Promise<string>) | undefined>(undefined);
 export const ChatMediaContext = createContext<((media: ChatMedia) => void) | undefined>(undefined);
 
 export function ChatMediaTile({ media, open }: { media: ChatMedia; open(): void }) {
   const [broken, setBroken] = useState<string>();
-  const image = media.kind === "image" && "uri" in media.source ? media.source.uri : undefined;
+  const load = useContext(ChatThumbnailContext);
+  const path = media.kind === "image" && "path" in media.source ? media.source.path : undefined;
+  const [loaded, setLoaded] = useState<{ path: string; uri: string }>();
+  useEffect(() => {
+    if (!path || !load) return;
+    let live = true;
+    void load(path).then((uri) => { if (live) setLoaded({ path, uri }); }, () => {});
+    return () => { live = false; };
+  }, [load, path]);
+  const image = media.kind === "image" && "uri" in media.source ? media.source.uri : loaded?.path === path ? loaded?.uri : undefined;
   const label = media.kind === "video" ? "预览视频" : "预览图片";
   return <Pressable accessibilityRole="button" accessibilityLabel={`${label} ${media.name}`} onPress={open} style={styles.tile}>
     {image && image !== broken ?
@@ -30,19 +42,16 @@ export function ChatMediaPreview({ media, client, taskId, cwd, close }: {
   media: ChatMedia; client?: BoardClient; taskId: string; cwd: string; close(): void;
 }) {
   const { height, width } = useWindowDimensions();
-  const [preview, setPreview] = useState<{ uri?: string; error?: string; progress?: number }>({});
+  const [preview, setPreview] = useState<{ uri?: string; error?: string }>({});
   const path = "path" in media.source ? media.source.path : undefined;
   const uri = "uri" in media.source ? media.source.uri : preview.uri;
   useEffect(() => {
     if (path === undefined) return;
     setPreview({});
-    let live = true;
-    let finished = false;
-    const current = () => live;
-    let dispose: (() => void) | undefined;
-    const cleanup = () => {
-      try { dispose?.(); } catch { /* The cache can be evicted while a preview is closing. */ }
-      dispose = undefined;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const fail = (error: unknown) => {
+      if (!signal.aborted) setPreview({ error: error instanceof Error ? error.message : String(error) });
     };
     void (async () => {
       if (!client) throw new Error("主机离线，无法读取工作区文件");
@@ -50,51 +59,15 @@ export function ChatMediaPreview({ media, client, taskId, cwd, close }: {
       if (!within) throw new Error("请选择当前工作区内的媒体文件");
       if (media.kind === "image") {
         const image = await client.call("chat.image", { taskId, path: within.path });
-        if (live && image.kind === "image") setPreview({ uri: `data:${image.mimeType};base64,${image.data}` });
+        if (!signal.aborted && image.kind === "image") setPreview({ uri: `data:${image.mimeType};base64,${image.data}` });
         return;
       }
-      const target = { taskId, path: within.path };
-      const first = await client.call("chat.workspace.download", { ...target, offset: 0 });
-      if (!live) return;
-      if (first.size === 0) throw new Error("视频文件为空");
-      if (first.size > 100 * 1024 * 1024) throw new Error("工作区视频预览上限为 100 MB");
-      const chunks = workspaceFileChunks(client, target, first, current);
-      const collect = async (write: (bytes: Uint8Array<ArrayBuffer>) => void) => {
-        for await (const chunk of chunks) {
-          if (!live) return;
-          const bytes = new Uint8Array(Buffer.from(chunk.data, "base64"));
-          if (bytes.length !== chunk.bytes) throw new Error("视频数据不完整");
-          write(bytes);
-          setPreview({ progress: Math.round((chunk.offset + chunk.bytes) / first.size * 100) });
-        }
-      };
-      if (Platform.OS === "web") {
-        const bytes: Uint8Array<ArrayBuffer>[] = [];
-        await collect((part) => bytes.push(part));
-        if (!live) return;
-        const url = URL.createObjectURL(new Blob(bytes, { type: media.mimeType }));
-        dispose = () => URL.revokeObjectURL(url);
-        setPreview({ uri: url });
-      } else {
-        const file = new File(Paths.cache, `agentboard2-video-${randomUUID()}.${media.extension}`);
-        file.create();
-        dispose = () => { if (file.exists) file.delete(); };
-        const handle = file.open(FileMode.WriteOnly);
-        try { await collect((part) => handle.writeBytes(part)); }
-        finally { handle.close(); }
-        if (live) setPreview({ uri: file.uri });
-      }
-    })().catch((error: unknown) => {
-      cleanup();
-      if (live) setPreview({ error: error instanceof Error ? error.message : String(error) });
-    }).finally(() => {
-      finished = true;
-      if (!live) cleanup();
-    });
-    return () => {
-      live = false;
-      if (finished) cleanup();
-    };
+      if (!videoBridge) throw new Error("请更新客户端以播放工作区视频");
+      const stream = await openWorkspaceVideo(client, { taskId, path: within.path }, media.mimeType,
+        videoBridge, randomUUID(), signal, fail);
+      if (stream && !signal.aborted) setPreview({ uri: stream });
+    })().catch(fail);
+    return () => controller.abort();
   }, [client, cwd, media, path, taskId]);
   const stageHeight = Math.round(Math.min(height * 0.65, width * 0.65, 540));
   return <Dialog title={media.kind === "video" ? "视频预览" : "图片预览"} subtitle={media.name} close={close} maxWidth={950} compact>
@@ -103,7 +76,7 @@ export function ChatMediaPreview({ media, client, taskId, cwd, close }: {
         media.kind === "video" ? <ChatVideo uri={uri} /> :
           <Image source={{ uri }} accessibilityLabel={media.name} resizeMode="contain" style={styles.player}
             onError={() => setPreview({ error: "无法加载此图片" })} /> :
-        <Pending label={preview.progress === undefined ? "正在读取媒体" : `正在读取视频 ${preview.progress}%`} />}
+        <Pending label={media.kind === "video" ? "正在连接视频流…" : "正在读取图片…"} />}
     </View>
   </Dialog>;
 }

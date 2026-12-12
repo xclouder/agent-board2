@@ -278,7 +278,7 @@ function ImageCanvas({ image }: { image: ChatImage }) {
 
 const styles = StyleSheet.create({
   draftThumbnail: { width: 62, height: 62 },
-  transcriptThumbnail: { width: 200, height: 150, maxWidth: "100%", overflow: "hidden", borderRadius: 12,
+  transcriptThumbnail: { width: 120, height: 90, maxWidth: "100%", overflow: "hidden", borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth, borderColor: "#e8e8e8", backgroundColor: "#f4f4f4" },
   draftImage: { overflow: "hidden", borderRadius: 12, backgroundColor: "#edf0f2" },
   remove: { position: "absolute", top: -4, right: -4, width: 29, height: 29, borderRadius: 15,

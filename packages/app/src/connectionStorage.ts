@@ -9,6 +9,7 @@ export interface WorkspaceDownload {
 }
 
 export interface DesktopBridge {
+  video?: import("./workspaceVideo").VideoBridge;
   localConnection(): Promise<Connection>;
   relaySettings(settings?: RelaySettings): Promise<RelayStatus>;
   takePairingLink(): Promise<string | undefined>;

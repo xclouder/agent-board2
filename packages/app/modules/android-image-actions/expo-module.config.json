@@ -1,4 +1,4 @@
 {
   "platforms": ["android"],
-  "android": { "modules": ["app.agentboard2.images.AndroidImageActionsModule"] }
+  "android": { "modules": ["app.agentboard2.images.AndroidImageActionsModule", "app.agentboard2.images.WorkspaceVideoModule"] }
 }

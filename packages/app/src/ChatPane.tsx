@@ -51,7 +51,7 @@ import { DesktopChatToast } from "./DesktopChatToast";
 import { createChatFileLookup } from "./desktopChatFileLookup";
 import { copyChatText, reserveClipboardWrite } from "./chatWorkspaceClipboard";
 import { attachedChatImage, chatMessageImages, type ChatGalleryImage } from "./chatImageEntries";
-import { ChatMediaContext, ChatMediaPreview } from "./ChatMediaPreview";
+import { ChatMediaContext, ChatMediaPreview, ChatThumbnailContext } from "./ChatMediaPreview";
 import { chatMedia, type ChatMedia } from "./chatMedia";
 import { copyMarkdownMathSelection } from "./chatMathSelection";
 import { insertDictationText, type DictationAnchor } from "./dictationText";
@@ -92,7 +92,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   retainQueueEditor?(taskId: string, editing: boolean): void;
   queueEditorMove?: QueueEditorMove & { arrived(): void };
   focusRequest?: { complete(): void };
-  phoneNavigation?: { workspace: string; tabs: number; codeWrapChoices: Set<string>; back(): void; openTabs(): void; switchTab(direction: -1 | 1): void };
+  phoneNavigation?: { workspace: string; tabs: number; unread: boolean; codeWrapChoices: Set<string>; back(): void; openTabs(): void; switchTab(direction: -1 | 1): void };
   desktopWorkspace?: DesktopChatWorkspaceTarget;
   openSource?(target: ChatFileTarget): void;
   openBrowser?: OpenChatBrowser;
@@ -334,6 +334,13 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     },
   }), []);
   const client = () => calls.current.clientFor(machine.key);
+  const loadThumbnail = useCallback(async (path: string) => {
+    const within = chatWorkspaceFilePath(path, task.cwd);
+    if (!within) throw new Error("图片不在工作区内");
+    const image = await calls.current.clientFor(machine.key).call("chat.image", { taskId: task.id, path: within.path });
+    if (image.kind !== "image") throw new Error("无法预览图片");
+    return `data:${image.mimeType};base64,${image.data}`;
+  }, [machine.key, task.id, task.cwd]);
   const githubPreviews = desktopLayout && visible && online && machine.snapshot?.capabilities?.chatGitHubLinkPreview === true;
   const [gitHubSource, setGitHubSource] = useState<{ scope: string; repository: GitHubLinkRepository | null }>();
   const gitHubScope = `${currentConnection}/${task.cwd}`;
@@ -1910,6 +1917,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       <Pressable accessibilityRole="button" accessibilityLabel={`会话页签，${phoneNavigation.tabs} 条`} style={styles.phoneTabsHit}
         onPress={phoneNavigation.openTabs}>
         <View style={styles.phoneTabsCount}><Text style={styles.phoneTabsText}>{phoneNavigation.tabs}</Text></View>
+        {phoneNavigation.unread && <View accessibilityLabel="未读消息" style={styles.phoneUnreadDot} />}
       </Pressable>
     </View> : desktopLayout ? <View style={styles.paneActions} testID="desktop-chat-pane-actions">
       <ComposerIconButton compact icon="search" label="查找消息" onPress={find ? closeDesktopFind : openDesktopFind} />
@@ -2630,12 +2638,14 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     </Dialog>)}
     </>}
   </View>;
-  return <ChatMediaContext.Provider value={setMediaPreview}>{phoneLayout || terminalChatShown ? content :
+  return <ChatThumbnailContext.Provider value={visible && online ? loadThumbnail : undefined}>
+    <ChatMediaContext.Provider value={setMediaPreview}>{phoneLayout || terminalChatShown ? content :
     <DesktopChatImageGallery visible={visible} images={desktopImages}
     loadFile={async (path) => {
       if (!machine.snapshot?.capabilities?.chatImages) throw new Error("当前主机不支持正文图片预览");
       return client().call("chat.image", { taskId: task.id, path });
-    }}>{content}</DesktopChatImageGallery>}</ChatMediaContext.Provider>;
+    }}>{content}</DesktopChatImageGallery>}</ChatMediaContext.Provider>
+  </ChatThumbnailContext.Provider>;
 }
 
 function AddRow({ icon, title, disabled, onPress }: {
@@ -2680,6 +2690,7 @@ const styles = StyleSheet.create({
   phoneTitleRow: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "100%" },
   phoneTitle: { color: "#171717", flexShrink: 1, fontSize: 16, fontWeight: "600" },
   phoneTabsHit: { width: 36, height: 36, borderRadius: 18, backgroundColor: "#f3f3f3", alignItems: "center", justifyContent: "center" },
+  phoneUnreadDot: { position: "absolute", right: 1, top: 1, width: 9, height: 9, borderRadius: 5, backgroundColor: palette.accent },
   phoneTabsCount: { minWidth: 20, height: 19, paddingHorizontal: 3, borderWidth: 1.5, borderColor: "#171717",
     borderRadius: 5, alignItems: "center", justifyContent: "center" },
   phoneTabsText: { fontSize: 11, fontWeight: "700", color: palette.ink, includeFontPadding: false },

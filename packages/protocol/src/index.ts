@@ -94,6 +94,7 @@ export interface Task {
   stage: Stage;
   providerId?: string;
   active: boolean;
+  lastChatMessageId?: string;
   activeChatTurn?: string;
   turnStopping?: boolean;
   pendingRewindMessageId?: string;
