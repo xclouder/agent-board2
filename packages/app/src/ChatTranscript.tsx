@@ -267,7 +267,9 @@ export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageM
         }
         case "table_open": {
           if (!nativeChat) {
-            nodes.push(<ScrollView key={key} horizontal style={Platform.OS === "android" && styles.horizontalMarkdown}><View style={styles.table}>{blocks()}</View></ScrollView>);
+            nodes.push(<ScrollView key={key} horizontal nestedScrollEnabled style={styles.tableViewport}>
+              <View style={styles.table}>{blocks()}</View>
+            </ScrollView>);
             break;
           }
           const { rows, end } = readAndroidMarkdownTable(tokens, index);
@@ -275,9 +277,10 @@ export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageM
           const cellFont = fontSize * 15 / 17;
           const widths = androidTableColumnWidths(rows, cellFont);
           if (!widths.length) break;
-          nodes.push(<ScrollView key={key} horizontal nestedScrollEnabled showsHorizontalScrollIndicator={nativeChat.desktop === true}
-            style={styles.horizontalMarkdown} contentContainerStyle={styles.chatTableContent}>
-            <View style={[styles.chatTable, nativeChat.desktop && styles.desktopTable]}>
+          const tableWidth = widths.reduce((total, width) => total + width, 0) + 2 * StyleSheet.hairlineWidth;
+          nodes.push(<ScrollView key={key} horizontal nestedScrollEnabled showsHorizontalScrollIndicator
+            keyboardShouldPersistTaps="handled" style={styles.tableViewport} contentContainerStyle={styles.chatTableContent}>
+            <View style={[styles.chatTable, { minWidth: tableWidth }, nativeChat.desktop && styles.desktopTable]}>
               {rows.map((row, rowIndex) => <View key={rowIndex} style={styles.tableRow}>
                 {widths.map((width, column) => <ChatFindText key={column} enabled={nativeChat.desktop}><Text selectable style={[styles.chatCell,
                   rowIndex === 0 && styles.chatTableHeader, nativeChat.desktop && styles.desktopTableCell,
@@ -799,7 +802,8 @@ const styles = StyleSheet.create({
   chatQuote: { borderLeftWidth: 2, borderColor: "#dedede", backgroundColor: "#f8f8f8", borderTopRightRadius: 16,
     borderBottomRightRadius: 16, paddingHorizontal: 12, paddingVertical: 8, gap: 7 },
   chatQuoteText: { color: "#555" },
-  chatTableContent: { minWidth: "100%" },
+  tableViewport: { flexGrow: 0, minWidth: 0, width: "100%" },
+  chatTableContent: { flexGrow: 1 },
   chatTable: { flexGrow: 1, borderWidth: StyleSheet.hairlineWidth, borderColor: "#d8d8d8", borderRadius: 16,
     backgroundColor: "#f8f8f8", overflow: "hidden" },
   chatCell: { flexGrow: 1, flexShrink: 0, color: "#1a1a1a", paddingHorizontal: 8, paddingVertical: 5,

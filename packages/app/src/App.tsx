@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } fr
 import { BackHandler, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions, type PressableProps } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { pairingLinkPrefix, relayGroupLinkPrefix, type Project, type Task } from "@agentboard2/protocol";
-import { canChat, ChatWorkspace, preferredProvider } from "./ChatWorkspace";
+import { ChatWorkspace } from "./ChatWorkspace";
 import { ComposerIcon } from "./ComposerIcons";
 import { desktopBridge } from "./connectionStorage";
 import { BackgroundDictationStatus } from "./DesktopDictation";
-import { BoardForm, ChoiceList, type FormName } from "./forms";
+import { BoardForm, useTaskExecution, type FormName } from "./forms";
 import { ProjectDrawer } from "./ProjectDrawer";
 import { SettingsPanel, useReleaseUpdates } from "./SettingsPanel";
 import { SidebarAction } from "./SidebarAction";
@@ -254,9 +254,13 @@ function Workspace() {
         </View>
         {scopedProject && <Button label="新建任务" onPress={() => openForm("task")}>{compact ? "＋ 任务" : "＋ 新建任务"}</Button>}
       </View>}
-      {(updates.show || updates.state.kind === "downloaded") && <View style={styles.updateNotice}>
-        <Text style={styles.summary}>AgentBoard2 {updates.state.version} 可用</Text>
-        <Button onPress={() => setSettings("updates")}>查看更新</Button>
+      {(updates.show || updates.state.kind === "downloaded" || Platform.OS === "android" && updates.state.kind === "downloading") && <View style={styles.updateNotice}>
+        <Text style={styles.summary}>AgentBoard2 {updates.state.version}
+          {updates.state.kind === "downloading" ? updates.state.percent === undefined ? " 正在下载" : ` 下载中 ${updates.state.percent}%` : " 可用"}
+        </Text>
+        {Platform.OS === "android" && updates.state.apk && updates.state.kind !== "downloading" ?
+          <Button onPress={() => void updates.open()}>{updates.state.kind === "downloaded" ? "安装更新" : "下载并安装"}</Button> :
+          <Button onPress={() => setSettings("updates")}>查看更新</Button>}
         {updates.show && <Button kind="ghost" onPress={updates.dismiss}>稍后</Button>}
       </View>}
       {Platform.OS === "web" && <BackgroundDictationStatus />}
@@ -330,7 +334,7 @@ function Workspace() {
     {taskAction && <TaskActionDialog action={taskAction} fleet={fleet} close={() => setTaskAction(undefined)} />}
     {selection && <TodoDetail key={`${selection.machine}/${selection.task}`} selection={selection}
       fleet={fleet} close={() => setSelection(undefined)} openChat={(task) => openChat(selection.machine, task)} />}
-    {form && <BoardForm key={`${form}:${pairingLink ?? ""}`} kind={form} fleet={fleet} machine={scopedMachine} project={scopedProject}
+    {form && <BoardForm key={`${form}:${pairingLink ?? ""}`} kind={form} openChat={openChat} fleet={fleet} machine={scopedMachine} project={scopedProject}
       pairingLink={pairingLink} close={() => { setForm(undefined); setPairingLink(undefined); }} />}
     {settings && <SettingsPanel key={settings} fleet={fleet} close={() => setSettings(undefined)}
       connect={() => { setSettings(undefined); openForm("relay"); }}
@@ -431,15 +435,15 @@ function TaskActionDialog({ action, fleet, close }: {
   return <Dialog title={editing ? "编辑任务" : "删除任务"} close={() => { if (!busy) close(); }} confirmation={!editing}>
     {editing ? <>
       <Field label="任务描述" value={description} onChange={setDescription} multiline />
-      <Field label="任务标题" value={title} onChange={setTitle} />
+      <Field label={task.stage === "todo" ? "任务标记（可选）" : "任务标记"} value={title} onChange={setTitle} />
     </> : <>
-      <Text style={styles.cardTitle}>{task.title}</Text>
+      <Text style={styles.cardTitle}>{task.title || "未标记任务"}</Text>
       <Text style={styles.cardDescription}>将删除此任务及其在看板中的对话记录。</Text>
     </>}
     <ErrorText error={error} />
     <View style={styles.removeActions}>
       <Button disabled={busy} onPress={close}>取消</Button>
-      <Button kind="primary" disabled={busy || (editing && (!title.trim() || !description.trim()))}
+      <Button kind="primary" disabled={busy || (editing && ((task.stage !== "todo" && !title.trim()) || !description.trim()))}
         onPress={() => void submit()}>{editing ? "保存修改" : "确认删除"}</Button>
     </View>
   </Dialog>;
@@ -453,10 +457,10 @@ function TaskCard({ item: { task, machine, project }, open, act }: {
     { label: "编辑", run: () => act("edit") },
     { label: "删除", run: () => act("delete"), destructive: true },
   ] : undefined;
-  return <ContextMenuButton options={options} accessibilityLabel={task.title} onPress={open}
+  return <ContextMenuButton options={options} accessibilityLabel={task.title || task.description} onPress={open}
     style={({ pressed }) => [styles.card, pressed && { backgroundColor: palette.accentSoft }]}>
     <Text style={styles.cardScope} numberOfLines={1}>{[machine.name, project?.name].filter(Boolean).join(" / ")}</Text>
-    <Text style={styles.cardTitle} numberOfLines={2}>{task.title}</Text>
+    <Text style={styles.cardTitle} numberOfLines={2}>{task.title || "未标记任务"}</Text>
     <Text style={styles.cardDescription} numberOfLines={2}>{task.description}</Text>
     <View style={styles.cardFooter}>
       {provider ? <Text style={styles.providerTag}>{provider.name}</Text> : <View />}
@@ -471,36 +475,33 @@ function TodoDetail({ selection, close, fleet, openChat }: {
 }) {
   const machine = fleet.machines.find(({ key }) => key === selection.machine);
   const task = machine?.snapshot?.tasks.find(({ id }) => id === selection.task);
-  const providers = machine?.snapshot?.providers.filter(canChat) ?? [];
-  const [provider, setProvider] = useState("");
-  const selected = providers.find(({ id }) => id === provider)?.id ?? (machine && preferredProvider(machine)?.id);
+  const { fields, execution } = useTaskExecution(fleet, machine, task);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   if (!task || !machine) return null;
   const project = machine.snapshot?.projects.find((item) => item.id === task.projectId);
   async function start() {
-    if (!selected || !task || !machine) return;
+    if (!execution || !task || !machine) return;
     setBusy(true);
     setError(undefined);
     try {
       const client = fleet.clientFor(machine.key);
-      await client.call("task.start", { taskId: task.id, providerId: selected });
-      openChat(task);
+      openChat(await client.call("task.start", { taskId: task.id, ...execution, options: execution.options ?? null }));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
       setBusy(false);
     }
   }
-  return <Dialog title={task.title} close={close}>
-    <Text style={styles.cardScope}>{[machine.name, project?.name].filter(Boolean).join(" / ")}</Text>
-    <Text selectable style={styles.cardDescription}>{task.description}</Text>
-    <Text selectable style={styles.cardScope}>{task.cwd}</Text>
-    <Text style={styles.cardScope}>选择 Provider</Text>
-    <ChoiceList options={providers.map(({ id, name }) => ({ id, label: name }))}
-      selected={selected ?? ""} onChange={setProvider} />
+  return <Dialog title={task.title || "启动待办"} close={close}>
+    <ScrollView style={{ flexShrink: 1, maxHeight: 470 }} contentContainerStyle={{ gap: 10 }}>
+      <Text style={styles.cardScope}>{[machine.name, project?.name].filter(Boolean).join(" / ")}</Text>
+      <Text selectable style={styles.cardDescription}>{task.description}</Text>
+      <Text selectable style={styles.cardScope}>{task.cwd}</Text>
+      {fields}
+    </ScrollView>
     <ErrorText error={error} />
-    <Button kind="primary" disabled={machine.status !== "online" || busy || !selected}
+    <Button kind="primary" disabled={machine.status !== "online" || busy || !execution}
       onPress={() => void start()}>启动任务</Button>
   </Dialog>;
 }

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,6 +17,57 @@ const fixture = resolve("tests/fixtures/agent.mjs");
 const temp: string[] = [];
 const daemons: Array<Awaited<ReturnType<typeof startDaemon>>> = [];
 const clients: BoardClient[] = [];
+
+test("creates projects only inside the selected host parent and persists it across restarts", async () => {
+  const home = scratch();
+  const daemon = await start({ home });
+  const client = await connect(daemon.connection.direct);
+  const other = await connect((await start()).connection.direct);
+  const original = (await other.call("board.get", {})).projectParent;
+  expect(original).toBe(join(homedir(), "AgentBoardProjects"));
+  await expect(client.call("project.setParent", { path: "../relative" })).rejects.toThrow("绝对路径");
+  const parent = await client.call("project.setParent", { path: scratch() });
+  expect((await other.call("board.get", {})).projectParent).toBe(original);
+  client.close();
+  await daemon.close();
+  const restored = await connect((await start({ home })).connection.direct);
+  expect((await restored.call("board.get", {})).projectParent).toBe(parent);
+  for (const name of [".", "..", "../escape", "a\\b", "D:folder", "NUL.txt", "folder."]) {
+    await expect(restored.call("project.create", { name, parent })).rejects.toThrow("项目名");
+  }
+  await expect(restored.call("project.create", { name: "stale", parent: scratch() })).rejects.toThrow("已更改");
+  const name = "新项目 demo";
+  const project = await restored.call("project.create", { name, parent });
+  expect(project.path).toBe(join(parent, name));
+  expect(readdirSync(project.path)).toEqual([]);
+  writeFileSync(join(project.path, "keep.txt"), "keep");
+  await expect(restored.call("project.create", { name, parent })).rejects.toThrow("同名目录已存在");
+  expect(readFileSync(join(project.path, "keep.txt"), "utf8")).toBe("keep");
+  expect((await restored.call("board.get", {})).projects).toEqual([project]);
+});
+
+test("generates the task mark from the latest brief and sends the saved model, effort and speed", async () => {
+  const daemon = await start();
+  const client = await connect(daemon.connection.direct);
+  const project = await client.call("project.add", { path: scratch() });
+  const providerId = "codex";
+  await client.call("provider.set", { providerId, config: {
+    command: process.execPath, args: [fixture, providerId], env: { FIXTURE_TASK_OPTIONS: "1" },
+  } });
+  const catalog = await client.call("provider.models", { providerId });
+  expect(catalog.settings?.["fixture-model"]).toMatchObject({ efforts: ["high"], fast: false });
+  expect(catalog.settings?.["fixture-alternate"]).toMatchObject({ efforts: ["low"], fast: true });
+  const task = await client.call("task.create", { projectId: project.id, description: "Draft",
+    execution: { providerId, options: { model: "fixture-alternate", effort: "low", speed: "priority" } } });
+  expect(task.title).toBe("");
+  await client.call("task.update", { taskId: task.id, title: "", description: "生成日报\n列出详情" });
+  const started = await client.call("task.start", { taskId: task.id, providerId });
+  expect(started.title).toBe("生成日报");
+  await waitTask(client, task.id, "running");
+  expect(JSON.parse(readFileSync(join(project.path, ".task-options"), "utf8"))).toMatchObject({
+    model: "fixture-alternate", effort: "low", serviceTier: "priority",
+  });
+});
 
 test("edits and deletes board tasks while protecting live execution and standalone chats", async () => {
   const home = scratch();

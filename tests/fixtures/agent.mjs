@@ -203,7 +203,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "model/list": {
       const catalog = { data: [{ model: "fixture-model", displayName: "Fixture model", isDefault: true,
         supportedReasoningEfforts: [{ reasoningEffort: "high" }] },
-      { model: "fixture-alternate", displayName: "Fixture alternate", supportedReasoningEfforts: [{ reasoningEffort: "low" }] }] };
+      { model: "fixture-alternate", displayName: "Fixture alternate", serviceTiers: [{ id: "priority" }], supportedReasoningEfforts: [{ reasoningEffort: "low" }] }] };
       if (process.env.FIXTURE_LAZY_CODEX_ROLLOUT === "1") {
         writeFileSync(join(process.cwd(), ".agentboard-fixture-model-query"), sessionId ?? "");
         setTimeout(() => respond(id, catalog), 750);
@@ -282,6 +282,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       turnId = randomUUID();
       if (codex) {
         saveTurns(sessionId, [...readTurns(sessionId), turnId]);
+        if (process.env.FIXTURE_TASK_OPTIONS) writeFileSync(".task-options", JSON.stringify(params));
         if (process.env.FIXTURE_LAZY_CODEX_ROLLOUT === "1") {
           writeFileSync(join(process.cwd(), ".agentboard-fixture-turn-model"), params.model ?? "");
         }

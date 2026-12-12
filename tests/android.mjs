@@ -10,7 +10,7 @@ import { createPairingLink } from "@agentboard2/protocol";
 import { startDaemon } from "@agentboard2/daemon";
 
 const appVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
-const apk = resolve(process.env.AGENTBOARD2_TEST_APK ?? "artifacts/AgentBoard2-android.apk");
+const apk = resolve(process.env.AGENTBOARD2_TEST_APK ?? `artifacts/AgentBoard2-android-${appVersion}.apk`);
 const relay = process.env.AGENTBOARD2_TEST_RELAY;
 const androidRelay = process.env.AGENTBOARD2_TEST_ANDROID_RELAY;
 assert.ok(relay && androidRelay, "Set AGENTBOARD2_TEST_RELAY and AGENTBOARD2_TEST_ANDROID_RELAY");
@@ -198,8 +198,8 @@ try {
 
   await tap("会话与任务");
   await tap("新建任务");
-  await fill("任务标题", taskTitle);
-  await fill("任务描述", `Run only this PowerShell command and submit for review: Set-Content android-relay-check.txt ${marker}`);
+  await fill("任务标记（可选）", taskTitle);
+  await fill("任务详情", `Run only this PowerShell command and submit for review: Set-Content android-relay-check.txt ${marker}`);
   await tap("加入待办");
   const queued = await until(async () =>
     (await pc.call("board.get", {})).tasks.find((task) => task.title === taskTitle),

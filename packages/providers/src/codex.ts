@@ -191,11 +191,25 @@ function codexModelChoices(models: Record<string, unknown>[]): AgentOption["choi
     ? [{ id: row.model, label: String(row.displayName ?? row.model) }] : []);
 }
 
+function modelSettings(row: Record<string, unknown>) {
+  const efforts = Array.isArray(row.supportedReasoningEfforts)
+    ? row.supportedReasoningEfforts.map(record).flatMap(({ reasoningEffort }) =>
+      typeof reasoningEffort === "string" ? [reasoningEffort] : []) : [];
+  const fast = (Array.isArray(row.serviceTiers) && row.serviceTiers.some((tier) => record(tier).id === "priority")) ||
+    (Array.isArray(row.additionalSpeedTiers) && row.additionalSpeedTiers.includes("fast"));
+  return { efforts, fast, defaultEffort: typeof row.defaultReasoningEffort === "string" ? row.defaultReasoningEffort : undefined };
+}
+
 export async function listCodexModels(launch: Launch, signal: AbortSignal) {
   const rpc = new JsonRpcProcess(launch, false, signal);
   try {
     await initializeCodex(rpc);
-    return { choices: codexModelChoices(await codexModelRows(rpc, 8000)) };
+    const models = await codexModelRows(rpc, 8000);
+    const defaultModel = models.find((row) => row.isDefault === true)?.model;
+    return {
+      choices: codexModelChoices(models), defaultModel: typeof defaultModel === "string" ? defaultModel : undefined,
+      settings: Object.fromEntries(models.filter((row) => typeof row.model === "string").map((row) => [row.model, modelSettings(row)])),
+    };
   } finally { await rpc.close(); }
 }
 
@@ -254,6 +268,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
     let planAvailable = false;
     let checkedGoal = false;
     let checkedUsageAt = 0;
+    let selectedSpeed: string | undefined;
     let selectedModel = typeof response.model === "string" ? response.model : undefined;
     let selectedEffort = typeof response.reasoningEffort === "string" ? response.reasoningEffort : undefined;
     let models: Record<string, unknown>[] = [];
@@ -264,14 +279,16 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
     let interrupted = false;
     function updateOptions() {
       const chosen = models.find((row) => row.model === selectedModel || row.id === selectedModel);
-      const efforts = Array.isArray(chosen?.supportedReasoningEfforts) ? chosen.supportedReasoningEfforts.map(record) : [];
+      const { efforts, fast } = modelSettings(chosen ?? {});
       controls.options = [{
         id: "model", label: "模型", current: selectedModel,
         choices: codexModelChoices(models),
       }, {
         id: "effort", label: "推理强度", current: selectedEffort,
-        choices: efforts.flatMap((row) => typeof row.reasoningEffort === "string"
-          ? [{ id: row.reasoningEffort, label: row.reasoningEffort }] : []),
+        choices: efforts.map((id) => ({ id, label: id })),
+      }, {
+        id: "speed", label: "Fast", current: selectedSpeed,
+        choices: fast ? [{ id: "default", label: "关闭" }, { id: "priority", label: "开启" }] : [],
       }].filter((option) => option.choices.length);
       if (planAvailable && selectedModel) controls.options.push({
         id: "interactionMode", label: "交互模式", current: selectedMode,
@@ -351,7 +368,9 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         if (option === "model") {
           selectedModel = value;
           selectedEffort = undefined;
-        } else if (option === "interactionMode") selectedMode = value;
+          selectedSpeed = undefined;
+        } else if (option === "speed") selectedSpeed = value;
+        else if (option === "interactionMode") selectedMode = value;
         else selectedEffort = value;
         updateOptions();
         return structuredClone(controls);
@@ -593,6 +612,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
             ],
             ...(selectedModel ? { model: selectedModel } : {}),
             ...(selectedEffort ? { effort: selectedEffort } : {}),
+            ...(selectedSpeed && { serviceTier: selectedSpeed === "priority" ? "priority" : null }),
             ...(planAvailable && selectedModel && { collaborationMode: {
               mode: selectedMode, settings: { model: selectedModel, reasoning_effort: selectedEffort ?? null, developer_instructions: null },
             } }),

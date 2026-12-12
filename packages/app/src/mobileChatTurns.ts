@@ -9,6 +9,7 @@ export type MobileChatTurn = {
   outcome?: NonNullable<Message["turnEnd"]>["state"];
   working: boolean;
   beforeCompaction?: boolean;
+  replyId?: string;
   details: MobileChatMessage[];
   desktopDetails?: readonly (MobileChatMessage | DesktopChatWorkRun)[];
   turnDiff?: ChatTurnDiff;
@@ -29,7 +30,11 @@ export function markMobileFork(rows: MobileChatRow[], fork: NonNullable<Task["fo
   if (!fork.throughMessageId) return [marker, ...rows];
   const index = rows.findIndex((row) => row.id === fork.throughMessageId ||
     chatRowMessages(row).some(({ id }) => id === fork.throughMessageId));
-  if (index >= 0) rows.splice(index + 1, 0, marker);
+  if (index >= 0) {
+    const next = rows[index + 1];
+    const hasFooter = next && isChatTurn(next) && next.replyId === fork.throughMessageId;
+    rows.splice(index + (hasFooter ? 2 : 1), 0, marker);
+  }
   return rows;
 }
 
@@ -163,10 +168,13 @@ export function mobileChatRows(messages: readonly Message[], active: boolean, {
     const folded = new Set(details);
     const desktopDetails = desktopFooters && details.length ? desktopChatWorkRuns(parentEntries).filter((row) =>
       isDesktopChatWorkRun(row) ? row.work.every((entry) => folded.has(entry)) : folded.has(row)) : undefined;
-    rows.push({ id: `turn:${start.id}`, startedAt, working, elapsedSeconds, outcome, details, desktopDetails,
-      beforeCompaction: isChatCompactionBoundary(visible[0]?.timeline),
-      ...(!visible.length && turnDiff && { turnDiff }) });
+    const replyId = !working && answer ? answer.id : undefined;
+    const status: MobileChatTurn = { id: `turn:${start.id}`, startedAt, working, elapsedSeconds, outcome, details, desktopDetails,
+      replyId, beforeCompaction: !replyId && isChatCompactionBoundary(visible[0]?.timeline),
+      ...(!visible.length && turnDiff && { turnDiff }) };
+    if (!replyId) rows.push(status);
     publish(visible);
+    if (replyId) rows.push(status);
   }
 
   return rows;

@@ -1,9 +1,10 @@
-import { useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import type { Project } from "@agentboard2/protocol";
+import { useEffect, useState } from "react";
+import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import type { Params, Project, Results, Task } from "@agentboard2/protocol";
 import type { Machine } from "./useFleet";
 import { desktopBridge } from "./connectionStorage";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
+import { ProjectPicker, ProjectRow } from "./ProjectPicker";
 import { PairingEditor } from "./PairingEditor";
 
 export type FormName = "task" | "project" | "relay";
@@ -23,24 +24,113 @@ export function ChoiceList({ options, selected, onChange }: {
   </View>;
 }
 
-function ProjectSelector({ projects, id, setId }: { projects: Project[]; id: string; setId(id: string): void }) {
-  return <ChoiceList selected={id} onChange={setId} options={projects.map(({ id, name }) => ({ id, label: name }))} />;
+export function canChat(provider: NonNullable<Machine["snapshot"]>["providers"][number]) {
+  return provider.enabled && provider.detection?.chat !== false;
 }
 
-export function BoardForm({ kind, fleet, machine: requested, project, close, pairingLink }: {
-  kind: FormName; fleet: Fleet; machine?: Machine; project?: Project; close(): void; pairingLink?: string;
+export function preferredProvider(machine: Machine) {
+  const available = machine.snapshot?.providers.filter(canChat) ?? [];
+  return available.find((provider) => provider.default) ??
+    available.find((provider) => provider.detection?.installed) ?? available[0];
+}
+
+export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task) {
+  const providers = machine?.snapshot?.providers.filter(canChat) ?? [];
+  const [provider, setProvider] = useState(task?.providerId);
+  const providerId = providers.find(({ id }) => id === provider)?.id ?? (machine && preferredProvider(machine)?.id);
+  const [model, setModel] = useState(task?.selectedOptions?.model);
+  const [effort, setEffort] = useState(task?.selectedOptions?.effort);
+  const [fast, setFast] = useState(task?.selectedOptions?.speed === "priority");
+  const [catalog, setCatalog] = useState<Results["provider.models"]>();
+  const [error, setError] = useState<string>();
+  const [retry, setRetry] = useState(0);
+  const supported = machine?.snapshot?.capabilities?.taskSettings;
+  const client = machine?.status === "online" && supported ? fleet.clientFor(machine.key) : undefined;
+  useEffect(() => {
+    setCatalog(undefined);
+    setError(undefined);
+    if (!client || !providerId) return;
+    let cancelled = false;
+    void client.call("provider.models", { providerId }).then(
+      (result) => { if (!cancelled) setCatalog(result); },
+      (failure) => { if (!cancelled) setError(failure.message); },
+    );
+    return () => { cancelled = true; };
+  }, [client, providerId, retry]);
+
+  const choices = catalog?.choices ?? [];
+  const selected = choices.find(({ id }) => id === model)?.id ??
+    choices.find(({ id }) => id === (catalog?.current ?? catalog?.defaultModel))?.id ?? choices[0]?.id;
+  const settings = selected ? catalog?.settings?.[selected] : undefined;
+  const efforts = settings?.efforts ?? [];
+  const intensity = [effort, settings?.defaultEffort].find((id) => id && efforts.includes(id)) ?? efforts[0];
+  const execution: Params<"task.create">["execution"] = providerId && (!supported || catalog) ? {
+    providerId, options: selected ? {
+      model: selected, effort: intensity, speed: settings?.fast ? fast ? "priority" : "default" : undefined,
+    } : undefined,
+  } : undefined;
+  function changeModel(id?: string) {
+    setModel(id);
+    setEffort(undefined);
+    setFast(false);
+  }
+  const fields = <>
+    <Text style={style.choiceLabel}>Provider</Text>
+    <ChoiceList options={providers.map(({ id, name }) => ({ id, label: name }))} selected={providerId ?? ""}
+      onChange={(id) => {
+        if (id === providerId) return;
+        setCatalog(undefined);
+        setProvider(id);
+        changeModel();
+      }} />
+    {!providerId ? <Text style={style.hint}>请先启用可用的 Provider</Text>
+      : !supported ? <Text style={style.hint}>升级主机后可设置模型、推理强度和 Fast。</Text>
+      : error ? <>
+        <ErrorText error={error} />
+        <Button onPress={() => setRetry(retry + 1)}>重新加载模型</Button>
+        <Button onPress={() => { setError(undefined); setCatalog({ choices: [] }); }}>使用 Provider 默认模型</Button>
+      </>
+      : !catalog ? <Text style={style.hint}>正在加载模型…</Text>
+      : !selected ? <Text style={style.hint}>使用 Provider 默认模型</Text> : <>
+        <Text style={style.choiceLabel}>模型</Text>
+        <ChoiceList options={choices} selected={selected} onChange={(id) => { if (id !== selected) changeModel(id); }} />
+        {!!intensity && <>
+          <Text style={style.choiceLabel}>推理强度</Text>
+          <ChoiceList options={efforts.map((id) => ({ id, label: id }))} selected={intensity} onChange={setEffort} />
+        </>}
+        {settings?.fast && <View style={style.row}>
+          <Text style={style.choiceLabel}>Fast</Text>
+          <Switch accessibilityLabel="Fast" value={fast} onValueChange={setFast} />
+        </View>}
+      </>}
+  </>;
+  function reset() {
+    setProvider(undefined);
+    setCatalog(undefined);
+    changeModel();
+  }
+  return { execution, fields, reset };
+}
+
+export function BoardForm({ kind, fleet, machine: requested, project, close, pairingLink, openChat }: {
+  kind: FormName; fleet: Fleet; machine?: Machine; project?: Project; close(): void; pairingLink?: string; openChat(machine: string, task: Task): void;
 }) {
   const online = fleet.machines.filter((machine) => machine.status === "online");
   const [key, setKey] = useState((requested?.status === "online" ? requested : online[0])?.key ?? "");
   const machine = online.find((item) => item.key === key);
   const [projectId, setProjectId] = useState(project?.id ?? "");
+  const [picking, setPicking] = useState(false);
   const projects = machine?.snapshot?.projects ?? [];
-  const selectedProject = projects.find((item) => item.id === projectId) ?? projects[0];
+  const selectedProject = projectId ? projects.find((item) => item.id === projectId) : projects[0];
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [path, setPath] = useState("");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [configured, setConfigured] = useState(false);
+  const { fields, execution, reset } = useTaskExecution(fleet, configured ? machine : undefined);
+  const canSave = !busy && !!selectedProject && !!body.trim();
   const labels = { task: "新建任务", project: "添加项目", relay: "连接远程机器" };
 
   async function run(action: () => Promise<unknown> | unknown) {
@@ -60,25 +150,65 @@ export function BoardForm({ kind, fleet, machine: requested, project, close, pai
     }
   }
 
-  return <Dialog title={labels[kind]} close={close}>
+  const machines = online.length ? <ChoiceList selected={key} onChange={(next) => {
+    if (key === next) return;
+    reset();
+    setKey(next);
+    setProjectId("");
+    setPath("");
+  }} options={online.map(({ key, name }) => ({ id: key, label: name }))} />
+    : <Text style={style.hint}>连接机器后可以在这里配置项目、任务和 Provider。</Text>;
+
+  async function save(start: boolean) {
+    if (!machine || !selectedProject || (start && !execution)) return;
+    const client = fleet.clientFor(key);
+    const supported = machine.snapshot?.capabilities?.taskSettings;
+    const task = await client.call("task.create", {
+      projectId: selectedProject.id, title: title.trim() || (supported ? undefined : Array.from(body.trim()).slice(0, 70).join("")),
+      description: body, cwd: path.trim() || undefined, execution: supported ? execution : undefined,
+    });
+    if (start && execution) {
+      try {
+        openChat(key, await client.call("task.start", { taskId: task.id, ...execution }));
+      } catch (failure) {
+        setBody("");
+        throw new Error(`任务已加入待办，请在看板查看。启动失败：${failure instanceof Error ? failure.message : failure}`);
+      }
+    }
+  }
+
+  if (picking && machine) return <ProjectPicker machine={machine} client={fleet.connectedClient(key)}
+    selected={selectedProject?.id} close={() => setPicking(false)} choose={(next) => {
+      if (selectedProject?.id !== next.id) setPath("");
+      setProjectId(next.id);
+      setPicking(false);
+    }} />;
+
+  return <Dialog title={labels[kind]} close={() => { if (!busy) close(); }}>
     <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 470, flexGrow: 0, flexShrink: 1 }} contentContainerStyle={{ gap: 12 }}>
-      {kind !== "relay" && (
-        online.length ? <ChoiceList selected={key} onChange={setKey}
-          options={online.map(({ key, name }) => ({ id: key, label: name }))} />
-        : <Text style={style.hint}>连接机器后可以在这里配置项目、任务和 Provider。</Text>
-      )}
-      {kind === "task" && machine && <>
-        <ProjectSelector projects={projects} id={selectedProject?.id ?? ""} setId={setProjectId} />
-        {!selectedProject && <Text style={style.hint}>先在这台机器添加一个项目。</Text>}
-        <Field label="任务标题" value={title} onChange={setTitle} placeholder="例如：修复导出报表的日期格式" />
-        <Field label="任务描述" value={body} onChange={setBody} multiline placeholder="描述目标与验收条件" />
-        <Field label="已有 Git worktree（可选）" value={path} onChange={setPath} placeholder="默认使用项目目录" />
-        <Button kind="primary" disabled={busy || !selectedProject || !title.trim() || !body.trim()} onPress={() => {
-          if (!selectedProject) return;
-          void run(() => fleet.clientFor(key).call("task.create", {
-            projectId: selectedProject.id, title, description: body, cwd: path.trim() || undefined,
-          }));
-        }}>加入待办</Button>
+      {kind === "project" && machines}
+      {kind === "task" && <>
+        <View style={style.section}>
+          <Text style={style.heading}>点子</Text>
+          <Field label="任务详情" value={body} onChange={setBody} multiline autoFocus={!expanded} placeholder="想做什么？希望得到什么结果？" />
+          <Field label="任务标记（可选）" value={title} onChange={setTitle} placeholder="留空将在执行时根据详情生成" />
+        </View>
+        <View style={style.section}>
+          <Pressable accessibilityRole="button" accessibilityLabel="执行设置" accessibilityState={{ expanded }}
+            style={style.row} onPress={() => { setConfigured(true); setExpanded(!expanded); }}>
+            <Text style={style.heading}>执行设置</Text>
+            <Text numberOfLines={1} style={[style.hint, { flexShrink: 1 }]}>{expanded ? "收起 ⌃" : `${selectedProject?.name ?? "选择工程"}  ﹀`}</Text>
+          </Pressable>
+          {expanded && <>
+            <Text style={style.choiceLabel}>机器</Text>
+            {machines}
+            <Text style={style.choiceLabel}>工程</Text>
+            {machine && <ProjectRow label="选择项目" project={selectedProject} onPress={() => setPicking(true)} />}
+            {machine && fields}
+            <Field label="已有 Git worktree（可选）" value={path} onChange={setPath} placeholder="默认使用项目目录" />
+          </>}
+        </View>
+        {!selectedProject && <Text style={style.hint}>请在执行设置中选择或新建项目。</Text>}
       </>}
       {kind === "project" && machine && <>
         <Field label="项目目录" value={path} onChange={setPath} placeholder="输入所选机器上的目录路径" />
@@ -105,10 +235,18 @@ export function BoardForm({ kind, fleet, machine: requested, project, close, pai
       </>}
       <ErrorText error={error} />
     </ScrollView>
+    {kind === "task" && <View style={style.actions}>
+      <Button kind={expanded ? "secondary" : "primary"} disabled={!canSave} onPress={() => void run(() => save(false))}>加入待办</Button>
+      {expanded && <Button kind="primary" disabled={!canSave || !execution} onPress={() => void run(() => save(true))}>启动任务</Button>}
+    </View>}
   </Dialog>;
 }
 
 const style = StyleSheet.create({
+  section: { gap: 10, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: palette.edge },
+  heading: { color: palette.ink, fontSize: 16, fontWeight: "700" },
+  row: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },
+  actions: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
   choices: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
   choice: { borderRadius: 7, borderWidth: 1, borderColor: palette.edge, paddingHorizontal: 9, paddingVertical: 7 },
   selected: { backgroundColor: palette.accentSoft, borderColor: "#c8c5ff" },

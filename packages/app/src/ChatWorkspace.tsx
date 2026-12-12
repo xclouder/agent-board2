@@ -23,23 +23,13 @@ import { AndroidWorkspacePanel, type WorkspacePanelKind } from "./AndroidWorkspa
 import { ComposerIcon, ComposerIconButton, ProviderIcon } from "./ComposerIcons";
 import { ProjectLocations } from "./ProjectLocations";
 import type { QueueEditorSnapshot } from "./useQueuedChatEditor";
-import { ChoiceList } from "./forms";
+import { canChat, ChoiceList, preferredProvider } from "./forms";
 import { Button, Dialog, ErrorText, Field, Pending, palette } from "./ui";
 import type { Machine, useFleet } from "./useFleet";
 
 type Fleet = ReturnType<typeof useFleet>;
 type Tabs = { ids: string[]; selected?: string };
 type WorkspaceTab = ({ kind: "log" } & HistoryLogTab | { kind: "browser" } & ChatBrowserTab) & { group: string };
-
-export function canChat(provider: NonNullable<Machine["snapshot"]>["providers"][number]) {
-  return provider.enabled && provider.detection?.chat !== false;
-}
-
-export function preferredProvider(machine: Machine) {
-  const available = machine.snapshot?.providers.filter(canChat) ?? [];
-  return available.find((provider) => provider.default) ??
-    available.find((provider) => provider.detection?.installed) ?? available[0];
-}
 
 function newTab(tabs: Tabs, id: string): Tabs {
   return { ids: tabs.ids.includes(id) ? tabs.ids : [...tabs.ids, id], selected: id };

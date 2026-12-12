@@ -204,6 +204,10 @@ try {
   assert.ok(!(await client.call("board.get", {})).projects.some(({ id }) => id === removable.id));
   await page.getByRole("button", { name: /全局看板/u }).click();
   await settings.click();
+  await page.getByRole("button", { name: "项目", exact: true }).click();
+  await page.getByLabel("默认项目父目录", { exact: true }).fill(home);
+  await page.getByRole("button", { name: "保存目录", exact: true }).click();
+  await wait(page.getByText("已保存到 Desktop fixture", { exact: true }));
   await page.getByRole("button", { name: "聊天", exact: true }).click();
   await wait(page.getByRole("radiogroup", { name: "聊天宽度", exact: true }));
   const [scrollSwitch, previewSwitch] = await Promise.all([
@@ -230,9 +234,28 @@ try {
       `$keys = New-Object -ComObject WScript.Shell; if (-not $keys.AppActivate(${mainPid})) { exit 1 }; Start-Sleep -Milliseconds 220; $keys.SendKeys('^+i')`],
     { windowsHide: true });
   } else await page.getByRole("button", { name: "新建任务", exact: true }).click();
-  await wait(page.getByLabel("任务标题", { exact: true }));
-  await page.getByLabel("任务标题", { exact: true }).fill("Desktop workflow");
-  await page.getByLabel("任务描述", { exact: true }).fill("Submit the first result");
+  await wait(page.getByLabel("任务标记（可选）", { exact: true }));
+  await page.getByLabel("任务标记（可选）", { exact: true }).fill("Desktop workflow");
+  await page.getByLabel("任务详情", { exact: true }).fill("Submit the first result");
+  await page.getByRole("button", { name: "执行设置", exact: true }).click();
+  await page.getByText("Fixture alternate", { exact: true }).click();
+  await wait(page.getByText("low", { exact: true }));
+  await page.getByRole("switch", { name: "Fast", exact: true }).click();
+  const picker = page.getByRole("button", { name: "选择项目", exact: true });
+  await picker.click();
+  await page.getByRole("tab", { name: "新建项目" }).click();
+  await page.getByLabel("项目名称", { exact: true }).fill("New demo");
+  await page.getByRole("button", { name: "创建并选择" }).click();
+  await wait(picker.getByText("New demo", { exact: true }));
+  assert.equal(await page.getByLabel("任务详情", { exact: true }).inputValue(), "Submit the first result");
+  assert.equal(await page.getByRole("switch", { name: "Fast", exact: true }).isChecked(), true);
+  await picker.click();
+  await page.getByLabel("搜索项目", { exact: true }).fill(projectPath);
+  await page.getByText(projectPath, { exact: true }).click();
+  await wait(picker.getByText("UI Checkout", { exact: true }));
+  await page.getByText("Fixture model", { exact: true }).click();
+  await wait(page.getByText("high", { exact: true }));
+  assert.equal(await page.getByRole("switch", { name: "Fast", exact: true }).count(), 0);
   await page.getByRole("button", { name: "加入待办", exact: true }).click();
   const queued = await client.call("board.get", {});
   assert.equal(queued.tasks.find(({ title }) => title === "Desktop workflow")?.projectId,
@@ -292,9 +315,14 @@ try {
   assert.ok(attachBox.x < accessBox.x && accessBox.x < modelBox.x && modelBox.x < sendBox.x);
   const centerY = ({ y, height }) => y + height / 2;
   assert.ok([accessBox, modelBox, sendBox].every((box) => Math.abs(centerY(box) - centerY(attachBox)) <= 1));
-  assert.ok(sendBox.width < attachBox.width && sendBox.width === sendBox.height);
   assert.equal(await attach.locator("..").getAttribute("title"), "添加附件");
-  assert.equal(await send.evaluate((node) => getComputedStyle(node).backgroundColor), "rgb(38, 130, 58)");
+  const circle = send.locator("svg").locator("..");
+  const circleBox = await circle.boundingBox();
+  assert.equal(await circle.evaluate((node) => getComputedStyle(node).backgroundColor), "rgb(38, 130, 58)");
+  assert.equal(circleBox.width, 26);
+  assert.equal(circleBox.height, 26);
+  assert.ok(sendBox.width >= 32 && sendBox.height >= 32);
+  assert.equal(circleBox.y + circleBox.height / 2, sendBox.y + sendBox.height / 2);
   await model.click();
   await page.getByLabel("搜索 Codex 模型", { exact: true }).fill("alternate");
   assert.equal(await page.getByRole("menuitem", { name: "Fixture model", exact: true }).count(), 0);
@@ -375,7 +403,7 @@ try {
   await page.getByLabel("继续对话", { exact: true }).press("Enter");
   const stop = page.getByRole("button", { name: "停止", exact: true });
   await wait(stop);
-  assert.equal(await stop.evaluate((node) => getComputedStyle(node).backgroundColor), "rgb(166, 54, 70)");
+  assert.equal(await stop.locator("svg").locator("..").evaluate((node) => getComputedStyle(node).backgroundColor), "rgb(166, 54, 70)");
   await page.getByLabel("继续对话", { exact: true }).fill("Queued from the composer");
   await page.getByRole("button", { name: "加入队列", exact: true }).click();
   await wait(page.getByText("Queued from the composer", { exact: true }));

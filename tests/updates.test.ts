@@ -24,13 +24,21 @@ test("Android selects the newest published Android tag with an APK", async () =>
       { ref: "refs/tags/v9.0.0" }, { ref: "refs/tags/android-v0.0.1" },
       { ref: "refs/tags/android-v0.0.10" }, { ref: "refs/tags/android-v0.0.2" },
     ]],
-    ["releases/tags/android-v0.0.2", { draft: false, assets: [{ name: "AgentBoard2-android.apk" }] }],
+    ["releases/tags/android-v0.0.2", { draft: false, assets: [
+      { name: "AgentBoard2-android.apk", size: 64 },
+      { name: "AgentBoard2-android-0.0.2.apk", size: 96 },
+    ] }],
   ]);
   const fetcher: typeof fetch = async (input) => {
     const key = String(input).split("/agent-board2/")[1];
     return routes.has(key) ? Response.json(routes.get(key)) : new Response(null, { status: 404 });
   };
-  await expect(checkAndroidUpdate("0.0.1", fetcher)).resolves.toMatchObject({ kind: "available", version: "0.0.2" });
+  await expect(checkAndroidUpdate("0.0.1", fetcher)).resolves.toMatchObject({ kind: "available", version: "0.0.2",
+    apk: { url: "https://github.com/xclouder/agent-board2/releases/download/android-v0.0.2/AgentBoard2-android-0.0.2.apk", size: 96 } });
+  routes.set("releases/tags/android-v0.0.2", { draft: false, assets: [{ name: "AgentBoard2-android.apk" }] });
+  await expect(checkAndroidUpdate("0.0.1", fetcher)).resolves.toMatchObject({ apk: {
+    url: "https://github.com/xclouder/agent-board2/releases/download/android-v0.0.2/AgentBoard2-android.apk",
+  } });
   await expect(checkAndroidUpdate("0.0.10", fetcher)).resolves.toMatchObject({ kind: "current" });
 });
 
@@ -60,6 +68,17 @@ test("both clients check published assets when the GitHub API is rate limited", 
   };
   await expect(findWindowsUpdate(fetcher)).resolves.toBe("v0.0.2");
   await expect(checkAndroidUpdate("0.0.1", fetcher)).resolves.toMatchObject({ kind: "available", version: "0.0.3" });
+  const assetUrls: string[] = [];
+  const legacyFetcher: typeof fetch = async (input, options) => {
+    const url = String(input);
+    if (options?.method !== "HEAD") return fetcher(input, options);
+    assetUrls.push(url);
+    return new Response(null, { status: url.endsWith("AgentBoard2-android.apk") ? 200 : 404 });
+  };
+  await expect(checkAndroidUpdate("0.0.1", legacyFetcher)).resolves.toMatchObject({
+    apk: { url: expect.stringMatching(/android-v0\.0\.3\/AgentBoard2-android\.apk$/u) },
+  });
+  expect(assetUrls.map((url) => url.split("/").at(-1))).toEqual(["AgentBoard2-android-0.0.3.apk", "AgentBoard2-android.apk"]);
 });
 
 test.runIf(process.platform === "win32")("Windows downloads a newer stable release and waits for the daemon before installing", async () => {

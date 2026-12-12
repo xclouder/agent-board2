@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,7 +30,9 @@ run(java, [
 ], android);
 
 mkdirSync(artifacts, { recursive: true });
-const apk = join(artifacts, "AgentBoard2-android.apk");
+const { expo: { version } } = JSON.parse(readFileSync(join(app, "app.json"), "utf8"));
+if (!/^\d+\.\d+\.\d+$/u.test(version)) throw new Error("Invalid Android application version");
+const apk = join(artifacts, `AgentBoard2-android-${version}.apk`);
 const input = join(android, "app", "build", "outputs", "apk", "release", "app-release.apk");
 const keystore = process.env.AGENTBOARD2_ANDROID_KEYSTORE;
 if (keystore) {

@@ -158,6 +158,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         return browser.request(owner, command);
       },
       "board.get": () => board.snapshot(),
+      "project.setParent": (input: unknown) => board.setProjectParent(requests["project.setParent"].parse(input).path),
+      "project.create": (input: unknown) => board.createProject(requests["project.create"].parse(input)),
       "project.add": (input: unknown) => board.addProject(requests["project.add"].parse(input)),
       "project.remove": (input: unknown) => board.removeProject(requests["project.remove"].parse(input).projectId),
       "project.associate": (input: unknown) => board.associateProject(requests["project.associate"].parse(input)),

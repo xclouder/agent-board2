@@ -3,6 +3,7 @@ import { nativeApplicationVersion } from "expo-application";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions } from "react-native";
 import type { AntigravityChatAccount, AntigravityChatAuth, Project, ProviderAccount, ProviderAccounts, ProviderInfo } from "@agentboard2/protocol";
+import { ProjectParentSettings } from "./ProjectPicker";
 import { desktopBridge } from "./connectionStorage";
 import { setChatDiffVisible, setChatLinkPreviews, setChatLinksInApp, setChatMarkNewMessages, setChatScrollOnSend, setChatWorkspaceVisible,
   useChatDiffVisible, useChatLinkPreviews, useChatLinksInApp, useChatMarkNewMessages, useChatScrollOnSend, useChatWorkspaceVisible } from "./chatDisplayPreferences";
@@ -12,6 +13,8 @@ import { RelaySettings } from "./RelaySettings";
 import { openProviderLink, ProviderCatalog, SettingMenu, SettingsGroup, ui } from "./ProviderSettings";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
 import { checkAndroidUpdate, releasePage, type UpdateState } from "./updates";
+import { downloadAndroidApk, installAndroidApk } from "./androidUpdateInstall";
+import type { File } from "expo-file-system";
 import type { useFleet } from "./useFleet";
 
 type Fleet = ReturnType<typeof useFleet>;
@@ -22,13 +25,15 @@ export function useReleaseUpdates() {
   const [state, setState] = useState<UpdateState>({ kind: "idle", installed });
   const [ignored, setIgnored] = useState<string>();
   const request = useRef<AbortController | undefined>(undefined);
+  const androidAction = useRef<AbortController | undefined>(undefined);
+  const androidPackage = useRef<{ version?: string; file: File }>(undefined);
   const check = async () => {
     if (desktopBridge) {
       const next = await desktopBridge.update("check");
       if (next) setState(next);
       return;
     }
-    if (Platform.OS !== "android") return;
+    if (Platform.OS !== "android" || androidAction.current) return;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -36,7 +41,8 @@ export function useReleaseUpdates() {
     const timer = setTimeout(() => controller.abort(), 10_000);
     try {
       const next = await checkAndroidUpdate(installed, fetch, controller.signal);
-      if (request.current === controller) setState(next);
+      if (request.current === controller) setState(androidPackage.current?.version === next.version &&
+        androidPackage.current?.file.exists ? { ...next, kind: "downloaded" } : next);
     } catch (err) {
       if (request.current === controller) {
         setState({ kind: "error", installed, message: err instanceof Error ? err.message : String(err) });
@@ -51,13 +57,37 @@ export function useReleaseUpdates() {
     }
     if (Platform.OS === "android") {
       const timer = setTimeout(() => void check(), 4500);
-      return () => { clearTimeout(timer); request.current?.abort(); };
+      return () => { clearTimeout(timer); request.current?.abort(); androidAction.current?.abort(); };
     }
   }, []);
   const open = async () => {
     if (desktopBridge && state.kind === "available") await desktopBridge.update("download");
     else if (desktopBridge && state.kind === "downloaded") await desktopBridge.update("install");
-    else if (state.url) await Linking.openURL(state.url);
+    else if (Platform.OS === "android" && state.apk && (state.kind === "available" || state.kind === "downloaded")) {
+      if (androidAction.current) return;
+      const controller = new AbortController();
+      androidAction.current = controller;
+      let downloaded = false;
+      try {
+        const cached = androidPackage.current;
+        let file = cached?.version === state.version && cached?.file.exists ? cached.file : undefined;
+        if (!file) {
+          setState({ ...state, kind: "downloading", percent: undefined, message: undefined });
+          file = await downloadAndroidApk(state, controller.signal, (percent) => {
+            if (!controller.signal.aborted) setState((current) => current.kind === "downloading" && current.percent !== percent
+              ? { ...current, percent } : current);
+          });
+          if (controller.signal.aborted) return;
+          androidPackage.current = { version: state.version, file };
+        }
+        downloaded = true;
+        setState({ ...state, kind: "downloaded", message: undefined });
+        await installAndroidApk(file);
+      } catch (error) {
+        if (!controller.signal.aborted) setState({ ...state, kind: downloaded ? "downloaded" : "available",
+          message: error instanceof Error ? error.message : String(error) });
+      } finally { androidAction.current = undefined; }
+    } else if (state.url) await Linking.openURL(state.url);
   };
   const dismiss = () => {
     if (!state.version) return;
@@ -69,6 +99,7 @@ export function useReleaseUpdates() {
 
 const pages = [
   { id: "providers", label: "Agents" },
+  { id: "projects", label: "项目" },
   { id: "accounts", label: "AI Provider 账号" },
   { id: "chat", label: "聊天" },
   { id: "voice", label: "语音输入" },
@@ -109,13 +140,15 @@ export function SettingsPanel({ fleet, close, primaryMachine, project, updates, 
         style={{ flex: 1 }} contentContainerStyle={{ gap: 14, paddingBottom: 6 }}>
         <View style={styles.row}>
           <Text accessibilityRole="header" style={styles.pageTitle}>{pages.find(({ id }) => id === section)?.label}</Text>
-          {(section === "providers" || section === "accounts") && machine && <SettingMenu label="Agent 主机" value={machine.name}
+          {(section === "providers" || section === "accounts" || section === "projects") && machine && <SettingMenu label="Agent 主机" value={machine.name}
             options={fleet.machines.map(({ key, name }) => ({ id: key, label: name }))} onSelect={setKey} />}
         </View>
         {section === "relay" ? <RelaySettings connect={connect} groups={fleet.relayGroups} /> : section === "updates" ? <UpdateSettings updates={updates} /> :
           section === "chat" ? <ChatSettings fleet={fleet} /> :
           section === "voice" ? <DictationSettings client={fleet.connectedClient("local")} scope={vocabularyProject} /> : !machine
           ? <Text style={styles.hint}>请先连接运行 Agent 的机器。</Text>
+          : section === "projects"
+            ? <ProjectParentSettings key={machine.key} machine={machine} client={fleet.connectedClient(machine.key)} />
           : section === "providers"
             ? <ProviderCatalog key={machine.key} machine={machine} client={client} />
             : <ProviderAccountsPanel key={machine.key} machine={machine} client={client} />}
@@ -445,7 +478,8 @@ function UpdateSettings({ updates }: { updates: ReturnType<typeof useReleaseUpda
   return <View style={styles.editor}>
     <Text style={styles.title}>AgentBoard2 {state.installed}</Text>
     {state.kind === "current" && <Text style={styles.hint}>当前已是最新版本</Text>}
-    {state.version && <Text style={styles.hint}>新版本 {state.version}{state.kind === "downloading" ? ` · 已下载 ${Math.round(state.percent ?? 0)}%` : ""}</Text>}
+    {state.version && <Text style={styles.hint}>新版本 {state.version}{state.kind === "downloading" ?
+      state.percent === undefined ? " · 正在下载" : ` · 已下载 ${Math.round(state.percent)}%` : ""}</Text>}
     <ErrorText error={state.message} />
     <View style={styles.actions}>
       <Button disabled={state.kind === "checking" || state.kind === "downloading"} onPress={() => void updates.check()}>
@@ -453,7 +487,7 @@ function UpdateSettings({ updates }: { updates: ReturnType<typeof useReleaseUpda
       </Button>
       {(state.kind === "available" || state.kind === "downloaded") &&
         <Button kind="primary" onPress={() => void updates.open()}>
-          {state.kind === "downloaded" ? "重启并安装" : desktopBridge ? "下载更新" : "打开下载页"}
+          {state.kind === "downloaded" ? desktopBridge ? "重启并安装" : "安装更新" : desktopBridge ? "下载更新" : "下载并安装"}
         </Button>}
       <Button onPress={() => void (desktopBridge ? desktopBridge.openExternal(releasePage) : Linking.openURL(releasePage))}>发行记录</Button>
     </View>

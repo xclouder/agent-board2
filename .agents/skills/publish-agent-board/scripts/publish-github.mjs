@@ -29,7 +29,7 @@ const releases = [
     name: `AgentBoard2 Android ${appVersion}`,
     prerelease: true,
     body: "Signed APK for arm64-v8a and x86_64.",
-    paths: [join("artifacts", "AgentBoard2-android.apk")],
+    paths: [join("artifacts", `AgentBoard2-android-${appVersion}.apk`)],
   },
 ];
 

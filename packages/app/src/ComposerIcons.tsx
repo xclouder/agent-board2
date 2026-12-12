@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { Image, Platform, Pressable, StyleSheet, Text, type ViewStyle } from "react-native";
+import { Image, Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
 import Svg, { Circle, Defs, LinearGradient, Path, Stop } from "react-native-svg";
 import type { ProviderApproval } from "@agentboard2/protocol";
 import { palette } from "./ui";
@@ -149,13 +149,14 @@ export function ComposerIconButton({ icon, label, phone, compact, primary, dange
   danger?: boolean; hoverTip?: boolean;
   onPress(): void; onLongPress?(): void;
 }) {
+  const desktopAction = !phone && (primary || danger);
+  const glyph = <ComposerIcon name={icon} size={phone ? 19 : compact || primary || danger ? 14 : 16}
+    color={primary || danger ? "#fff" : phone ? "#171717" : undefined} />;
   const button = <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
     style={({ pressed }) => [styles.icon, phone && styles.phoneIcon, compact && styles.compactIcon,
-      !phone && (primary || danger) && styles.desktopAction,
-      primary ? phone ? styles.phoneSend : styles.send : pressed && styles.hover,
-      danger && styles.danger,
+      desktopAction ? styles.sendTarget : danger ? styles.danger : primary ? styles.phoneSend : pressed && styles.hover,
       disabled && { opacity: 0.5 }]} onPress={onPress} onLongPress={onLongPress}>
-    <ComposerIcon name={icon} size={phone ? 19 : compact || primary || danger ? 14 : 16} color={primary || danger ? "#fff" : phone ? "#171717" : undefined} />
+    {desktopAction ? <View style={[styles.desktopAction, danger ? styles.danger : styles.send]}>{glyph}</View> : glyph}
   </Pressable>;
   return (compact || hoverTip) && Platform.OS === "web" ? <span title={label} style={{ display: "flex" }}>{button}</span> : button;
 }
@@ -165,9 +166,10 @@ export const iconTarget: ViewStyle = { height: 32, width: 32, alignItems: "cente
 const styles = StyleSheet.create({
   icon: { ...iconTarget, borderRadius: 16 },
   compactIcon: { height: 26, width: 26, borderRadius: 5 },
-  desktopAction: { height: 26, width: 26, borderRadius: 13 },
+  desktopAction: { alignItems: "center", justifyContent: "center", height: 26, width: 26, borderRadius: 13 },
   phoneIcon: { width: 38, height: 38, borderRadius: 19, backgroundColor: "#f3f3f3" },
   phoneSend: { backgroundColor: "#171717" },
+  sendTarget: { margin: 2 },
   send: { backgroundColor: "#26823a" },
   danger: { backgroundColor: palette.danger },
   hover: { backgroundColor: palette.canvas },

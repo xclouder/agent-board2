@@ -26,7 +26,7 @@ CLI 输出 JSON。用 `npm run cli -- --help` 查看任务、对话和 Provider 
 
 ## Android
 
-在配置好 Android SDK 和 JDK 的机器上运行 `npm run build:android`，得到 `artifacts/AgentBoard2-android.apk`。默认同时包含 arm64-v8a 和 x86_64，支持主流 Android 真机和 x86_64 模拟器。开发构建使用调试证书。发布构建通过 `AGENTBOARD2_ANDROID_KEYSTORE`、`AGENTBOARD2_ANDROID_STORE_PASSWORD` 和 `AGENTBOARD2_ANDROID_KEY_ALIAS` 指定签名凭据。后续发布使用同一签名，并递增 `packages/app/app.json` 的 Android `versionCode`。
+在配置好 Android SDK 和 JDK 的机器上运行 `npm run build:android`，得到 `artifacts/AgentBoard2-android-<版本>.apk`。默认同时包含 arm64-v8a 和 x86_64，支持主流 Android 真机和 x86_64 模拟器。开发构建使用调试证书。发布构建通过 `AGENTBOARD2_ANDROID_KEYSTORE`、`AGENTBOARD2_ANDROID_STORE_PASSWORD` 和 `AGENTBOARD2_ANDROID_KEY_ALIAS` 指定签名凭据。后续发布使用同一签名，并递增 `packages/app/app.json` 的 Android `versionCode`。
 
 安装后在 Android 点「连接远程机器」，扫描主机的配对二维码或粘贴配对链接。也可以直接打开 `agentboard2://pair` 配对链接，再确认连接。Android 将连接凭据存入系统安全存储。
 
@@ -74,7 +74,7 @@ Windows 安装器包含本机 daemon。应用按内置 daemon 的构建校验连
 
 ## 应用更新
 
-「设置 → 应用更新」可手动检查。Windows 读取 GitHub 上 `v<版本>` 的正式发行记录，下载并验证安装包后重启安装。将安装器、同名 `.blockmap` 和 `latest.yml` 放在同一发行记录。Android 检查 `android-v<版本>` 下含 APK 的发行记录，发现新版本时打开下载页。将 Android 发行记录标记为预发行可以让仓库首页继续显示常规桌面版本。
+「设置 → 应用更新」可手动检查。Windows 读取 GitHub 上 `v<版本>` 的正式发行记录，下载并验证安装包后重启安装。将安装器、同名 `.blockmap` 和 `latest.yml` 放在同一发行记录。Android 从 `android-v<版本>` 下载 APK，下载完成后打开 Android 系统安装界面。首次安装时，系统可能要求允许 AgentBoard2 安装应用。将 Android 发行记录标记为预发行可以让仓库首页继续显示常规桌面版本。
 
 ## 验证
 

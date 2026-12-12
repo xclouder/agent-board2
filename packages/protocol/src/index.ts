@@ -580,7 +580,8 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
+  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
+  projectParent?: string;
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
 }
@@ -683,6 +684,10 @@ const nativeResumeSource = z.object({ source: z.literal("native"), projectId: id
 const resumeSource = z.discriminatedUnion("source", [savedResumeSource, nativeResumeSource]);
 export type ResumeSessionSource = z.input<typeof resumeSource>;
 
+const taskOptions = z.object({
+  model: id, effort: id.optional(), speed: z.enum(["default", "priority"]).optional(),
+});
+
 export const requests = {
   "chat.browser": chatBrowserRequest,
   "chat.preview": previewRequest,
@@ -694,6 +699,8 @@ export const requests = {
   "relay.group.join": z.object({ link: z.string().max(16_384) }),
   "relay.group.leave": z.object({ groupId: z.string().min(1).max(128) }),
   "board.get": z.object({}),
+  "project.setParent": z.object({ path: text }),
+  "project.create": z.object({ name: label, parent: text }),
   "project.add": z.object({ name: label.optional(), path: text, logicalId: id.optional() }),
   "project.remove": z.object({ projectId: id }),
   "project.associate": z.object({ projectId: id, logicalId: id.nullable(), expectedLogicalId: id.optional() }),
@@ -898,11 +905,14 @@ export const requests = {
   "chat.terminal.input": z.object({ taskId: id, text: z.string().min(1).max(4096) }),
   "chat.terminal.close": z.object({ taskId: id }),
   "chat.terminal.newChat": z.object({ taskId: id }),
-  "task.create": z.object({ projectId: id, title: label, description: text, cwd: text.optional() }),
-  "task.update": z.object({ taskId: id, title: label, description: text }),
+  "task.create": z.object({
+    projectId: id, title: z.string().trim().max(180).optional(), description: text, cwd: text.optional(),
+    execution: z.object({ providerId: id, options: taskOptions.optional() }).optional(),
+  }),
+  "task.update": z.object({ taskId: id, title: z.string().trim().max(180), description: text }),
   "task.delete": z.object({ taskId: id }),
   "task.get": z.object({ taskId: id }),
-  "task.start": z.object({ taskId: id, providerId: id }),
+  "task.start": z.object({ taskId: id, providerId: id, options: taskOptions.nullish() }),
   "task.message": z.object({ taskId: id, text, attachments: z.array(chatAttachment).max(3).optional() }),
   "task.cancel": z.object({ taskId: id, expectedTurn: id.optional() }),
   "task.finish": z.object({ taskId: id }),
@@ -922,13 +932,18 @@ export interface Results {
   "relay.group.join": import("./relay-groups.js").RelayGroupSession;
   "relay.group.leave": boolean;
   "board.get": Snapshot;
+  "project.setParent": string;
+  "project.create": Project;
   "project.add": Project;
   "project.remove": boolean;
   "project.associate": Project;
   "project.dictation.terms": Project;
   "provider.set": ProviderInfo;
   "provider.detect": ProviderInfo[];
-  "provider.models": Pick<AgentOption, "choices" | "current">;
+  "provider.models": Pick<AgentOption, "choices" | "current"> & {
+    defaultModel?: string;
+    settings?: Record<string, { efforts: string[]; defaultEffort?: string; fast: boolean }>;
+  };
   "provider.default": ProviderInfo[];
   "provider.defaults": ProviderDefaults;
   "provider.environment": ProviderInfo;

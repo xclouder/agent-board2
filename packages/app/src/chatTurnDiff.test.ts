@@ -29,12 +29,12 @@ describe("chat file changes", () => {
   it("attaches edits to the reply and marks a historical slice at either end as partial", () => {
     const edit = changed("first", { path: "src/greeting.ts", kind: "modified", patch });
     const complete = mobileChatRows([user, edit, answer], false, { cwd });
-    expect(complete.at(-1)).toMatchObject({ id: "answer", turnDiff: { partial: false, added: 1, removed: 1 } });
-    expect(mobileChatRows([user, edit, answer], false, { cwd, startsAtBeginning: false }).at(-1))
+    expect(complete.at(-2)).toMatchObject({ id: "answer", turnDiff: { partial: false, added: 1, removed: 1 } });
+    expect(mobileChatRows([user, edit, answer], false, { cwd, startsAtBeginning: false }).at(-2))
       .toMatchObject({ id: "answer", turnDiff: { partial: true } });
     expect(mobileChatRows([user, edit], false, { cwd, endsAtLatest: false }).at(-1))
       .toMatchObject({ turnDiff: { partial: true } });
-    expect(mobileChatRows([user, edit, answer], false, { cwd, showDiffs: false }).at(-1))
+    expect(mobileChatRows([user, edit, answer], false, { cwd, showDiffs: false }).at(-2))
       .not.toHaveProperty("turnDiff");
   });
 
@@ -53,7 +53,7 @@ describe("chat file changes", () => {
     expect(landed?.turnDiff?.files[0].patches[0].key).toBe("edit/0");
     const final = mobileChatRows([user, check, completed, answer], false, { cwd, desktopFooters: true });
     expect(final.find(isChatTurn)?.desktopDetails?.map(({ id }) => id)).toEqual(["work:check"]);
-    expect(final.at(-1)).toMatchObject({ id: "answer", turnDiff: { files: [{ path: file.path }] } });
+    expect(final.at(-2)).toMatchObject({ id: "answer", turnDiff: { files: [{ path: file.path }] } });
     expect(mobileChatRows([user, check, completed], true, { cwd }).some(isDesktopChatWorkRun)).toBe(false);
     const old = { ...completed, timeline: { ...completed.timeline!, fileChanges: undefined, paths: [file.path] } };
     const oldRows = mobileChatRows([user, old], true, { cwd, desktopFooters: true });

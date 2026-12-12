@@ -37,6 +37,7 @@ export interface State {
   removedProjectIds?: string[];
   tasks: StoredTask[];
   providers: Record<string, ProviderConfig>;
+  projectParent?: string;
   defaultProvider?: string;
   resumeSearchEnabled?: boolean;
   providerDefaults?: ProviderDefaults;

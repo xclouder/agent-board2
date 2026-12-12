@@ -8,7 +8,12 @@ export interface UpdateState {
   url?: string;
   percent?: number;
   message?: string;
+  apk?: { url: string; size?: number };
 }
+
+const legacyApk = "AgentBoard2-android.apk";
+export const androidApkName = (version: string) => `AgentBoard2-android-${version}.apk`;
+const androidApkUrl = (tag: string, name: string) => `${releasePage}/download/${tag}/${name}`;
 
 function versionParts(value: string): number[] {
   const match = /^(\d+)\.(\d+)\.(\d+)$/u.exec(value);
@@ -33,8 +38,11 @@ async function checkAndroidFeed(installed: string, fetcher: typeof fetch, signal
     .filter((version) => compare(version, installed) > 0).sort((a, b) => compare(b, a)).slice(0, 3);
   for (const version of versions) {
     const tag = `android-v${version}`;
-    const apk = await fetcher(`${releasePage}/download/${tag}/AgentBoard2-android.apk`, { signal, method: "HEAD" });
-    if (apk.ok) return { kind: "available", installed, version, url: `${releasePage}/tag/${tag}` };
+    for (const name of [androidApkName(version), legacyApk]) {
+      const url = androidApkUrl(tag, name);
+      const apk = await fetcher(url, { signal, method: "HEAD" });
+      if (apk.ok) return { kind: "available", installed, version, url: `${releasePage}/tag/${tag}`, apk: { url } };
+    }
   }
   return { kind: "current", installed };
 }
@@ -57,10 +65,13 @@ export async function checkAndroidUpdate(installed: string, fetcher: typeof fetc
     if (release.status === 403 || release.status === 429) return checkAndroidFeed(installed, fetcher, signal);
     if (release.status === 404) continue;
     if (!release.ok) throw new Error(`GitHub 更新检查失败 (HTTP ${release.status})`);
-    const candidate: { draft?: boolean; assets?: Array<{ name?: string }> } = await release.json();
-    if (candidate.draft === false && candidate.assets?.some(({ name }) => name?.toLowerCase().endsWith(".apk"))) {
-      return { kind: "available", installed, version, url: `${releasePage}/tag/${tag}` };
-    }
+    const candidate: { draft?: boolean; assets?: Array<{ name?: string; size?: number }> } = await release.json();
+    if (candidate.draft !== false) continue;
+    const asset = candidate.assets?.find(({ name }) => name === androidApkName(version)) ??
+      candidate.assets?.find(({ name }) => name === legacyApk);
+    if (!asset?.name) continue;
+    return { kind: "available", installed, version, url: `${releasePage}/tag/${tag}`,
+      apk: { url: androidApkUrl(tag, asset.name), size: asset.size } };
   }
   return { kind: "current", installed };
 }

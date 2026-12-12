@@ -178,12 +178,13 @@ export class Board {
         chatWorkspace: true, chatWorkspaceWrite: true, chatQueueActions: true, chatQueueEditReceipts: true,
         chatRewindReceipts: true, chatForkFromReply: true, chatCompaction: true, chatContextClear: true,
         chatResumeHistory: true, chatResumeScopes: true, chatResumeHostWide: true, chatResumePreview: true, chatResumeSummaries: true, chatResumeDepth: true, chatResumeActions: true, chatMessageOutline: true, chatFindOccurrences: true, chatFindOrdered: true, chatFindProse: true, chatFindFileEdits: true,
-        projectAssociations: true, projectRemoval: true, taskEditing: true, dictationVocabulary: true,
+        projectAssociations: true, projectRemoval: true, taskEditing: true, taskSettings: true, dictationVocabulary: true,
         hostDictation: supportsHostDictation, workspaceDocuments: true, workspaceFileLinks: true, workspaceNativePaths: true, workspaceDownload: true,
         chatImages: true, chatWorkers: true, chatLinkPreview: true, chatGitHubLinkPreview: true,
         remoteChatBrowser: this.remoteChatBrowser, remotePortPreview: this.remotePortPreview,
         workspaceGitActions: true, workspaceBranchCompare: true, workspaceBranchSwitch: true, workspaceComposer: true, workspaceReview: true,
         workspacePullRequest: true, workspacePullRequestDiscussion: true, workspacePullRequestFiles: true, workspacePullRequestLines: true },
+      projectParent: this.projectParent(),
       providerDefaults: this.store.state.providerDefaults,
       resumeSearch: { enabled: this.store.state.resumeSearchEnabled === true, nativeProviders: nativeSearchProviders },
       defaultProvider: this.store.state.defaultProvider,
@@ -967,6 +968,37 @@ export class Board {
       this.publishTask(taskId);
       return updated.task;
     } finally { if (this.sessions.get(taskId) !== next) await next.close(); }
+  }
+
+  private projectParent() {
+    return this.store.state.projectParent ?? join(homedir(), "AgentBoardProjects");
+  }
+
+  setProjectParent(path: string) {
+    if (!isAbsolute(path)) throw new Error("请输入主机上的绝对路径");
+    const parent = directory(path);
+    this.store.update((state) => { state.projectParent = parent; });
+    this.publishBoard();
+    return parent;
+  }
+
+  createProject({ name, parent }: Params<"project.create">) {
+    if (parent !== this.projectParent()) throw new Error("主机的项目父目录已更改，请确认后重试");
+    if (/[<>:"/\\|?*\x00-\x1f]|[. ]$/u.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(name)) {
+      throw new Error("请输入有效的项目名，不能包含路径或保留字符");
+    }
+    if (!this.store.state.projectParent) mkdirSync(parent, { recursive: true });
+    const root = directory(parent);
+    if (this.store.state.projectParent && root !== parent) throw new Error("项目父目录已移动，请重新设置");
+    const path = join(root, name);
+    if (dirname(path) !== root) throw new Error("项目必须位于默认父目录下");
+    try {
+      mkdirSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("同名目录已存在，请选择已有项目或更换名称");
+      throw error;
+    }
+    return this.addProject({ name, path });
   }
 
   addProject({ name, path, logicalId }: Params<"project.add">) {
@@ -2027,7 +2059,11 @@ export class Board {
         if (option === "model" || setting?.category === "model") {
           selected.model = value;
           if (option !== "model") delete selected[option];
-          if (value !== setting?.current && controls.options.find(({ id }) => id === "effort")?.current === undefined) delete selected.effort;
+          if (value !== setting?.current) {
+            for (const key of ["effort", "speed"]) {
+              if (controls.options.find(({ id }) => id === key)?.current === undefined) delete selected[key];
+            }
+          }
         } else selected[option] = value;
         task.controls = copy;
       });
@@ -2040,7 +2076,7 @@ export class Board {
       if (!saved || !setting?.choices.some(({ id }) => id === value)) throw new Error("当前 Provider 不支持该选项");
       const changeModel = (option === "model" || setting.category === "model") && value !== setting.current;
       return selectedOption({ ...saved, options: saved.options.map((row) =>
-        row === setting ? { ...row, current: value } : changeModel && row.id === "effort" ? { ...row, current: undefined } : row) }, setting);
+        row === setting ? { ...row, current: value } : changeModel && (row.id === "effort" || row.id === "speed") ? { ...row, current: undefined } : row) }, setting);
     }
     this.adopting.add(taskId);
     try {
@@ -2156,10 +2192,12 @@ export class Board {
     return entry.task;
   }
 
-  create({ projectId, title, description, cwd }: Params<"task.create">): Task {
+  create({ projectId, title = "", description, cwd, execution }: Params<"task.create">): Task {
     const project = this.registeredProject(projectId);
     const task: Task = {
-      id: randomUUID(), projectId, title, description, cwd: workDirectory(project.path, cwd),
+      id: randomUUID(), projectId, title, description,
+      ...(execution && { providerId: execution.providerId, selectedOptions: execution.options }),
+      cwd: workDirectory(project.path, cwd),
       stage: "todo", active: false, createdAt: now(), updatedAt: now(),
     };
     this.store.update((state) => state.tasks.push({ task, messages: [] }));
@@ -2167,15 +2205,17 @@ export class Board {
     return task;
   }
 
-  start({ taskId, providerId }: Params<"task.start">): Task {
+  start(input: Params<"task.start">): Task {
+    const { taskId } = input;
     const { task } = this.entry(taskId);
     if (task.stage !== "todo") throw new Error("只能启动待办任务");
-    return this.queue(taskId, providerId, task.description);
+    return this.queue(taskId, input, task.description);
   }
 
   updateTask({ taskId, title, description }: Params<"task.update">): Task {
     const { task } = this.entry(taskId);
     if (task.kind === "chat") throw new Error("此操作仅支持看板任务");
+    if (!title && task.stage !== "todo") throw new Error("请输入任务标记");
     const changed = this.change(taskId, ({ task }) => { Object.assign(task, { title, description }); });
     this.publishTask(taskId);
     return this.visibleTask(changed);
@@ -2632,8 +2672,9 @@ export class Board {
     await Promise.allSettled([...this.opening.values(), ...Array.from(this.sessions.keys(), (id) => this.closeSession(id)), ...this.jobs]);
   }
 
-  private queue(taskId: string, providerId: string, text: string, attachments: ChatAttachment[] = [],
+  private queue(taskId: string, target: string | Params<"task.start">, text: string, attachments: ChatAttachment[] = [],
     messageId?: string, dequeue = false, command?: QueuedMessage["command"], acknowledge?: (task: Task) => void): Task {
+    const providerId = typeof target === "string" ? target : target.providerId;
     const { task } = this.entry(taskId);
     if (this.stopping || task.active || this.adopting.has(taskId)) throw new Error("任务正在执行");
     if (this.entry(taskId).pendingRewind) throw new Error("请先确认上一次回退");
@@ -2651,6 +2692,10 @@ export class Board {
         const selectedWasHeld = row.queued?.find(({ id }) => id === messageId)?.heldByClear;
         row.queued = row.queued?.filter(({ id }) => id !== messageId);
         if (!selectedWasHeld || !row.queued?.some(({ heldByClear }) => !heldByClear)) row.queuePaused = false;
+      }
+      if (typeof target !== "string") {
+        if (target.options !== undefined || task.providerId !== providerId) task.selectedOptions = target.options ?? undefined;
+        if (!task.title) task.title = Array.from(task.description.trim().split(/\r?\n/)[0]).slice(0, 70).join("");
       }
       task.providerId = providerId;
       task.stage = "running";

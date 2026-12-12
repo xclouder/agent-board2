@@ -524,7 +524,10 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const firstUnread = unread.marker ? transcriptRows.findIndex((row) => row.id === unread.marker ||
     chatRowMessages(row).some(({ id, sourceMessageId }) => id === unread.marker || sourceMessageId === unread.marker)) : -1;
   const preceding = transcriptRows[firstUnread - 1];
-  const unreadIndex = preceding && isChatTurn(preceding) && !preceding.turnDiff ? firstUnread - 1 : firstUnread;
+  const marked = transcriptRows[firstUnread];
+  const unreadIndex = marked && isChatTurn(marked) && marked.replyId
+    ? transcriptRows.findIndex(({ id }) => id === marked.replyId)
+    : preceding && isChatTurn(preceding) && !preceding.replyId && !preceding.turnDiff ? firstUnread - 1 : firstUnread;
   const rowBeforeMarker = transcriptRows[unreadIndex - 1];
   const unreadRevealIndex = unreadIndex >= 0 && isChatTurn(transcriptRows[unreadIndex]) &&
     rowBeforeMarker && "role" in rowBeforeMarker && rowBeforeMarker.role === "user" ? unreadIndex - 1 : unreadIndex;

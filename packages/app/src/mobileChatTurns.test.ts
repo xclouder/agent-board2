@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { chatPlanChanges, precedingChatPlans, type ChatPlan, type Message } from "@agentboard2/protocol";
 import { describeDesktopToolRun } from "./desktopChatToolActivity";
 import { chatRowMessages, desktopChatWorkRuns, findMobileChatRow, isChatTurn, isDesktopChatWorkRun,
-  mobileChatRows, restoreRewoundDraft, rewindMessageIds } from "./mobileChatTurns";
+  markMobileFork, mobileChatRows, restoreRewoundDraft, rewindMessageIds } from "./mobileChatTurns";
 
 const message = (id: string, role: Message["role"], seconds: number, options: Partial<Message> = {}): Message => ({
   id, role, text: id, at: new Date(seconds * 1000).toISOString(), ...options,
@@ -52,9 +52,9 @@ it("restores saved Codex compaction markers outside the turn disclosure", () => 
   const rows = mobileChatRows([message("prompt", "user", 1), message("draft", "assistant", 2),
     legacy("running", 3, "running"), legacy("first", 4, "completed"), legacy("duplicate", 5, "completed"),
     message("answer", "assistant", 6)], false, { desktopFooters: true });
-  expect(rows.map(({ id }) => id)).toEqual(["prompt", "turn:prompt", "first", "answer"]);
-  expect(rows[1]).toMatchObject({ beforeCompaction: true, details: [expect.objectContaining({ id: "draft" })] });
-  expect(rows[2]).toMatchObject({ timeline: { kind: "compaction", title: "上下文已压缩", status: "completed" } });
+  expect(rows.map(({ id }) => id)).toEqual(["prompt", "first", "answer", "turn:prompt"]);
+  expect(rows[3]).toMatchObject({ beforeCompaction: false, details: [expect.objectContaining({ id: "draft" })] });
+  expect(rows[1]).toMatchObject({ timeline: { kind: "compaction", title: "上下文已压缩", status: "completed" } });
 });
 
 it("groups only adjacent Windows tool work and keeps the member identities available to Find", () => {
@@ -96,14 +96,24 @@ it("retains the approval boundary between settled Windows tool runs and reads co
 });
 
 describe("Android chat turn projection", () => {
+  it.each([true, false])("keeps each duration below its reply and above the fork marker (desktop %s)", (desktopFooters) => {
+    const rows = mobileChatRows([
+      message("first", "user", 1), message("one", "assistant", 74),
+      message("second", "user", 80), message("two", "assistant", 84),
+    ], false, { desktopFooters });
+    markMobileFork(rows, { taskId: "source", title: "Source", throughMessageId: "one" });
+    expect(rows.map(({ id }) => id)).toEqual(["first", "one", "turn:first", "fork:source", "second", "two", "turn:second"]);
+    expect(rows.filter(isChatTurn).map(({ elapsedSeconds }) => elapsedSeconds)).toEqual([73, 4]);
+  });
+
   it("keeps the final reply visible while collapsing tool work and interim commentary", () => {
     const prompt = message("prompt", "user", 3, { nativeTurnId: "one" });
     const commentary = message("commentary", "assistant", 5, { nativeTurnId: "one" });
     const tool = message("tool", "system", 6, { nativeTurnId: "one", timeline: { id: "tool", title: "Get-Location", kind: "tool" } });
     const answer = message("answer", "assistant", 8, { nativeTurnId: "one" });
     const rows = mobileChatRows([prompt, commentary, tool, answer], false);
-    expect(rows.map(({ id }) => id)).toEqual(["prompt", "turn:prompt", "answer"]);
-    expect(rows[1]).toMatchObject({ details: [commentary, tool], elapsedSeconds: 5, working: false });
+    expect(rows.map(({ id }) => id)).toEqual(["prompt", "answer", "turn:prompt"]);
+    expect(rows[2]).toMatchObject({ details: [commentary, tool], elapsedSeconds: 5, working: false });
   });
 
   it("keeps live work visible, then folds the same turn when it settles", () => {
@@ -114,7 +124,7 @@ describe("Android chat turn projection", () => {
     expect(mobileChatRows([first, hint, nextMessage, draft], true).map(({ id }) => id))
       .toEqual(["prompt", "turn:prompt", "hint", "steer", "draft"]);
     expect(mobileChatRows([first, hint, nextMessage, { ...draft, pending: undefined }], false).map(({ id }) => id))
-      .toEqual(["prompt", "turn:prompt", "steer", "draft"]);
+      .toEqual(["prompt", "steer", "draft", "turn:prompt"]);
   });
 
   it("shows an interrupted or failed turn at its actual end and retains partial replies", () => {
@@ -125,12 +135,12 @@ describe("Android chat turn projection", () => {
     const next = message("next", "user", 9);
     const failed = message("failure", "system", 11, { text: "Test provider failed", turnEnd: { state: "failed", startedAt: next.at, endedAt: message("end", "system", 11).at } });
     const rows = mobileChatRows([prompt, partial, stopped, next, failed], false);
-    expect(rows.map(({ id }) => id)).toEqual(["first", "turn:first", "partial", "next", "turn:next", "failure"]);
-    expect(rows[1]).toMatchObject({ outcome: "interrupted", elapsedSeconds: 6 });
+    expect(rows.map(({ id }) => id)).toEqual(["first", "partial", "turn:first", "next", "turn:next", "failure"]);
+    expect(rows[2]).toMatchObject({ outcome: "interrupted", elapsedSeconds: 6 });
     expect(rows[4]).toMatchObject({ outcome: "failed", elapsedSeconds: 2 });
     expect(rows[5]).toMatchObject({ text: "Test provider failed" });
     const clipped = mobileChatRows([partial, stopped], false, { startsAtBeginning: false });
-    expect(clipped[0]).toMatchObject({ outcome: "interrupted", elapsedSeconds: 6 });
+    expect(clipped[1]).toMatchObject({ outcome: "interrupted", elapsedSeconds: 6 });
   });
 
   it("keeps imported and paginated replies readable without claiming an unknown elapsed time", () => {
@@ -148,8 +158,8 @@ describe("Android chat turn projection", () => {
     const tool = message("tool", "system", 3, { historyTurnGroup, turnOrder: 2, timeline: { id: "tool", kind: "tool", title: "git status" } });
     const answer = message("answer", "assistant", 4, { historyTurnGroup, turnOrder: 3 });
     const rows = mobileChatRows([prompt, commentary, tool, answer], false);
-    expect(rows[1]).toMatchObject({ details: [commentary, tool], elapsedSeconds: 3 });
-    expect(rows.at(-1)).toMatchObject({ id: "answer" });
+    expect(rows[2]).toMatchObject({ details: [commentary, tool], elapsedSeconds: 3 });
+    expect(rows[1]).toMatchObject({ id: "answer" });
   });
 
   it("interleaves Codex commentary with tools and leaves only the last answer visible", () => {
@@ -159,11 +169,11 @@ describe("Android chat turn projection", () => {
       { offset: 0, at: message("first", "assistant", 3).at }, { offset: 11, at: message("last", "assistant", 6).at },
     ] });
     const rows = mobileChatRows([prompt, tool, reply], false);
-    expect(rows[1]).toMatchObject({ details: [{ text: "Checking.", markdownKey: "reply:part:0" }, tool] });
-    expect(rows[2]).toMatchObject({ id: "reply", text: "Ready", markdownKey: "reply:part:1" });
+    expect(rows[2]).toMatchObject({ details: [{ text: "Checking.", markdownKey: "reply:part:0" }, tool] });
+    expect(rows[1]).toMatchObject({ id: "reply", text: "Ready", markdownKey: "reply:part:1" });
     const firstPartOnly = { ...reply, text: "Checking.", replyParts: reply.replyParts?.slice(0, 1) };
     expect(mobileChatRows([prompt, firstPartOnly], true).at(-1)).toMatchObject({ id: "reply", markdownKey: "reply:part:0" });
-    expect(findMobileChatRow(rows, "reply", "checking")).toEqual({ index: 1, id: "reply:part:0" });
+    expect(findMobileChatRow(rows, "reply", "checking")).toEqual({ index: 2, id: "reply:part:0" });
   });
 
   it("keeps live commentary before a tool started in the same millisecond", () => {
@@ -208,7 +218,7 @@ it("keeps a saved plan document in the transcript while folding tools and task u
   const answer = message("answer", "assistant", 6, { nativeTurnId: "one" });
   for (const desktopFooters of [true, false]) {
     const rows = mobileChatRows([prompt, tool, empty, document, legacyChecklist, progress, answer], false, { desktopFooters });
-    expect(rows.map(({ id }) => id)).toEqual(["prompt", "turn:prompt", "plan-doc", "answer"]);
+    expect(rows.map(({ id }) => id)).toEqual(["prompt", "plan-doc", "answer", "turn:prompt"]);
     expect(rows.find(isChatTurn)?.details.map(({ id }) => id)).toEqual(["read", "legacy-checklist", "checklist"]);
   }
 });
