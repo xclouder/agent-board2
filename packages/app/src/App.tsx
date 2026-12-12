@@ -281,8 +281,8 @@ function Workspace() {
           fleet.machines.length === 0
             ? <Button kind="primary" onPress={() => openForm("relay")}>连接远程机器</Button>
             : <Button kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>
-        ) : <Field label="筛选任务" value={filter} onChange={setFilter} placeholder="标题或项目" inputStyle={styles.search}
-          trailing={<Button kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>} />}
+        ) : <Field label="筛选任务" value={filter} onChange={setFilter} placeholder="标题或项目" inputStyle={[styles.search, styles.toolbarControl]}
+          trailing={<Button style={styles.toolbarControl} kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>} />}
       </View>
       {compact && <View style={styles.tabs}>
         {boardColumns.map((stage) => <Pressable key={stage} accessibilityRole="button" accessibilityLabel={stageStyle[stage].title}
@@ -546,6 +546,7 @@ const styles = StyleSheet.create({
   compactTitle: { fontSize: 26, letterSpacing: -0.5 },
   summary: { fontSize: 13, marginTop: 4, color: palette.secondary },
   search: { width: 190 },
+  toolbarControl: { height: 42 },
   columns: { gap: 12, paddingHorizontal: 24, paddingBottom: 22, flexGrow: 1 },
   compactColumns: { paddingHorizontal: 13, paddingBottom: 13 },
   tabs: { flexDirection: "row", gap: 4, paddingHorizontal: 13, marginBottom: 11 },

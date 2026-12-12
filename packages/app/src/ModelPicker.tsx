@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
-import type { AgentOption, ProviderInfo, Results } from "@agentboard2/protocol";
+import type { AgentOption, ProviderApproval, ProviderInfo, Results } from "@agentboard2/protocol";
 import { AndroidChatSheet } from "./AndroidChatSheet";
-import { ComposerIcon, ProviderIcon } from "./ComposerIcons";
+import { approvalIcons, ComposerIcon, ProviderIcon } from "./ComposerIcons";
 import { ComposerPopover } from "./ComposerPopover";
 import { ErrorText, palette } from "./ui";
 
@@ -20,9 +20,9 @@ interface PickerProps {
   disabled: boolean;
   onOpenChange?(open: boolean): void;
   approval?: {
-    choices: Array<{ id: string; label: string; description?: string }>;
-    current: string;
-    select(id: string): Promise<void>;
+    choices: Array<{ id: ProviderApproval | "default"; label: string; description?: string }>;
+    current: ProviderApproval;
+    select(id: ProviderApproval | "default"): Promise<void>;
   };
   select(option: string, value: string): Promise<void>;
   changeProvider(providerId: string, model?: string): Promise<void>;
@@ -63,7 +63,8 @@ function AndroidModelPicker(props: PickerProps & { modelLabel: string }) {
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel="对话设置" disabled={props.disabled}
       style={styles.phoneTrigger} onPress={() => { props.onOpenChange?.(true); Keyboard.dismiss(); setError(undefined); home(); }}>
-      <ComposerIcon name="shield" size={17} color={props.approval?.current === "full-access" ? "#b57a08" : undefined} />
+      <ComposerIcon name={props.approval ? approvalIcons[props.approval.current] : "shield"} size={17}
+        color={props.approval?.current === "full-access" ? "#b57a08" : undefined} />
       <Text numberOfLines={1} style={styles.phoneTriggerLabel}>{props.modelLabel}</Text>
       <ComposerIcon name="chevron" size={16} />
     </Pressable>
@@ -85,7 +86,7 @@ function AndroidModelPicker(props: PickerProps & { modelLabel: string }) {
             <Text style={styles.optionSection}>权限</Text>
             <View style={styles.optionGroup}>{props.approval.choices.map(({ id, label, description }) =>
               <PickerRow key={id} title={label} description={description} selected={id === props.approval?.current}
-                disabled={saving} shield onPress={() => void apply(() => props.approval!.select(id))} />)}
+                disabled={saving} icon={approvalIcons[id]} onPress={() => void apply(() => props.approval!.select(id))} />)}
             </View>
           </>}
         </>}
@@ -95,13 +96,13 @@ function AndroidModelPicker(props: PickerProps & { modelLabel: string }) {
   </>;
 }
 
-function PickerRow({ title, label, value, description, selected, disabled, shield, onPress }: {
+function PickerRow({ title, label, value, description, selected, disabled, icon, onPress }: {
   title: string; label?: string; value?: string; description?: string; selected?: boolean;
-  disabled?: boolean; shield?: boolean; onPress(): void;
+  disabled?: boolean; icon?: Parameters<typeof ComposerIcon>[0]["name"]; onPress(): void;
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected, disabled }}
     disabled={disabled} style={({ pressed }) => [styles.optionRow, pressed && styles.hover]} onPress={onPress}>
-    {shield && <ComposerIcon name="shield" size={17} />}
+    {icon && <ComposerIcon name={icon} size={17} />}
     <View style={{ flex: 1 }}>
       <Text style={styles.optionLabel}>{title}</Text>
       {description && <Text style={styles.optionDescription}>{description}</Text>}

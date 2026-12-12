@@ -1,6 +1,6 @@
 import type { ReactNode, Ref } from "react";
 import {
-  ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type TextInputProps,
+  ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type TextInputProps, type ViewStyle,
 } from "react-native";
 import type { Stage, Task } from "@agentboard2/protocol";
 
@@ -25,16 +25,17 @@ export const stageStyle: Record<TaskDisplayStage, { title: string; color: string
   done: { title: "已完成", color: "#247453", soft: "#e0f3e9", empty: "暂无已完成任务" },
 };
 
-export function Button({ children, onPress, kind = "secondary", disabled = false, label }: {
+export function Button({ children, onPress, kind = "secondary", disabled = false, label, style }: {
   children: ReactNode;
   onPress(): void;
   kind?: "primary" | "secondary" | "ghost" | "dark";
   disabled?: boolean;
   label?: string;
+  style?: StyleProp<ViewStyle>;
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
     onPress={onPress} style={({ pressed }) => [
-      styles.button, styles[kind], disabled && styles.disabled, pressed && { opacity: 0.78 },
+      styles.button, styles[kind], style, disabled && styles.disabled, pressed && { opacity: 0.78 },
     ]}>
     <Text style={[styles.buttonText, (kind === "primary" || kind === "dark") && { color: "#fff" }]}>{children}</Text>
   </Pressable>;

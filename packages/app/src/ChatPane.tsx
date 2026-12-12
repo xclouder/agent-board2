@@ -31,7 +31,7 @@ import { chatWidths, setChatWidth, useChatWidth } from "./chatWidthPreference";
 import { buildChatTurnDiff, chatDiffPatch, type ChatTurnDiff } from "./chatTurnDiff";
 import { browserAttachments, chooseAttachments, choosePhotos, emptyDraft, queueRecoveryKey, readDraft, restoreDetachedQueueEdit, stageQueueRecovery, writeDraft,
   type DetachedQueueEdit, type Draft, type PendingRewind, type RecoveredQueueDraft, type StoredDraft } from "./chatDrafts";
-import { ComposerIcon, ComposerIconButton, iconTarget, ProviderIcon } from "./ComposerIcons";
+import { approvalIcons, ComposerIcon, ComposerIconButton, iconTarget, ProviderIcon } from "./ComposerIcons";
 import { ComposerPopover } from "./ComposerPopover";
 import { ResumeMenu, ResumeMenuRow } from "./ResumeHistoryControls";
 import { DesktopChatImageGallery, DesktopSingleChatImage } from "./DesktopChatImageGallery";
@@ -729,12 +729,14 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const workItems = messages.filter(({ timeline }) => (timeline?.kind === "worker" && !workerSupport) ||
     (timeline?.kind === "plan" && !timeline.plan && !isChatPlanDocument(timeline))).slice(-12);
   const manualReadOnly = controls?.manualApproval === "read-only";
-  const approvalModes: Array<{ id: ProviderApproval; label: string }> = [
-    { id: "manual", label: manualReadOnly ? "只读" : "手动审批" },
-    { id: "own", label: "Agent 自身设置" }, { id: "full-access", label: "完全访问" },
-  ];
-  if (provider?.automaticApproval) approvalModes.push({ id: "automatic", label: "自动审批" });
-  if (provider?.acceptEditsApproval && !manualReadOnly) approvalModes.push({ id: "accept-edits", label: "允许编辑" });
+  const currentApproval = task.chatApproval ?? provider?.approval ?? "own";
+  const approvalLabels: Record<ProviderApproval, string> = {
+    manual: manualReadOnly ? "只读" : "手动审批", own: "Agent 自身设置", "full-access": "完全访问",
+    automatic: "自动审批", "accept-edits": "允许编辑",
+  };
+  const approvalModes: ProviderApproval[] = ["manual", "own", "full-access"];
+  if (provider?.automaticApproval) approvalModes.push("automatic");
+  if (provider?.acceptEditsApproval && !manualReadOnly) approvalModes.push("accept-edits");
   const approvalDescriptions: Partial<Record<ProviderApproval, string>> = {
     manual: manualReadOnly ? "以只读模式续接 Cursor CLI 会话。" : "执行需要审批的编辑或命令前先询问。",
     own: "使用当前 Agent 的审批设置。",
@@ -2325,7 +2327,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
             <AndroidDictationMeter phase={dictation.phase} level={dictation.level} seconds={dictation.seconds}
               hostName={hostDictation ? machine.name : undefined} />
           </> : <>
-          <ComposerIconButton icon="plus" phone={phoneLayout} label={phoneLayout ? "添加到消息" : "添加附件"}
+          <ComposerIconButton icon="plus" phone={phoneLayout} hoverTip label={phoneLayout ? "添加到消息" : "添加附件"}
             disabled={!loaded || busy || !phoneLayout && draft.attachments.length >= 3}
             onPress={() => {
               if (phoneLayout) { Keyboard.dismiss(); setAddPage("main"); }
@@ -2336,17 +2338,19 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
             <Text style={styles.phonePlaceholderText}>随心输入</Text>
           </Pressable>}
           {visible && !phoneLayout && !collapsedComposer && modern && <ComposerPopover label="访问权限" width={212} height={244} align="start" triggerStyle={iconTarget}
-            trigger={<ComposerIcon name="shield" />} disabled={!online || busy || task.active}>
+            hoverTip={`访问权限 · ${approvalLabels[currentApproval]}`}
+            trigger={<ComposerIcon name={approvalIcons[currentApproval]} />} disabled={!online || busy || task.active}>
             {(close) => <ScrollView style={styles.accessMenu} keyboardShouldPersistTaps="handled">
-              {approvalModes.map(({ id, label }) => {
-                const selected = id === (task.chatApproval ?? provider?.approval ?? "own");
+              {approvalModes.map((id) => {
+                const selected = id === currentApproval;
                 return <Pressable key={id} accessibilityRole="menuitem" accessibilityState={{ selected }}
                   disabled={busy} style={({ pressed }) => [styles.accessRow, (selected || pressed) && styles.accessActive]}
                   onPress={() => void act(async () => {
                     await client().call("chat.approval", { taskId: task.id, approval: id });
                     close();
                   })}>
-                  <Text style={styles.label}>{label}</Text>
+                  <ComposerIcon name={approvalIcons[id]} size={15} />
+                  <Text style={styles.accessLabel}>{approvalLabels[id]}</Text>
                   {selected && <ComposerIcon name="check" size={15} />}
                 </Pressable>;
               })}
@@ -2355,7 +2359,8 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
                   await client().call("chat.approval", { taskId: task.id, approval: null });
                   close();
                 })}>
-                <Text style={styles.label}>恢复 Provider 默认</Text>
+                <ComposerIcon name={approvalIcons.default} size={15} />
+                <Text style={styles.accessLabel}>恢复 Provider 默认</Text>
               </Pressable>}
               <ErrorText error={error} />
             </ScrollView>}
@@ -2368,12 +2373,11 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
             disabled={!online || busy || task.active}
             onOpenChange={setOptionSheet}
             approval={phoneLayout && modern ? {
-              current: task.chatApproval ?? provider.approval ?? "own",
-              choices: [...approvalModes.map(({ id, label }) => ({ id, label, description: approvalDescriptions[id] })),
-                ...(task.chatApproval ? [{ id: "default", label: "恢复 Provider 默认" }] : [])],
+              current: currentApproval,
+              choices: [...approvalModes.map((id) => ({ id, label: approvalLabels[id], description: approvalDescriptions[id] })),
+                ...(task.chatApproval ? [{ id: "default" as const, label: "恢复 Provider 默认" }] : [])],
               select: async (id) => {
-                const mode = approvalModes.find((item) => item.id === id);
-                await client().call("chat.approval", { taskId: task.id, approval: mode?.id ?? null });
+                await client().call("chat.approval", { taskId: task.id, approval: id === "default" ? null : id });
               },
             } : undefined}
             select={async (option, value) => { await client().call("chat.option", { taskId: task.id, option, value }); }}
@@ -2385,9 +2389,9 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           {phoneLayout && <AndroidDictationButton key="dictation" phase={dictation.phase} disabled={!loaded || busy || queueVoice}
             start={() => { dictationAnchor.current = promptFocused ? inputSelection.current : undefined; void dictation.start(); }} stop={dictation.stop} />}
           {visible && desktopLayout && desktopVoiceClient && <DesktopDictationButton dictation={desktopDictation} />}
-          {!recording && !phoneLayout && task.active && hasDraft && <ComposerIconButton icon="stop" label="停止" disabled={!online || busy || task.turnStopping} onPress={stop} />}
+          {!recording && !phoneLayout && task.active && hasDraft && <ComposerIconButton icon="stop" label="停止" danger disabled={!online || busy || task.turnStopping} onPress={stop} />}
           {!recording && (task.active && !hasDraft && !desktopRecording
-            ? <ComposerIconButton icon={phoneLayout ? "stopFilled" : "stop"} phone={phoneLayout} label="停止" primary={!phoneLayout} disabled={!online || busy || task.turnStopping} onPress={stop} />
+            ? <ComposerIconButton icon={phoneLayout ? "stopFilled" : "stop"} phone={phoneLayout} label="停止" danger disabled={!online || busy || task.turnStopping} onPress={stop} />
             : (!phoneLayout || hasDraft) && <ComposerIconButton icon="send" phone={phoneLayout} primary
               disabled={!loaded || busy || !hasDraft && !desktopRecording || resumeQuery === undefined && (!online || !!draftLimit)}
               label={resumeQuery !== undefined ? "打开会话历史" : forkCommand ? forkCommand[1].toLowerCase() === "fork" ? "分叉对话" : "分屏追问"
@@ -2711,8 +2715,8 @@ const styles = StyleSheet.create({
   toolbarSpace: { flex: 1, minWidth: 2 },
   reviewActions: { alignItems: "flex-end" },
   accessMenu: { padding: 5, maxHeight: 230, flexGrow: 0, flexShrink: 1 },
-  accessRow: { minHeight: 32, paddingHorizontal: 8, alignItems: "center", justifyContent: "space-between",
-    flexDirection: "row", borderRadius: 6 },
+  accessRow: { minHeight: 32, paddingHorizontal: 8, alignItems: "center", gap: 7, flexDirection: "row", borderRadius: 6 },
+  accessLabel: { flex: 1, color: palette.ink, fontSize: 13, fontWeight: "600" },
   accessActive: { backgroundColor: palette.accentSoft },
   addSheet: { flexGrow: 0, flexShrink: 1 },
   addContent: { padding: 12, gap: 12 },

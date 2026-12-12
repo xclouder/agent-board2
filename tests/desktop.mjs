@@ -174,6 +174,8 @@ try {
     page.getByRole("button", { name: "新建任务", exact: true }).boundingBox(),
   ]);
   assert.ok(taskFilterBox && createTaskBox);
+  assert.equal(taskFilterBox.y, createTaskBox.y);
+  assert.equal(taskFilterBox.height, createTaskBox.height);
   assert.ok(Math.abs(taskFilterBox.y + taskFilterBox.height / 2 - createTaskBox.y - createTaskBox.height / 2) <= 1);
   const addProject = page.getByRole("button", { name: "添加项目", exact: true });
   const connectMachine = page.getByRole("button", { name: "连接远程机器", exact: true });
@@ -288,7 +290,10 @@ try {
     [attach, access, model, send].map((button) => button.boundingBox()),
   );
   assert.ok(attachBox.x < accessBox.x && accessBox.x < modelBox.x && modelBox.x < sendBox.x);
-  assert.ok([accessBox, modelBox, sendBox].every(({ y }) => Math.abs(y - attachBox.y) <= 1));
+  const centerY = ({ y, height }) => y + height / 2;
+  assert.ok([accessBox, modelBox, sendBox].every((box) => Math.abs(centerY(box) - centerY(attachBox)) <= 1));
+  assert.ok(sendBox.width < attachBox.width && sendBox.width === sendBox.height);
+  assert.equal(await attach.locator("..").getAttribute("title"), "添加附件");
   assert.equal(await send.evaluate((node) => getComputedStyle(node).backgroundColor), "rgb(38, 130, 58)");
   await model.click();
   await page.getByLabel("搜索 Codex 模型", { exact: true }).fill("alternate");
@@ -328,8 +333,25 @@ try {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1440, 900));
   await access.click();
   await wait(page.getByRole("menuitem", { name: "手动审批", exact: true }));
+  const modes = await page.getByRole("menuitem").evaluateAll((items) =>
+    items.map((item) => item.querySelector("svg path")?.getAttribute("d")));
+  assert.ok(modes.every(Boolean) && new Set(modes).size === modes.length);
   await page.keyboard.press("Escape");
   assert.equal(await page.getByRole("menuitem", { name: "手动审批", exact: true }).count(), 0);
+  const defaultTip = await access.locator("..").getAttribute("title");
+  const nextApproval = defaultTip.endsWith("完全访问") ? "手动审批" : "完全访问";
+  const nextMode = page.getByRole("menuitem", { name: nextApproval, exact: true });
+  await access.click();
+  const nextIcon = await nextMode.locator("svg path").getAttribute("d");
+  await nextMode.click();
+  await page.waitForFunction((tip) => document.querySelector('[aria-label="访问权限"]')?.parentElement.title === tip,
+    `访问权限 · ${nextApproval}`);
+  assert.equal(await access.locator("svg path").getAttribute("d"), nextIcon);
+  await access.click();
+  await wait(nextMode);
+  assert.equal(await nextMode.locator("svg").count(), 2);
+  await page.getByRole("menuitem", { name: "恢复 Provider 默认", exact: true }).click();
+  await page.waitForFunction((tip) => document.querySelector('[aria-label="访问权限"]')?.parentElement.title === tip, defaultTip);
   const composer = page.getByLabel("继续对话", { exact: true });
   await composer.evaluate((input) => {
     const data = new DataTransfer();
@@ -351,7 +373,9 @@ try {
   await wait(page.getByText(/fixture session.*Standalone conversation/u));
   await page.getByLabel("继续对话", { exact: true }).fill("Wait forever");
   await page.getByLabel("继续对话", { exact: true }).press("Enter");
-  await wait(page.getByRole("button", { name: "停止", exact: true }));
+  const stop = page.getByRole("button", { name: "停止", exact: true });
+  await wait(stop);
+  assert.equal(await stop.evaluate((node) => getComputedStyle(node).backgroundColor), "rgb(166, 54, 70)");
   await page.getByLabel("继续对话", { exact: true }).fill("Queued from the composer");
   await page.getByRole("button", { name: "加入队列", exact: true }).click();
   await wait(page.getByText("Queued from the composer", { exact: true }));

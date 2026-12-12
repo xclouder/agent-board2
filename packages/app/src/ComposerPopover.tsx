@@ -6,10 +6,10 @@ type Anchor = { x: number; y: number; width: number; height: number };
 const desktopOverlays: symbol[] = [];
 
 export function ComposerPopover({ label, trigger, disabled, width, height, align = "end", preferBelow = false, withinDialog = false,
-  triggerStyle, submenu = false, restoreFocus = false, hasPopup, onOpen, children }: {
+  triggerStyle, submenu = false, restoreFocus = false, hasPopup, hoverTip, onOpen, children }: {
   label: string; trigger: ReactNode; disabled?: boolean; width: number; height: number;
   align?: "start" | "end"; preferBelow?: boolean; withinDialog?: boolean; triggerStyle?: ViewStyle; submenu?: boolean; restoreFocus?: boolean;
-  hasPopup?: "dialog" | "menu"; onOpen?(): void;
+  hasPopup?: "dialog" | "menu"; hoverTip?: string; onOpen?(): void;
   children(close: (returnFocus?: boolean) => void): ReactNode;
 }) {
   const anchorView = useRef<View>(null);
@@ -93,8 +93,7 @@ export function ComposerPopover({ label, trigger, disabled, width, height, align
       </View>
     </View>;
   }
-  return <View ref={anchorView} collapsable={false} style={styles.anchor}>
-    <Pressable accessibilityRole={submenu ? "menuitem" : "button"} accessibilityLabel={label} aria-haspopup={submenu ? "menu" : hasPopup}
+  const button = <Pressable accessibilityRole={submenu ? "menuitem" : "button"} accessibilityLabel={label} aria-haspopup={submenu ? "menu" : hasPopup}
       accessibilityState={{ expanded: Boolean(anchor), disabled }} disabled={disabled}
       onHoverIn={submenu && !disabled && !visible ? () => { hover.current = setTimeout(measure, 160); } : undefined}
       onHoverOut={submenu ? () => clearTimeout(hover.current) : undefined}
@@ -105,7 +104,9 @@ export function ComposerPopover({ label, trigger, disabled, width, height, align
           measure();
         }}>
       {trigger}
-    </Pressable>
+    </Pressable>;
+  return <View ref={anchorView} collapsable={false} style={styles.anchor}>
+    {hoverTip && Platform.OS === "web" ? <span title={hoverTip} style={{ display: "flex" }}>{button}</span> : button}
     {overlay && (Platform.OS === "web" && !withinDialog
       ? (require("react-dom") as { createPortal(node: ReactNode, container: Element): ReactNode }).createPortal(
         <div style={{ position: "fixed", inset: 0, zIndex: 1000 }}>{overlay}</div>, document.body)

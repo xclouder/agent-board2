@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { Image, Platform, Pressable, StyleSheet, Text, type ViewStyle } from "react-native";
 import Svg, { Circle, Defs, LinearGradient, Path, Stop } from "react-native-svg";
+import type { ProviderApproval } from "@agentboard2/protocol";
 import { palette } from "./ui";
 
 const logos: Record<string, number> = {
@@ -54,6 +55,8 @@ const paths = {
   addProject: "M3 19a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5l2 2h11a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3 M9 13h6 M12 10v6",
   minus: "M5 12h14",
   shield: "M12 22s7-4 7-11V5l-7-3-7 3v6c0 7 7 11 7 11z M12 8v4 M12 16h.01",
+  shieldCheck: "M12 22s7-4 7-11V5l-7-3-7 3v6c0 7 7 11 7 11z M9 12l2 2 4-4",
+  unlock: "M5 11h14v10H5z M8 11V7a4 4 0 0 1 7.5-2 M12 15v2",
   question: "M21 11.6a9 9 0 0 1-12.7 8.2L3 21l1.2-5.3A9 9 0 1 1 21 11.6Z M9.3 9a2.8 2.8 0 1 1 4.3 2.4c-1 .6-1.6 1-1.6 2.1 M12 17h.01",
   send: "M12 19V5m-7 7 7-7 7 7",
   fork: "M12 18v-4m0 0a6 6 0 0 1-6-6V7m6 7a6 6 0 0 0 6-6V7M8 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm12 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm-6 15a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z",
@@ -129,6 +132,10 @@ const paths = {
 
 type Icon = keyof typeof paths;
 
+export const approvalIcons: Record<ProviderApproval | "default", Icon> = {
+  manual: "shield", own: "settings", "full-access": "unlock", automatic: "shieldCheck", "accept-edits": "pencil", default: "refresh",
+};
+
 export function ComposerIcon({ name, size = 16, color = palette.secondary }: { name: Icon; size?: number; color?: string }) {
   return <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color}
     strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
@@ -137,17 +144,20 @@ export function ComposerIcon({ name, size = 16, color = palette.secondary }: { n
   </Svg>;
 }
 
-export function ComposerIconButton({ icon, label, phone, compact, primary, disabled, onPress, onLongPress }: {
+export function ComposerIconButton({ icon, label, phone, compact, primary, danger, hoverTip, disabled, onPress, onLongPress }: {
   icon: Icon; label: string; phone?: boolean; compact?: boolean; primary?: boolean; disabled?: boolean;
+  danger?: boolean; hoverTip?: boolean;
   onPress(): void; onLongPress?(): void;
 }) {
   const button = <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
     style={({ pressed }) => [styles.icon, phone && styles.phoneIcon, compact && styles.compactIcon,
+      !phone && (primary || danger) && styles.desktopAction,
       primary ? phone ? styles.phoneSend : styles.send : pressed && styles.hover,
+      danger && styles.danger,
       disabled && { opacity: 0.5 }]} onPress={onPress} onLongPress={onLongPress}>
-    <ComposerIcon name={icon} size={phone ? 19 : compact ? 14 : 16} color={primary ? "#fff" : phone ? "#171717" : undefined} />
+    <ComposerIcon name={icon} size={phone ? 19 : compact || primary || danger ? 14 : 16} color={primary || danger ? "#fff" : phone ? "#171717" : undefined} />
   </Pressable>;
-  return compact && Platform.OS === "web" ? <span title={label} style={{ display: "flex" }}>{button}</span> : button;
+  return (compact || hoverTip) && Platform.OS === "web" ? <span title={label} style={{ display: "flex" }}>{button}</span> : button;
 }
 
 export const iconTarget: ViewStyle = { height: 32, width: 32, alignItems: "center", justifyContent: "center" };
@@ -155,8 +165,10 @@ export const iconTarget: ViewStyle = { height: 32, width: 32, alignItems: "cente
 const styles = StyleSheet.create({
   icon: { ...iconTarget, borderRadius: 16 },
   compactIcon: { height: 26, width: 26, borderRadius: 5 },
+  desktopAction: { height: 26, width: 26, borderRadius: 13 },
   phoneIcon: { width: 38, height: 38, borderRadius: 19, backgroundColor: "#f3f3f3" },
   phoneSend: { backgroundColor: "#171717" },
   send: { backgroundColor: "#26823a" },
+  danger: { backgroundColor: palette.danger },
   hover: { backgroundColor: palette.canvas },
 });
