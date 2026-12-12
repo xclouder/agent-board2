@@ -1051,7 +1051,7 @@ export class Board {
     for (const { task } of this.store.state.tasks) {
       if (task.providerId === providerId && !task.active) this.track(this.closeSession(task.id));
     }
-    if (config.command !== undefined || config.args !== undefined || pathChanged) {
+    if (config.command !== undefined || config.args !== undefined || pathChanged || (config.env && provider.chatPrerequisite)) {
       this.detection.delete(providerId);
       this.detecting.delete(providerId);
     }
@@ -1069,7 +1069,7 @@ export class Board {
         const terminalCommand = plugin.terminal?.command === plugin.command ? info.command : plugin.terminal?.command;
         const result = await probeProvider({
           cwd: this.home, command: info.command, args: info.args, env: this.store.state.providers[plugin.id]?.env ?? {},
-        }, plugin.native, terminalCommand, this.lifetime.signal);
+        }, plugin.native, terminalCommand, this.lifetime.signal, plugin.chatPrerequisite);
         if (this.stopping || this.detecting.get(plugin.id) !== request) return;
         this.detection.set(plugin.id, result);
         this.publishBoard();

@@ -126,6 +126,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   switch (method) {
     case "initialize":
       respond(id, codex ? {} : {
+        ...(provider === "pi" && { agentInfo: { name: "pi-acp", version: "0.0.35" } }),
         protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, ...(process.env.FIXTURE_MODEL_CATALOG === "1" && { delete: {} }) } },
         authMethods: ["oauth-personal", "oauth-business", "gemini-api-key", "agent-platform"].map((method) => ({ id: method })),
       });
@@ -268,7 +269,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           content: { type: "text", text: user ? event.content[0].text : event.text },
         } });
       }
-      respond(id, {});
+      respond(id, provider === "pi" ? {
+        configOptions: [{ id: "thought_level", category: "thought_level", type: "select", name: "Thinking",
+          currentValue: "low", options: [{ value: "low", name: "Low" }] }],
+        modes: { currentModeId: "low", availableModes: [{ id: "low", name: "Low" }] },
+      } : {});
       break;
     case "turn/start":
     case "session/prompt": {

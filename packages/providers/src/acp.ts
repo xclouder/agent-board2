@@ -102,6 +102,7 @@ export async function acpSession(
   const settledItems = new Set<string>();
   let currentSession: string | undefined;
   const controls: AgentControls = { options: [], commands: [] };
+  let piAdapter = false;
   const optionMethods = new Map<string, string>();
   const history = launch.captureHistory && previousId ? new AcpHistory() : undefined;
   let replaying = false;
@@ -119,6 +120,8 @@ export async function acpSession(
     ];
     for (const option of nativeOptions) {
       if (!Array.isArray(option.data)) continue;
+      // pi-acp also reports thinking levels as legacy modes.
+      if (piAdapter && option.id === "mode" && controls.options.some(({ id }) => id === "thought_level")) continue;
       const choices = option.data.map(record).flatMap((row) => typeof row[option.key] === "string"
         ? [{ id: String(row[option.key]), label: String(row.name ?? row[option.key]) }] : []);
       if (!choices.length || controls.options.some((current) => current.id === option.id)) continue;
@@ -199,6 +202,7 @@ export async function acpSession(
   };
   try {
     const init = await initializeAcp(rpc, launch.authMethod);
+    piAdapter = record(init.agentInfo).name === "pi-acp";
     const params = { cwd: launch.cwd, mcpServers: [] };
     const capabilities = record(init.agentCapabilities);
     controls.image = record(capabilities.promptCapabilities).image === true;

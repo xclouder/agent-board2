@@ -5,7 +5,8 @@ export { inspectAgyTextTarget, runAgyTextTask } from "./agy-text-task.js";
 export { findCodexConversationLog, listCodexModels, readCodexHistory, readCodexConversationPreview } from "./codex.js";
 export { listAcpModels } from "./acp.js";
 export { listAgyModels } from "./agy-models.js";
-import type { Launch } from "./rpc.js";
+import { launchEnvironment, type Launch } from "./rpc.js";
+import { resolveExecutable } from "./probe.js";
 import type { NativeMessage } from "./history.js";
 import type { AgentControls, AgentQuestion, ApprovalContext, ChatAttachment, ChatWorkerResponse, PermissionRequest, ProviderApproval, ProviderInfo, TimelineItem } from "@agentboard2/protocol";
 
@@ -53,6 +54,7 @@ export interface ProviderPlugin {
   accountSupport?: ProviderInfo["accountSupport"];
   installUrl?: string;
   defaultEnabled?: boolean;
+  chatPrerequisite?(launch: Launch): string | undefined;
   open(launch: Launch, sessionId?: string, signal?: AbortSignal): Promise<AgentSession>;
 }
 
@@ -96,6 +98,15 @@ export const builtInProviders: readonly ProviderPlugin[] = [
   acp("kilo", "Kilo", "kilo", ["acp"], "https://kilocode.ai/"),
   acp("hermes", "Hermes Agent", "hermes", ["acp"], "https://github.com/NousResearch/hermes-agent"),
   acp("qwen", "Qwen Code", "qwen", ["--acp"], "https://github.com/QwenLM/qwen-code"),
+  acp("pi", "Pi", "pi-acp", [], "https://github.com/svkozak/pi-acp#readme", {
+    terminal: { command: "pi", resumeArgs: (id) => ["--session", id] },
+    chatPrerequisite(launch) {
+      if (launch.command !== "pi-acp") return;
+      const env = launchEnvironment(launch);
+      const command = env.PI_ACP_PI_COMMAND ?? (process.platform === "win32" ? "pi.cmd" : "pi");
+      if (!resolveExecutable(command, launch.env, launch.cwd)) return "pi-acp 需要 Pi CLI，请安装 Pi 或配置 PI_ACP_PI_COMMAND";
+    },
+  }),
   acp("omp", "Oh My Pi", "omp", ["acp"], "https://github.com/can1357/oh-my-pi"),
   acp("cline", "Cline", "cline", ["--acp"], "https://cline.bot/"),
   acp("auggie", "Auggie", "auggie", ["--acp"], "https://www.augmentcode.com/"),

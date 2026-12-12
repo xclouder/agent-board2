@@ -55,6 +55,8 @@ CLI 输出 JSON。用 `npm run cli -- --help` 查看任务、对话和 Provider 
 
 先在 daemon 主机安装相应 CLI。客户端的「设置 → Provider」按机器检测 CLI 和聊天协议，支持启停、默认 Provider、启动参数、环境变量与登录管理。默认启用 Codex、Antigravity、Cursor 和 CodeBuddy。目录也包含 Claude Code、OpenCode、Copilot CLI、Gemini CLI 等，可以按需启用。Codex 和 Claude Code 支持独立登录目录，Cursor 使用主机登录，Windows 可保存和切换 `agy` 的共享登录。每个 Provider 的功能取决于其 CLI 版本及协议支持。
 
+Pi 的 Chat 通过 [pi-acp](https://github.com/svkozak/pi-acp#readme) 连接 Pi RPC，终端直接运行 `pi`。在 daemon 主机运行 `npm install -g @earendil-works/pi-coding-agent pi-acp`，打开 `pi` 并用 `/login` 配置模型账号，然后在「设置 → Provider」启用 Pi 并重新检测。Pi 终端和 Chat 共用主机上的 Pi 会话。Pi 默认直接执行内置工具，Chat 会显示 Pi 发出的审批请求。
+
 Antigravity 的 Chat 可单独选择 Google 个人账号、Gemini Enterprise、Gemini API Key 或 Google Agent Platform。Google 浏览器登录通过 `agy` 运行，登录链接和验证状态由发起客户端处理。API Key 加密保存在 daemon 主机，Agent Platform 使用主机的应用默认凭据。内置终端继续使用 `agy` 自身的账号设置。
 
 ```sh

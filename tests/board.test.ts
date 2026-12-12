@@ -1206,7 +1206,7 @@ test("a CLI-first tab adopts a native conversation without replacing the board t
   expect((await client.call("task.get", { taskId: chat.id })).messages.map(({ text }) => text)).toEqual(["CLI input", "CLI output"]);
 });
 
-test.each(["codex", "antigravity"])("%s imports project CLI history and continues its native conversation", async (providerId) => {
+test.each(["codex", "antigravity", "pi"])("%s imports project CLI history and continues its native conversation", async (providerId) => {
   const daemon = await start();
   const client = await connect(daemon.connection.direct);
   const cwd = scratch();
@@ -1218,7 +1218,7 @@ test.each(["codex", "antigravity"])("%s imports project CLI history and continue
     { id: sessionId, cwd, name: "CLI from this project", updatedAt: 1_778_000_000, prompt: "Prior question", reply: "Prior answer" },
     { id: "another-session", name: "A different project", cwd: other, updatedAt: 1_778_000_001 },
   ]));
-  await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  await client.call("provider.set", { providerId, config: { enabled: true, command: process.execPath, args: [fixture, providerId] } });
   expect(await client.call("chat.history", { projectId: project.id, providerId })).toEqual([
     { id: sessionId, title: "CLI from this project", updatedAt: new Date(1_778_000_000_000).toISOString() },
   ]);
@@ -1262,6 +1262,7 @@ test.each(["codex", "antigravity"])("%s imports project CLI history and continue
   await expect(client.call("chat.adopt", { ...resume, scopeTaskId: anotherScope.id })).rejects.toThrow("工作区或账号已变化");
   await expect(client.call("chat.adopt", { projectId: project.id, providerId, sessionId: "another-session" })).rejects.toThrow();
   const chat = await client.call("chat.adopt", resume);
+  if (providerId === "pi") expect(chat.controls?.options.map(({ id }) => id)).toEqual(["thought_level"]);
   expect((await client.call("task.get", { taskId: chat.id })).messages.map(({ text }) => text)).toEqual(["Prior question", "Prior answer"]);
   expect((await client.call("chat.adopt", { projectId: project.id, providerId, sessionId })).id).toBe(chat.id);
   expect(await client.call("chat.history", history)).toEqual([]);
