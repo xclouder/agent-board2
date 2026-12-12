@@ -66,7 +66,7 @@ export async function probeProvider(
   try {
     const init = record(await rpc.request("initialize", {
       ...(native === "acp" && { protocolVersion: 1, clientCapabilities: {} }),
-      clientInfo: { name: "agentboard2", title: "AgentBoard2", version: "0.0.6" },
+      clientInfo: { name: "agentboard2", title: "AgentBoard2", version: "0.0.7" },
     }, 28_000));
     chat = native === "codex" || init.protocolVersion === 1;
     if (!chat) detail = "ACP 协议版本不兼容";

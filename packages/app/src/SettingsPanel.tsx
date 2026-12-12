@@ -15,7 +15,7 @@ import { checkAndroidUpdate, releasePage, type UpdateState } from "./updates";
 import type { useFleet } from "./useFleet";
 
 type Fleet = ReturnType<typeof useFleet>;
-const installed = nativeApplicationVersion ?? "0.0.6";
+const installed = nativeApplicationVersion ?? "0.0.7";
 const ignoreKey = "agentboard2:update-ignore";
 
 export function useReleaseUpdates() {

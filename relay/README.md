@@ -8,7 +8,7 @@ The standalone npm package targets Linux x64 with glibc 2.36 or later. It includ
 
 ```sh
 sudo apt-get install libstdc++6 libsctp1 openssl ca-certificates
-npm install -g ./agentboard2-relay-0.1.5.tgz
+npm install -g ./agentboard2-relay-0.1.6.tgz
 AGENTBOARD2_RELAY_HOST=0.0.0.0 agentboard2-relay
 ```
 
