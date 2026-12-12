@@ -33,23 +33,26 @@ export function Button({ children, onPress, kind = "secondary", disabled = false
   </Pressable>;
 }
 
-export function Field({ label, value, onChange, placeholder, multiline = false, secret = false }: {
+export function Field({ label, value, onChange, placeholder, multiline = false, secret = false, readOnly = false }: {
   label: string;
   value: string;
   onChange(value: string): void;
   placeholder?: string;
   multiline?: boolean;
   secret?: boolean;
+  readOnly?: boolean;
 }) {
   return <View style={{ gap: 6 }}>
     <Text style={styles.label}>{label}</Text>
     <TextInput accessibilityLabel={label} value={value} onChangeText={onChange} placeholder={placeholder}
-      placeholderTextColor={palette.muted} multiline={multiline} secureTextEntry={secret}
+      placeholderTextColor={palette.muted} multiline={multiline} secureTextEntry={secret} editable={!readOnly}
       autoCapitalize="none" style={[styles.input, multiline && styles.multiline]} />
   </View>;
 }
 
-export function Dialog({ title, children, close }: { title: string; children: ReactNode; close(): void }) {
+export function Dialog({ title, children, close, maxWidth }: {
+  title: string; children: ReactNode; close(): void; maxWidth?: number;
+}) {
   const requestClose = () => {
     if (Platform.OS === "android" && Keyboard.isVisible()) Keyboard.dismiss();
     else close();
@@ -57,7 +60,7 @@ export function Dialog({ title, children, close }: { title: string; children: Re
   return <Modal transparent animationType="fade" onRequestClose={requestClose}>
     <KeyboardAvoidingView behavior={Platform.OS === "android" ? "height" : Platform.OS === "ios" ? "padding" : undefined}
       style={styles.backdrop}>
-      <View style={styles.dialog}>
+      <View style={[styles.dialog, maxWidth === undefined ? undefined : { maxWidth }]}>
         <View style={styles.dialogHeader}>
           <Text accessibilityRole="header" style={styles.dialogTitle}>{title}</Text>
           <Button label="关闭弹窗" kind="ghost" onPress={close}>×</Button>

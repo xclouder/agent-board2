@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import type { Project } from "@agentboard2/protocol";
 import type { Machine } from "./useFleet";
 import { desktopBridge } from "./connectionStorage";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
+import { PairingEditor } from "./PairingEditor";
 
 export type FormName = "task" | "project" | "relay";
 type Fleet = ReturnType<typeof import("./useFleet").useFleet>;
@@ -22,25 +22,17 @@ export function ChoiceList({ options, selected, onChange }: {
   </View>;
 }
 
-function ProjectSelector({ projects, id, setId }: { projects: Project[]; id: string; setId(id: string): void }) {
-  return <ChoiceList selected={id} onChange={setId} options={projects.map(({ id, name }) => ({ id, label: name }))} />;
-}
-
-export function BoardForm({ kind, fleet, machine: requested, project, close }: {
-  kind: FormName; fleet: Fleet; machine?: Machine; project?: Project; close(): void;
+export function BoardForm({ kind, fleet, machine: requested, close, pairingLink }: {
+  kind: Exclude<FormName, "task">; fleet: Fleet; machine?: Machine; close(): void; pairingLink?: string;
 }) {
   const online = fleet.machines.filter((machine) => machine.status === "online");
   const [key, setKey] = useState((requested?.status === "online" ? requested : online[0])?.key ?? "");
   const machine = online.find((item) => item.key === key);
-  const [projectId, setProjectId] = useState(project?.id ?? "");
-  const projects = machine?.snapshot?.projects ?? [];
-  const selectedProject = projects.find((item) => item.id === projectId) ?? projects[0];
   const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
   const [path, setPath] = useState("");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const labels = { task: "新建任务", project: "添加项目", relay: "连接远程机器" };
+  const labels = { project: "添加项目", relay: "连接远程机器" };
 
   async function run(action: () => Promise<unknown> | unknown) {
     setBusy(true);
@@ -66,19 +58,6 @@ export function BoardForm({ kind, fleet, machine: requested, project, close }: {
           options={online.map(({ key, name }) => ({ id: key, label: name }))} />
         : <Text style={style.hint}>连接机器后可以在这里配置项目、任务和 Provider。</Text>
       )}
-      {kind === "task" && machine && <>
-        <ProjectSelector projects={projects} id={selectedProject?.id ?? ""} setId={setProjectId} />
-        {!selectedProject && <Text style={style.hint}>先在这台机器添加一个项目。</Text>}
-        <Field label="任务标题" value={title} onChange={setTitle} placeholder="例如：修复导出报表的日期格式" />
-        <Field label="任务描述" value={body} onChange={setBody} multiline placeholder="描述目标与验收条件" />
-        <Field label="已有 Git worktree（可选）" value={path} onChange={setPath} placeholder="默认使用项目目录" />
-        <Button kind="primary" disabled={busy || !selectedProject || !title.trim() || !body.trim()} onPress={() => {
-          if (!selectedProject) return;
-          void run(() => fleet.clientFor(key).call("task.create", {
-            projectId: selectedProject.id, title, description: body, cwd: path.trim() || undefined,
-          }));
-        }}>加入待办</Button>
-      </>}
       {kind === "project" && machine && <>
         <Field label="项目目录" value={path} onChange={setPath} placeholder="输入所选机器上的目录路径" />
         {key === "local" && desktopBridge && <Button onPress={() => void browse()}>浏览目录</Button>}
@@ -87,8 +66,8 @@ export function BoardForm({ kind, fleet, machine: requested, project, close }: {
           fleet.clientFor(key).call("project.add", { path, name: title.trim() || undefined }))}>添加项目</Button>
       </>}
       {kind === "relay" && <>
-        <Field label="配对 JSON" value={body} onChange={setBody} multiline placeholder="粘贴远程 daemon 输出的配对信息" />
-        <Button kind="primary" disabled={busy || !fleet.storageReady || !body.trim()} onPress={() => void run(() => fleet.addPair(body))}>连接机器</Button>
+        <PairingEditor initial={pairingLink} ready={fleet.storageReady} busy={busy}
+          onConnect={(pair) => void run(() => fleet.addPair(pair))} />
         <ErrorText error={fleet.storageError} />
         {fleet.machines.filter((item) => item.key !== "local").map((item) => <View key={item.key} style={style.machine}>
           <View style={{ flex: 1 }}>

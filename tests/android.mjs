@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { BoardClient } from "@agentboard2/client";
 import { startDaemon } from "@agentboard2/daemon";
+import { createPairingLink } from "@agentboard2/protocol";
 
 const apk = resolve(process.env.AGENTBOARD2_TEST_APK ?? "artifacts/AgentBoard2-android.apk");
 const relay = process.env.AGENTBOARD2_TEST_RELAY;
@@ -134,18 +135,18 @@ try {
   } else {
     await shell("am", "force-stop", appId);
   }
-  await openApp();
-  await find("全局看板");
-  await tap("机器与项目");
-  await tap("连接远程机器");
-  await fill("配对 JSON", JSON.stringify(daemon.connection.pairing));
+  const link = createPairingLink(daemon.connection.pairing);
+  const launched = await shell("am", "start", "-a", "android.intent.action.VIEW", "-d", `'${link}'`, appId);
+  assert.ok(!launched.includes("Error:"), "The APK must register the AgentBoard2 pairing link");
+  await find(`连接到 PC Android test · ${androidRelay}`);
   await tap("连接机器");
   await openWindowsProject();
   console.log("Android authenticated the Windows daemon through the relay");
 
   await tap("新建任务");
-  await fill("任务标题", taskTitle);
   await fill("任务描述", `Use PowerShell Set-Content android-relay-check.txt ${marker} then submit for review`);
+  await tap("展开执行设置");
+  await fill("任务标题（可选）", taskTitle);
   await tap("加入待办");
   const queued = await until(async () =>
     (await pc.call("board.get", {})).tasks.find((task) => task.title === taskTitle),
@@ -154,6 +155,15 @@ try {
   assert.equal(queued.stage, "todo");
   await openBoard();
   await tap(taskTitle, (node) => node.class === "android.widget.Button");
+  await tap("配置执行");
+  await tap("展开执行设置");
+  await tap("Codex");
+  const executionOptions = await pc.call("task.options", { projectId: queued.projectId, providerId: "codex" });
+  const model = executionOptions.model?.choices.find(({ id }) => id === executionOptions.model.current) ?? executionOptions.model?.choices[0];
+  await tap(model?.label ?? "使用默认模型");
+  const selectedOptions = await pc.call("task.options", { projectId: queued.projectId, providerId: "codex", model: model?.id });
+  const effort = selectedOptions.effort?.choices.find(({ id }) => id === selectedOptions.effort.current) ?? selectedOptions.effort?.choices[0];
+  await tap(effort?.label ?? "使用默认推理强度");
   await tap("启动任务");
   console.log("Android started the Codex task on Windows");
   let notified = false;
@@ -207,9 +217,29 @@ try {
   if (process.env.AGENTBOARD2_TEST_ANDROID_HISTORY_SCREENSHOT) {
     await capture(resolve(process.env.AGENTBOARD2_TEST_ANDROID_HISTORY_SCREENSHOT));
   }
+  await tap("机器与项目");
+  await tap("设置");
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if ((await elements()).some((node) => matches(node, "默认 Agent"))) break;
+    const dimensions = (await shell("wm", "size")).match(/(\d+)x(\d+)/gu).at(-1).split("x").map(Number);
+    const [width, height] = dimensions;
+    await shell("input", "swipe", Math.round(width / 2), Math.round(height * 0.78),
+      Math.round(width / 2), Math.round(height * 0.45), "420");
+  }
+  await find("新 Agent");
+  await tap("默认 Agent");
+  await tap("空白终端");
+  await until(async () => (await pc.call("board.get", {})).defaultProvider === "blank-terminal",
+    "the default Agent setting on Windows");
+  await tap("默认 Agent");
+  await tap("自动");
+  await until(async () => !(await pc.call("board.get", {})).defaultProvider,
+    "the restored Agent setting on Windows");
+  if (process.env.AGENTBOARD2_TEST_ANDROID_PROVIDER_SCREENSHOT) {
+    await capture(resolve(process.env.AGENTBOARD2_TEST_ANDROID_PROVIDER_SCREENSHOT));
+  }
+  console.log("Android opened the PC's Provider settings and changed its default Agent through the relay");
   if (process.env.AGENTBOARD2_TEST_LIVE_UPDATES === "1") {
-    await tap("机器与项目");
-    await tap("设置");
     await tap("应用更新");
     await find("AgentBoard2 0.0.1");
     await tap("检查更新");

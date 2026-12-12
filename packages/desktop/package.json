@@ -21,6 +21,7 @@
   },
   "build": {
     "appId": "app.agentboard2.desktop",
+    "protocols": [{ "name": "AgentBoard2 配对链接", "schemes": ["agentboard2"] }],
     "electronVersion": "44.2.0",
     "directories": { "output": "release/${version}" },
     "files": ["src/**/*", "package.json"],
@@ -29,6 +30,7 @@
       { "from": "dist", "to": ".", "filter": ["daemon.cjs", "daemon.cjs.LEGAL.txt"] },
       { "from": "../../node_modules/node-pty", "to": "node_modules/node-pty", "filter": ["package.json", "lib/**", "prebuilds/win32-*/**", "build/Release/**"] },
       { "from": "../relay-wire/LICENSE", "to": "licenses/relay-wire-LICENSE" },
+      { "from": "../app/AGENT-BOARD-LICENSE", "to": "licenses/AGENT-BOARD-LICENSE" },
       { "from": "../../THIRD_PARTY.md", "to": "licenses/THIRD_PARTY.md" }
     ],
     "publish": [{ "provider": "github", "owner": "xclouder", "repo": "agent-board2" }],

@@ -4,9 +4,10 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, statSyn
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
-  AgentControls, ChatAttachment, Conversation, Message, Params, PermissionRequest, ProviderInfo, ServerFrame, Snapshot, Task,
+  AgentControls, AgentOption, ChatAttachment, Conversation, Message, Params, PermissionRequest, ProviderInfo, ServerFrame, Snapshot, Task, TaskOptions,
 } from "@agentboard2/protocol";
-import { fileConversations, listNativeConversations, probeProvider, type AgentSession, type Launch, type ProviderPlugin } from "@agentboard2/providers";
+import { internalTaskProjectId } from "@agentboard2/protocol";
+import { chatApprovalModes, fileConversations, listNativeConversations, probeProvider, terminalApprovalArgs, type AgentSession, type Launch, type ProviderPlugin } from "@agentboard2/providers";
 import { AntigravityAccount } from "./antigravity-account.js";
 import { Store, type StoredTask } from "./store.js";
 import { Accounts } from "./accounts.js";
@@ -14,6 +15,10 @@ import { TerminalSessions } from "./terminal.js";
 
 const now = () => new Date().toISOString();
 const message = (role: Message["role"], text: string): Message => ({ id: randomUUID(), role, text, at: now() });
+function taskTitle(description: string) {
+  const firstLine = description.trim().split(/[\r\n\u2028\u2029]/u, 1)[0].trim();
+  return Array.from(firstLine).slice(0, 70).join("").trimEnd();
+}
 
 function directory(path: string): string {
   const realPath = realpathSync(resolve(path));
@@ -51,11 +56,31 @@ interface ActiveRun {
   };
 }
 
+function executionOptions(controls?: AgentControls & Pick<TaskOptions, "modelEfforts">): TaskOptions {
+  return {
+    model: controls?.options.find((option) => option.category === "model" || option.id === "model"),
+    effort: controls?.options.find((option) => option.category === "thought_level" ||
+      ["effort", "reasoning_effort", "thought_level", "reasoning"].includes(option.id)),
+    modelEfforts: controls?.modelEfforts,
+  };
+}
+
+async function selectExecutionOption(session: AgentSession, option: AgentOption | undefined, value: string | null, label: string) {
+  if (!option && value === null) return;
+  if (!option || value === null || !option.choices.some(({ id }) => id === value)) {
+    throw new Error(`请选择可用的${label}`);
+  }
+  if (option.current === value) return;
+  if (!session.setOption) throw new Error(`该 Provider 无法设置${label}`);
+  return session.setOption(option.id, value);
+}
+
 export class Board {
   private readonly sessions = new Map<string, AgentSession>();
   private readonly sessionAccounts = new Map<string, { id?: string; revision?: number }>();
   private readonly opening = new Map<string, Promise<AgentSession>>();
   private readonly terminalOpening = new Set<string>();
+  private readonly starting = new Set<string>();
   private readonly adopting = new Set<string>();
   private agyCredentialBusy = false;
   private readonly active = new Map<string, ActiveRun>();
@@ -63,6 +88,7 @@ export class Board {
   private readonly lifetime = new AbortController();
   private stopping = false;
   private readonly detection = new Map<string, NonNullable<ProviderInfo["detection"]>>();
+  private readonly detecting = new Map<string, symbol>();
   private readonly accounts: Accounts;
   readonly antigravity: AntigravityAccount;
   private readonly terminals: TerminalSessions;
@@ -82,6 +108,9 @@ export class Board {
   snapshot(): Snapshot {
     return {
       host: this.host,
+      capabilities: { providerDetection: true, providerSettings: true, optionalTaskTitle: true, taskEditing: true },
+      providerDefaults: this.store.state.providerDefaults,
+      defaultProvider: this.store.state.defaultProvider,
       projects: this.store.state.projects,
       tasks: this.store.state.tasks.filter(({ task }) => task.kind !== "chat").map(({ task }) => this.visibleTask(task)),
       chats: this.store.state.tasks.filter(({ task }) => task.kind === "chat" || task.stage !== "todo")
@@ -91,7 +120,7 @@ export class Board {
   }
 
   get busy(): boolean {
-    return this.active.size > 0 || this.opening.size > 0 || this.terminalOpening.size > 0 || this.adopting.size > 0 ||
+    return this.active.size > 0 || this.opening.size > 0 || this.starting.size > 0 || this.terminalOpening.size > 0 || this.adopting.size > 0 ||
       this.terminals.active || this.antigravity.busy || this.agyCredentialBusy;
   }
 
@@ -116,13 +145,19 @@ export class Board {
 
   setProvider({ providerId, config }: Params<"provider.set">): ProviderInfo {
     const provider = this.provider(providerId);
+    const lookupPath = (env?: Record<string, string>) => Object.entries(env ?? {})
+      .find(([key]) => key.toUpperCase() === "PATH")?.[1];
+    const pathChanged = config.env && lookupPath(config.env) !== lookupPath(this.store.state.providers[providerId]?.env);
     this.store.update((state) => {
       state.providers[providerId] = { ...state.providers[providerId], ...config };
     });
     for (const { task } of this.store.state.tasks) {
       if (task.providerId === providerId && !task.active) this.track(this.closeSession(task.id));
     }
-    if (config.command || config.args || config.env) this.detection.delete(providerId);
+    if (config.command !== undefined || config.args !== undefined || pathChanged || (config.env && provider.chatPrerequisite)) {
+      this.detection.delete(providerId);
+      this.detecting.delete(providerId);
+    }
     this.publishBoard();
     return this.providerInfo(provider);
   }
@@ -131,11 +166,14 @@ export class Board {
     const selected = providerId ? [this.provider(providerId)] : [...this.providers.values()];
     const detection = Promise.all(selected.map(async (plugin) => {
       const info = this.providerInfo(plugin);
+      const request = Symbol();
+      this.detecting.set(plugin.id, request);
       try {
+        const terminalCommand = plugin.terminal?.command === plugin.command ? info.command : plugin.terminal?.command;
         const result = await probeProvider({
           cwd: this.home, command: info.command, args: info.args, env: this.store.state.providers[plugin.id]?.env ?? {},
-        }, plugin.native, plugin.terminal?.command, this.lifetime.signal);
-        if (this.stopping) return;
+        }, plugin.native, terminalCommand, this.lifetime.signal, plugin.chatPrerequisite);
+        if (this.stopping || this.detecting.get(plugin.id) !== request) return;
         this.detection.set(plugin.id, result);
         this.publishBoard();
       } catch (error) { if (!this.stopping) throw error; }
@@ -146,10 +184,31 @@ export class Board {
   }
 
   setDefault(providerId?: string): ProviderInfo[] {
-    if (providerId && !this.providerInfo(this.provider(providerId)).enabled) throw new Error("默认 Provider 必须已启用");
+    if (providerId && providerId !== "blank-terminal" && !this.providerInfo(this.provider(providerId)).enabled) {
+      throw new Error("默认 Provider 必须已启用");
+    }
     this.store.update((state) => { state.defaultProvider = providerId; });
     this.publishBoard();
     return this.snapshot().providers;
+  }
+
+  setProviderDefaults(defaults: Params<"provider.defaults">) {
+    if (defaults.codexHistoryHome) defaults.codexHistoryHome = directory(defaults.codexHistoryHome);
+    const next = this.store.update((state) => (
+      state.providerDefaults = { ...state.providerDefaults, ...defaults }
+    ));
+    this.publishBoard();
+    return next;
+  }
+
+  setProviderEnvironment({ providerId, name, value }: Params<"provider.environment">) {
+    const env = { ...this.store.state.providers[providerId]?.env };
+    if (process.platform === "win32") {
+      for (const key of Object.keys(env)) if (key.toUpperCase() === name.toUpperCase()) delete env[key];
+    }
+    if (value === undefined) delete env[name];
+    else Object.defineProperty(env, name, { value, writable: true, configurable: true, enumerable: true });
+    return this.setProvider({ providerId, config: { env } });
   }
 
   accountStatus({ providerId }: Params<"provider.accounts">) { return this.accounts.status(this.provider(providerId)); }
@@ -162,6 +221,10 @@ export class Board {
   }
   accountRemove({ providerId, accountId }: Params<"provider.account.remove">) {
     return this.withAccountChange(providerId, () => this.accounts.remove(this.provider(providerId), accountId));
+  }
+
+  accountRename({ providerId, accountId, label }: Params<"provider.account.rename">) {
+    return this.accounts.rename(this.provider(providerId), accountId, label);
   }
 
   async startAntigravityLogin(owner: string, signal: AbortSignal) {
@@ -205,9 +268,10 @@ export class Board {
 
   createChat({ projectId, providerId, title, cwd }: Params<"chat.create">): Task {
     const project = this.project(projectId);
-    if (!this.providerInfo(this.provider(providerId)).enabled) throw new Error("此 Provider 未启用");
+    const blank = providerId === "blank-terminal";
+    if (!blank && !this.providerInfo(this.provider(providerId)).enabled) throw new Error("此 Provider 未启用");
     const task: Task = {
-      id: randomUUID(), projectId, title: title ?? "新对话", description: "",
+      id: randomUUID(), projectId, title: title ?? (blank ? "空白终端" : "新对话"), description: "",
       kind: "chat", cwd: workDirectory(project.path, cwd), stage: "running", providerId,
       active: false, createdAt: now(), updatedAt: now(),
     };
@@ -237,7 +301,9 @@ export class Board {
     const { plugin, provider, native, cwd, accountId, files } = this.historyContext(params);
     const launch = await this.prepareLaunch(plugin, provider, cwd, accountId);
     if (files) return (await fileConversations(launch, provider.id)).conversations;
-    return listNativeConversations(launch, native, this.lifetime.signal);
+    const source = provider.id === "codex" && this.store.state.providerDefaults?.codexHistoryHome;
+    const historyLaunch = source ? { ...launch, env: { ...launch.env, CODEX_HOME: source } } : launch;
+    return listNativeConversations(historyLaunch, native, this.lifetime.signal);
   }
 
   async adoptHistory(params: Params<"chat.adopt">): Promise<Task> {
@@ -261,9 +327,12 @@ export class Board {
     try {
       const launch = await this.prepareLaunch(plugin, provider, cwd, accountId);
       const onDisk = files ? await fileConversations(launch, provider.id, params.sessionId) : undefined;
-      const matches = onDisk?.conversations ?? await listNativeConversations(launch, native, this.lifetime.signal);
+      const source = provider.id === "codex" && this.store.state.providerDefaults?.codexHistoryHome;
+      const historyLaunch = source ? { ...launch, env: { ...launch.env, CODEX_HOME: source } } : launch;
+      const matches = onDisk?.conversations ?? await listNativeConversations(historyLaunch, native, this.lifetime.signal);
       const selected = matches.find(({ id }) => id === params.sessionId);
       if (!selected) throw new Error("此 CLI 会话不属于当前工作区，或已从 Agent 的历史中移除");
+      if (source) this.copyCodexThread(selected.id, source, launch.env.CODEX_HOME, true);
       session = await plugin.open({ ...launch, captureHistory: !onDisk },
         selected.id, this.lifetime.signal);
       if (session.id !== selected.id) throw new Error("Provider 返回了不同的会话标识");
@@ -334,6 +403,16 @@ export class Board {
     if (this.stopping || task.active || this.opening.has(taskId) || this.terminalOpening.has(taskId) || !task.providerId) {
       throw new Error("请先停止当前轮次");
     }
+    if (task.providerId === "blank-terminal") {
+      this.validateWorkspace(task);
+      const shell = process.platform === "win32" ? process.env.ComSpec ?? "cmd.exe" : process.env.SHELL ?? "/bin/sh";
+      this.terminalOpening.add(taskId);
+      try {
+        await this.terminals.open(taskId, shell, [], task.cwd, {});
+        if (this.stopping) await this.terminals.close(taskId);
+        return this.visibleTask(task);
+      } finally { this.terminalOpening.delete(taskId); }
+    }
     const plugin = this.provider(task.providerId);
     const terminal = plugin.terminal;
     if (!terminal) throw new Error("该 Agent 未提供 CLI 会话");
@@ -346,8 +425,13 @@ export class Board {
       await this.closeSession(taskId);
       if (this.stopping) throw new Error("Daemon 已关闭");
       const terminalAccount = entry.sessionId || task.nativeConversationPending ? entry.sessionAccountId : this.accounts.status(plugin).selected;
-      await this.terminals.open(taskId, terminal.command, entry.sessionId ? terminal.resumeArgs?.(entry.sessionId) ?? [] : [], task.cwd, {
+      const config = this.store.state.providers[plugin.id];
+      const terminalCommand = terminal.command === plugin.command ? config?.command ?? terminal.command : terminal.command;
+      const args = entry.sessionId ? terminal.resumeArgs?.(entry.sessionId) ?? [] : [];
+      const mode = this.providerApproval(plugin, "cli");
+      await this.terminals.open(taskId, terminalCommand, [...args, ...terminalApprovalArgs(plugin.id, mode), ...(config?.launchArgs ?? [])], task.cwd, {
         ...this.store.state.providers[plugin.id]?.env, ...this.accounts.environment(plugin, terminalAccount),
+        ...(plugin.id === "goose" && mode === "full-access" && { GOOSE_MODE: "auto" }),
       });
       if (!entry.sessionId && plugin.native) {
         this.change(taskId, (row) => { row.task.nativeConversationPending = true; row.sessionAccountId = terminalAccount; });
@@ -383,11 +467,11 @@ export class Board {
     return entry.task;
   }
 
-  create({ projectId, title, description, cwd }: Params<"task.create">): Task {
-    const project = this.store.state.projects.find((item) => item.id === projectId);
-    if (!project) throw new Error("项目不存在");
+  create({ projectId, title = "", description, cwd, execution }: Params<"task.create">): Task {
+    const workspace = this.taskWorkspace(projectId, cwd);
     const task: Task = {
-      id: randomUUID(), projectId, title, description, cwd: workDirectory(project.path, cwd),
+      id: randomUUID(), title, description, ...workspace,
+      execution: execution === undefined && workspace.projectId === internalTaskProjectId ? null : execution,
       stage: "todo", active: false, createdAt: now(), updatedAt: now(),
     };
     this.store.update((state) => state.tasks.push({ task, messages: [] }));
@@ -395,10 +479,107 @@ export class Board {
     return task;
   }
 
-  start({ taskId, providerId }: Params<"task.start">): Task {
+  updateTask({ taskId, projectId, title = "", description, cwd, execution }: Params<"task.update">): Task {
+    const task = this.editableTask(taskId);
+    if (task.stage !== "todo" && (projectId !== undefined || cwd !== undefined || execution !== undefined)) {
+      throw new Error("任务启动后只能修改标题和描述");
+    }
+    const changed = this.change(taskId, (entry) => {
+      Object.assign(entry.task, { title: title || (task.stage === "todo" ? "" : taskTitle(description)), description });
+      if (task.stage === "todo") {
+        if (projectId !== undefined || cwd !== undefined) {
+          const nextProject = projectId === undefined ? task.projectId : projectId ?? internalTaskProjectId;
+          const nextCwd = cwd !== undefined ? cwd ?? undefined
+            : nextProject === task.projectId && nextProject !== internalTaskProjectId ? task.cwd : undefined;
+          Object.assign(entry.task, this.taskWorkspace(nextProject, nextCwd));
+        }
+        if (execution !== undefined) entry.task.execution = execution;
+        if (entry.task.projectId === internalTaskProjectId) entry.task.execution ??= null;
+      }
+    });
+    this.publishTask(taskId);
+    return changed.task;
+  }
+
+  async deleteTask(taskId: string): Promise<boolean> {
+    this.editableTask(taskId);
+    this.store.update((state) => { state.tasks = state.tasks.filter(({ task }) => task.id !== taskId); });
+    this.publishBoard();
+    await this.closeSession(taskId);
+    return true;
+  }
+
+  private editableTask(taskId: string): Task {
     const { task } = this.entry(taskId);
-    if (task.stage !== "todo") throw new Error("只能启动待办任务");
-    return this.queue(taskId, providerId, task.description);
+    if (task.kind === "chat") throw new Error("此操作仅支持任务");
+    if (task.active || this.active.has(taskId) || this.starting.has(taskId) || this.opening.has(taskId) ||
+        this.terminalOpening.has(taskId) || this.terminals.state(taskId)?.active) {
+      throw new Error("请先结束当前执行或关闭终端");
+    }
+    return task;
+  }
+
+  async taskOptions({ providerId, projectId, cwd, model }: Params<"task.options">): Promise<TaskOptions> {
+    const plugin = this.provider(providerId);
+    const { session } = await this.openNewTaskSession(plugin, this.taskWorkspace(projectId, cwd).cwd, true);
+    try {
+      const controls = await (session.executionControls?.() ?? session.refreshControls?.()) ?? session.controls?.();
+      const options = executionOptions(controls);
+      if (model === undefined) return options;
+      const known = options.modelEfforts?.find((entry) => entry.model === model);
+      if (known) return { ...options, effort: known.effort };
+      const updated = await selectExecutionOption(session, options.model, model, "模型");
+      return updated ? { ...options, effort: executionOptions(updated).effort } : options;
+    } finally {
+      await session.close();
+    }
+  }
+
+  private async openNewTaskSession(plugin: ProviderPlugin, cwd: string, preview = false) {
+    const provider = this.providerInfo(plugin);
+    if (this.stopping || !provider.enabled) throw new Error("此 Provider 无法启动");
+    const accountId = this.accounts.status(plugin).selected;
+    const revision = plugin.id === "antigravity" ? this.antigravity.revision : undefined;
+    const authority = this.sessionAuthority(plugin);
+    const launch = await this.prepareLaunch(plugin, provider, cwd, accountId);
+    const session = await plugin.open({ ...launch, preview }, undefined, this.lifetime.signal);
+    return { session, accountId, revision, authority };
+  }
+
+  async start({ taskId, providerId }: Params<"task.start">): Promise<Task> {
+    const { task } = this.entry(taskId);
+    if (task.stage !== "todo" || this.starting.has(taskId)) throw new Error("只能启动未在执行的待办任务");
+    if (task.execution === undefined && providerId) return this.queue(taskId, providerId, task.description);
+    const execution = task.execution;
+    if (!execution || execution.model === undefined || execution.effort === undefined) {
+      throw new Error("请先完成执行设置");
+    }
+    this.validateWorkspace(task);
+    const plugin = this.provider(execution.providerId);
+    this.starting.add(taskId);
+    let prepared: Awaited<ReturnType<Board["openNewTaskSession"]>> | undefined;
+    try {
+      prepared = await this.openNewTaskSession(plugin, task.cwd);
+      const { session } = prepared;
+      const controls = await (session.executionControls?.() ?? session.refreshControls?.()) ?? session.controls?.();
+      const options = executionOptions(controls);
+      const updated = await selectExecutionOption(session, options.model, execution.model, "模型");
+      const effort = updated ? executionOptions(updated).effort : options.effort;
+      await selectExecutionOption(session, effort, execution.effort, "推理强度");
+      const selectedOptions: Record<string, string> = {};
+      if (options.model && execution.model !== null) selectedOptions[options.model.id] = execution.model;
+      if (effort && execution.effort !== null) selectedOptions[effort.id] = execution.effort;
+      if (prepared.accountId !== this.accounts.status(plugin).selected || prepared.authority !== this.sessionAuthority(plugin) ||
+          (plugin.id === "antigravity" && prepared.revision !== this.antigravity.revision)) {
+        throw new Error("Provider 账号设置已变化，请重试");
+      }
+      const started = this.queue(taskId, plugin.id, task.description, [], { ...prepared, selectedOptions });
+      prepared = undefined;
+      return started;
+    } finally {
+      this.starting.delete(taskId);
+      await prepared?.session.close();
+    }
   }
 
   send({ taskId, text, attachments }: Params<"task.message">): Task {
@@ -459,7 +640,9 @@ export class Board {
     await Promise.allSettled([...this.opening.values(), ...Array.from(this.sessions.keys(), (id) => this.closeSession(id)), ...this.jobs]);
   }
 
-  private queue(taskId: string, providerId: string, text: string, attachments: ChatAttachment[] = []): Task {
+  private queue(taskId: string, providerId: string, text: string, attachments: ChatAttachment[] = [], prepared?: {
+    session: AgentSession; accountId?: string; revision?: number; authority?: string; selectedOptions: Record<string, string>;
+  }): Task {
     const { task } = this.entry(taskId);
     if (this.stopping || task.active) throw new Error("任务正在执行");
     if (this.terminalOpening.has(taskId) || this.terminals.state(taskId)?.active) throw new Error("请先关闭此会话的终端");
@@ -475,17 +658,33 @@ export class Board {
         throw new Error("附件引用必须指向项目中的文件");
       }
     }
-    const entry = this.change(taskId, ({ task, messages }) => {
+    const entry = this.change(taskId, (entry) => {
+      const { task, messages } = entry;
+      if (task.stage === "todo" && !task.title && task.kind !== "chat") {
+        task.title = taskTitle(task.description);
+      }
       task.providerId = providerId;
-      task.stage = "running";
+      // Keep the underlying review state so a follow-up returns to review even after a restart.
+      if (task.stage === "todo") task.stage = "running";
       task.active = true;
+      if (prepared) {
+        task.selectedOptions = prepared.selectedOptions;
+        task.controls = prepared.session.controls?.();
+        entry.sessionId = prepared.session.id;
+        entry.sessionAccountId = prepared.accountId;
+        entry.sessionAuthority = prepared.authority;
+      }
       delete task.error;
       if (task.kind === "chat" && task.title === "新对话" && messages.length === 0) task.title = text.split("\n")[0].slice(0, 70);
       messages.push({ ...message("user", text), ...(attachments.length && { attachments }) });
     });
+    if (prepared) {
+      this.sessions.set(taskId, prepared.session);
+      this.sessionAccounts.set(taskId, { id: prepared.accountId, revision: prepared.revision });
+    }
     this.publishTask(taskId);
     this.track(this.run(entry, plugin, text, attachments));
-    return entry.task;
+    return this.visibleTask(entry.task);
   }
 
   private async run(entry: StoredTask, plugin: ProviderPlugin, input: string, attachments: ChatAttachment[]): Promise<void> {
@@ -618,7 +817,7 @@ export class Board {
     const launch = {
       cwd, command: provider.command, args: provider.args,
       env: { ...this.store.state.providers[plugin.id]?.env, ...this.accounts.environment(plugin, accountId) },
-      approval: provider.approval,
+      approval: this.providerApproval(plugin, "chat"),
     };
     if (plugin.id !== "antigravity") return launch;
     if (this.antigravity.usesHostLogin && (this.antigravity.busy || this.agyCredentialBusy)) {
@@ -633,7 +832,7 @@ export class Board {
     if (profileEnv) return this.store.state.providers[plugin.id]?.env?.[profileEnv] ?? process.env[profileEnv];
   }
 
-  private copyCodexThread(id: string, source?: string, target?: string) {
+  private copyCodexThread(id: string, source?: string, target?: string, keepExisting = false) {
     if (!/^[0-9a-f-]{36}$/iu.test(id)) return;
     const system = process.env.CODEX_HOME ?? join(homedir(), ".codex");
     const from = source ?? system;
@@ -653,6 +852,7 @@ export class Board {
     const file = locate(join(from, "sessions"), 3) ?? locate(join(from, "archived_sessions"), 0);
     if (!file) return;
     const output = join(to, relative(from, file));
+    if (keepExisting && (locate(join(to, "sessions"), 3) || locate(join(to, "archived_sessions"), 0))) return;
     mkdirSync(dirname(output), { recursive: true, mode: 0o700 });
     copyFileSync(file, output);
   }
@@ -665,9 +865,20 @@ export class Board {
   }
 
   private project(id: string) {
+    if (id === internalTaskProjectId) {
+      const path = join(directory(this.home), "task-workspace");
+      mkdirSync(path, { recursive: true, mode: 0o700 });
+      return { id, name: "", path: directory(path) };
+    }
     const project = this.store.state.projects.find((item) => item.id === id);
     if (!project) throw new Error("项目不存在");
     return project;
+  }
+
+  private taskWorkspace(projectId = internalTaskProjectId, cwd?: string) {
+    const project = this.project(projectId);
+    if (projectId === internalTaskProjectId && cwd) throw new Error("选择项目后才能指定 worktree");
+    return { projectId, cwd: workDirectory(project.path, cwd) };
   }
 
   private validateWorkspace(task: Task) {
@@ -707,14 +918,35 @@ export class Board {
     return plugin;
   }
 
+  private providerApproval(plugin: ProviderPlugin, surface: "chat" | "cli") {
+    const override = this.store.state.providers[plugin.id]?.approval;
+    const defaults = this.store.state.providerDefaults;
+    const choice = override ?? defaults?.approval;
+    const chat = surface === "chat" ? chatApprovalModes(plugin.id) : undefined;
+    if (choice === "automatic" && !(chat?.automatic ?? terminalApprovalArgs(plugin.id, choice).length)) {
+      return override ? "manual" : defaults?.fallbackApproval ?? "own";
+    }
+    if (choice === "accept-edits" && !(chat?.acceptEdits ?? terminalApprovalArgs(plugin.id, choice).length)) return "manual";
+    return choice;
+  }
+
   private providerInfo(plugin: ProviderPlugin): ProviderInfo {
     const config = this.store.state.providers[plugin.id] ?? {};
+    const defaults = this.store.state.providerDefaults;
+    const detected = this.detection.get(plugin.id);
+    const surface = plugin.terminal &&
+      ((config.surface ?? defaults?.surface) === "cli" || (detected?.installed && !detected.chat)) ? "cli" : "chat";
+    const chat = surface === "chat" ? chatApprovalModes(plugin.id) : undefined;
     return {
       id: plugin.id, name: plugin.name, enabled: config.enabled ?? plugin.defaultEnabled ?? true,
       command: config.command ?? plugin.command, args: config.args ?? plugin.args,
+      defaultCommand: plugin.command, defaultArgs: plugin.args, launchArgs: config.launchArgs ?? [], terminal: Boolean(plugin.terminal),
       envKeys: Object.keys(config.env ?? {}),
-      surface: config.surface ?? "chat",
-      approval: config.approval ?? "manual",
+      surface,
+      approval: this.providerApproval(plugin, chat ? "chat" : "cli") ?? "manual",
+      approvalOverride: config.approval ?? undefined,
+      automaticApproval: chat?.automatic ?? terminalApprovalArgs(plugin.id, "automatic").length > 0,
+      acceptEditsApproval: chat?.acceptEdits ?? terminalApprovalArgs(plugin.id, "accept-edits").length > 0,
       default: this.store.state.defaultProvider === plugin.id,
       detection: this.detection.get(plugin.id),
       installUrl: plugin.installUrl,
@@ -726,7 +958,8 @@ export class Board {
   private visibleTask(task: Task): Task {
     const permission = this.active.get(task.id)?.permission?.detail;
     const terminal = this.terminals.state(task.id);
-    return permission || terminal ? { ...task, permission, terminal } : task;
+    const stage = task.active && task.stage === "review" ? "running" : task.stage;
+    return permission || terminal || stage !== task.stage ? { ...task, stage, permission, terminal } : task;
   }
 
   private publishTask(taskId: string): void {

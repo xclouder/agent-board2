@@ -1,8 +1,9 @@
 import { acpSession } from "./acp.js";
 import { codexSession } from "./codex.js";
-import type { Launch } from "./rpc.js";
+import { launchEnvironment, type Launch } from "./rpc.js";
 import type { NativeMessage } from "./history.js";
-import type { AgentControls, ChatAttachment, ProviderInfo, TimelineItem } from "@agentboard2/protocol";
+import { resolveExecutable } from "./probe.js";
+import type { AgentControls, ChatAttachment, ProviderApproval, ProviderInfo, TaskOptions, TimelineItem } from "@agentboard2/protocol";
 
 export interface RunHooks {
   text(text: string): void;
@@ -21,6 +22,7 @@ export interface AgentSession {
   cancel?(): void | Promise<void>;
   controls?(): AgentControls;
   refreshControls?(): Promise<AgentControls>;
+  executionControls?(): Promise<AgentControls & Pick<TaskOptions, "modelEfforts">>;
   setOption?(id: string, value: string): Promise<AgentControls>;
 }
 
@@ -35,6 +37,7 @@ export interface ProviderPlugin {
   accountSupport?: ProviderInfo["accountSupport"];
   installUrl?: string;
   defaultEnabled?: boolean;
+  chatPrerequisite?(launch: Launch): string | undefined;
   open(launch: Launch, sessionId?: string, signal?: AbortSignal): Promise<AgentSession>;
 }
 
@@ -78,11 +81,49 @@ export const builtInProviders: readonly ProviderPlugin[] = [
   acp("kilo", "Kilo", "kilo", ["acp"], "https://kilocode.ai/"),
   acp("hermes", "Hermes Agent", "hermes", ["acp"], "https://github.com/NousResearch/hermes-agent"),
   acp("qwen", "Qwen Code", "qwen", ["--acp"], "https://github.com/QwenLM/qwen-code"),
+  acp("pi", "Pi", "pi-acp", [], "https://github.com/svkozak/pi-acp#readme", {
+    terminal: { command: "pi", resumeArgs: (id) => ["--session", id] },
+    chatPrerequisite(launch) {
+      if (launch.command !== "pi-acp") return;
+      const env = launchEnvironment(launch);
+      const command = env.PI_ACP_PI_COMMAND ?? (process.platform === "win32" ? "pi.cmd" : "pi");
+      if (!resolveExecutable(command, launch.env, launch.cwd)) return "pi-acp 需要 Pi CLI，请安装 Pi 或配置 PI_ACP_PI_COMMAND";
+    },
+  }),
   acp("omp", "Oh My Pi", "omp", ["acp"], "https://github.com/can1357/oh-my-pi"),
   acp("cline", "Cline", "cline", ["--acp"], "https://cline.bot/"),
   acp("auggie", "Auggie", "auggie", ["--acp"], "https://www.augmentcode.com/"),
   acp("kiro", "Kiro CLI", "kiro-cli", ["acp"], "https://kiro.dev/"),
 ];
+
+const terminalApprovals: Partial<Record<ProviderApproval, Record<string, string[]>>> = {
+  manual: {
+    codex: ["-a", "on-request", "-s", "read-only", "-c", "approvals_reviewer=user"],
+    claude: ["--permission-mode", "default"], grok: ["--permission-mode", "default"],
+  },
+  "accept-edits": { claude: ["--permission-mode", "acceptEdits"] },
+  automatic: {
+    codex: ["--approve-for-me"], claude: ["--permission-mode", "auto"], cursor: ["--auto-review"],
+    antigravity: ["--mode", "auto"],
+  },
+  "full-access": {
+    codex: ["--dangerously-bypass-approvals-and-sandbox"], claude: ["--dangerously-skip-permissions"],
+    antigravity: ["--dangerously-skip-permissions"], codebuddy: ["--dangerously-skip-permissions"],
+    cursor: ["--yolo"], qwen: ["--approval-mode", "yolo"], kiro: ["--trust-all-tools"],
+    copilot: ["--yolo"], hermes: ["--yolo"], grok: ["--permission-mode", "bypassPermissions"],
+  },
+};
+
+export function terminalApprovalArgs(providerId: string, approval?: ProviderApproval): string[] {
+  return approval ? terminalApprovals[approval]?.[providerId] ?? [] : [];
+}
+
+export function chatApprovalModes(providerId: string): { automatic: boolean; acceptEdits: boolean } {
+  return {
+    automatic: ["codex", "claude", "codebuddy"].includes(providerId),
+    acceptEdits: ["claude", "antigravity", "codebuddy"].includes(providerId),
+  };
+}
 
 export { probeProvider, resolveExecutable } from "./probe.js";
 export { listNativeConversations } from "./history.js";

@@ -8,6 +8,7 @@ import { Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, 
 import type { ChatAttachment, Message, NativeConversation, Project, Task } from "@agentboard2/protocol";
 import { desktopBridge } from "./connectionStorage";
 import { ChoiceList } from "./forms";
+import { TaskCardButton } from "./TaskCardButton";
 import { Button, Dialog, ErrorText, Field, palette, Pending, stageStyle } from "./ui";
 import type { Machine, useFleet } from "./useFleet";
 
@@ -40,26 +41,23 @@ async function writeDraft(key: string, draft: Draft): Promise<void> {
   }
 }
 
-export function preferredProvider(machine: Machine) {
-  const available = machine.snapshot?.providers.filter((provider) => provider.enabled) ?? [];
-  return available.find((provider) => provider.default) ?? available[0];
-}
-
 function newTab(tabs: Tabs, id: string): Tabs {
   return { ids: tabs.ids.includes(id) ? tabs.ids : [...tabs.ids, id], selected: id };
 }
 
-export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
+export function ChatWorkspace({ machine, project, fleet, focus, compact, editTask }: {
   machine: Machine;
   project: Project;
   fleet: Fleet;
   focus?: string;
   compact: boolean;
+  editTask(task: Task): void;
 }) {
   const key = `agentboard2:tabs:${machine.key}:${project.id}`;
   const [tabs, setTabs] = useState<Tabs>({ ids: [] });
   const [ready, setReady] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [showTodo, setShowTodo] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [cliHistory, setCliHistory] = useState<{ task?: Task }>();
   const [showArchived, setShowArchived] = useState(false);
@@ -67,8 +65,11 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
   const [provider, setProvider] = useState("");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const chats = (machine.snapshot?.chats ?? machine.snapshot?.tasks?.filter((task) => task.stage !== "todo") ?? [])
-    .filter((task) => task.projectId === project.id);
+  const todo = machine.snapshot?.tasks.filter((task) => task.projectId === project.id && task.stage === "todo") ?? [];
+  const chats = [
+    ...(machine.snapshot?.chats ?? machine.snapshot?.tasks ?? []).filter((task) => task.projectId === project.id && task.stage !== "todo"),
+    ...todo,
+  ];
   const usable = machine.snapshot?.providers.filter((item) => item.enabled) ?? [];
   const client = () => fleet.clientFor(machine.key);
 
@@ -89,7 +90,12 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
   }, [key, tabs, ready]);
 
   const selected = chats.find((task) => task.id === tabs.selected);
-  const activeProvider = usable.find(({ id }) => id === provider) ?? preferredProvider(machine);
+  const blank = provider === "blank-terminal" || (!provider && machine.snapshot?.defaultProvider === "blank-terminal");
+  const launchable = usable.filter((item) => !item.detection || item.detection.installed &&
+    (item.surface === "cli" ? item.terminal : item.detection.chat));
+  const activeProvider = launchable.find(({ id }) => id === provider) ??
+    launchable.find((item) => item.default) ?? launchable.find((item) => item.detection?.installed) ?? launchable[0];
+  const activeProviderId = blank ? "blank-terminal" : activeProvider?.id;
   function closeTab(id: string) {
     setTabs((current) => {
       const index = current.ids.indexOf(id);
@@ -99,14 +105,14 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
   }
 
   async function create() {
-    if (!activeProvider) return;
+    if (!activeProviderId) return;
     setError(undefined);
     setBusy(true);
     try {
-      const task = await client().call("chat.create", { projectId: project.id, providerId: activeProvider.id });
+      const task = await client().call("chat.create", { projectId: project.id, providerId: activeProviderId });
       setTabs((current) => newTab(current, task.id));
       setCreating(false);
-      if (activeProvider.surface === "cli") await client().call("chat.terminal.open", { taskId: task.id });
+      if (blank || activeProvider?.surface === "cli") await client().call("chat.terminal.open", { taskId: task.id });
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
   }
@@ -118,7 +124,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
   }
 
-  const history = chats.filter((task) => Boolean(task.archived) === showArchived &&
+  const history = chats.filter((task) => task.stage !== "todo" && Boolean(task.archived) === showArchived &&
     `${task.title} ${task.providerId ?? ""}`.toLowerCase().includes(search.trim().toLowerCase()))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
@@ -128,6 +134,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
         <Text accessibilityRole="header" numberOfLines={1} style={styles.projectTitle}>{project.name}</Text>
         {!compact && <Text numberOfLines={1} style={styles.hint}>{project.path}</Text>}
       </View>
+      {!!todo.length && <Button onPress={() => setShowTodo(true)}>待办 {todo.length}</Button>}
       <Button onPress={() => setHistoryOpen(true)}>会话历史</Button>
       <Button kind="primary" onPress={() => setCreating(true)}>＋ 对话</Button>
     </View>
@@ -136,30 +143,45 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact }: {
         {tabs.ids.map((id) => {
           const chat = chats.find((item) => item.id === id);
           if (!chat) return null;
+          const title = chat.title || chat.description;
+          const tabButton = {
+            accessibilityLabel: title,
+            onPress: () => setTabs((current) => newTab(current, id)),
+            style: styles.tabHit,
+            children: <Text numberOfLines={1} style={styles.label}>{chat.active && "● "}{title}</Text>,
+          };
           return <View key={id} style={[styles.tab, tabs.selected === id && styles.tabSelected]}>
-            <Pressable accessibilityRole="button" accessibilityLabel={chat.title}
-              onPress={() => setTabs((current) => newTab(current, id))} style={styles.tabHit}>
-              <Text numberOfLines={1} style={styles.label}>{chat.active && "● "}{chat.title}</Text>
-            </Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel={`关闭页签 ${chat.title}`}
+            {chat.kind === "chat" ? <Pressable {...tabButton} accessibilityRole="button" />
+              : <TaskCardButton {...tabButton} edit={() => editTask(chat)} />}
+            <Pressable accessibilityRole="button" accessibilityLabel={`关闭页签 ${title}`}
               onPress={() => closeTab(id)} hitSlop={6} style={styles.tabClose}><Text style={styles.hint}>×</Text></Pressable>
           </View>;
         })}
       </ScrollView>
     </View>
+    {showTodo && <Dialog title="项目待办" close={() => setShowTodo(false)}>
+      <ScrollView style={{ maxHeight: 330 }}>
+        {todo.map((task) => <TaskCardButton key={task.id} style={styles.historyRow}
+          onPress={() => { setShowTodo(false); setTabs((current) => newTab(current, task.id)); }}
+          edit={() => { setShowTodo(false); editTask(task); }}>
+          <Text numberOfLines={2} style={styles.label}>{task.title || task.description}</Text>
+        </TaskCardButton>)}
+      </ScrollView>
+    </Dialog>}
     <ErrorText error={error} />
     {selected
       ? <ChatView key={selected.id} machine={machine} fleet={fleet} task={selected} compact={compact}
-        chooseCliHistory={(task) => setCliHistory({ task })} />
+        editTask={() => editTask(selected)} chooseCliHistory={(task) => setCliHistory({ task })} />
       : <View style={styles.empty}>
         <Text style={styles.emptyTitle}>打开一条对话</Text>
         <Text style={styles.hint}>选择 Agent 开始新的会话，或从此项目的会话历史继续。</Text>
       </View>}
     {creating && <Dialog title="新建对话" close={() => setCreating(false)}>
-      <ChoiceList options={usable.map(({ id, name }) => ({ id, label: name }))} selected={activeProvider?.id ?? ""} onChange={setProvider} />
+      <ChoiceList options={[...launchable.map(({ id, name }) => ({ id, label: name })), { id: "blank-terminal", label: "空白终端" }]}
+        selected={activeProviderId ?? ""} onChange={setProvider} />
       {!usable.length && <Text style={styles.hint}>请先在设置里启用 Provider。</Text>}
       <ErrorText error={error} />
-      <Button kind="primary" disabled={!activeProvider || busy || machine.status !== "online"} onPress={() => void create()}>打开会话</Button>
+      <Button kind="primary" disabled={!activeProviderId || busy || machine.status !== "online"} onPress={() => void create()}>打开会话</Button>
     </Dialog>}
     {historyOpen && <Dialog title="会话历史" close={() => setHistoryOpen(false)}>
       <Field label="搜索会话" value={search} onChange={setSearch} placeholder="标题或 Provider" />
@@ -276,8 +298,8 @@ async function chooseAttachments(): Promise<ChatAttachment[]> {
   }));
 }
 
-function ChatView({ task: currentTask, machine, fleet, compact, chooseCliHistory }: {
-  task: Task; machine: Machine; fleet: Fleet; compact: boolean; chooseCliHistory(task: Task): void;
+export function ChatView({ task: currentTask, machine, fleet, compact, chooseCliHistory, editTask }: {
+  task: Task; machine: Machine; fleet: Fleet; compact: boolean; chooseCliHistory?(task: Task): void; editTask(): void;
 }) {
   const conversation = fleet.conversations[`${machine.key}/${currentTask.id}`];
   const task = currentTask;
@@ -363,28 +385,35 @@ function ChatView({ task: currentTask, machine, fleet, compact, chooseCliHistory
   }
 
   const terminal = task.terminal?.active;
+  const blankTerminal = task.providerId === "blank-terminal";
   const provider = machine.snapshot?.providers.find(({ id }) => id === task.providerId);
-  const canReply = !task.nativeConversationPending && (task.stage === "running" || task.stage === "review");
+  const canReply = !blankTerminal && !task.nativeConversationPending && (task.stage === "running" || task.stage === "review");
   const keyboardBehavior = Platform.OS === "android" ? "height" : Platform.OS === "ios" ? "padding" : undefined;
   return <KeyboardAvoidingView behavior={keyboardBehavior} style={{ flex: 1, minHeight: 0 }}>
     <View style={styles.chatHeader}>
       <View style={{ flex: 1, minWidth: 60 }}>
-        <Text style={styles.label} numberOfLines={1}>{provider?.name ?? task.providerId ?? "Agent"}</Text>
+        <Text style={styles.label} numberOfLines={1}>
+          {task.stage === "todo" || !chooseCliHistory ? task.title || task.description
+            : blankTerminal ? "空白终端" : provider?.name ?? task.providerId ?? "Agent"}
+        </Text>
         <Text style={styles.hint}>{task.kind === "chat" ? "项目会话" : stageStyle[task.stage].title}
           {task.controls?.context ? ` · ${task.controls.context.used}/${task.controls.context.total}` : ""}</Text>
       </View>
-      <Button label="重命名会话" onPress={() => setRename(task.title)}>重命名</Button>
-      <Button disabled={busy || !online || task.active} onPress={() => void act(async () => {
+      {task.stage === "todo"
+        ? <Button onPress={editTask}>配置执行</Button>
+        : task.kind === "chat" && <Button label="重命名会话" onPress={() => setRename(task.title)}>重命名</Button>}
+      {chooseCliHistory && task.stage !== "todo" && <Button disabled={busy || !online || task.active} onPress={() => void act(async () => {
         if (terminal) {
           const updated = await client().call("chat.terminal.close", { taskId: task.id });
           if (updated.nativeConversationPending) chooseCliHistory(updated);
         } else if (task.nativeConversationPending) chooseCliHistory(task);
         else await client().call("chat.terminal.open", { taskId: task.id });
-      })}>{terminal || task.nativeConversationPending ? "继续聊天" : "终端"}</Button>
+      })}>{terminal && blankTerminal ? "关闭终端" : terminal || task.nativeConversationPending ? "继续聊天" : "终端"}</Button>}
     </View>
     <ScrollView ref={transcript} style={{ flex: 1 }} contentContainerStyle={styles.transcript}
       onContentSizeChange={() => transcript.current?.scrollToEnd({ animated: false })}>
-      {terminal || task.nativeConversationPending
+      {task.stage === "todo" && <Text selectable style={styles.markdown}>{task.description}</Text>}
+      {terminal || blankTerminal || task.nativeConversationPending
         ? <Text selectable style={styles.code}>{task.terminal?.transcript}</Text>
         : conversation?.messages.map((entry) => <ChatMessage key={entry.id} entry={entry} />)}
       {task.active && !permission && <Pending />}

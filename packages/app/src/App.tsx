@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
-import { BackHandler, Keyboard, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { BackHandler, Keyboard, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
-import { stages, type Project, type Stage, type Task } from "@agentboard2/protocol";
-import { ChatWorkspace, preferredProvider } from "./ChatWorkspace";
+import { internalTaskProjectId, pairingLinkPrefix, stages, type Project, type Stage, type Task } from "@agentboard2/protocol";
+import { ChatView, ChatWorkspace } from "./ChatWorkspace";
 import { desktopBridge } from "./connectionStorage";
-import { BoardForm, ChoiceList, type FormName } from "./forms";
+import { BoardForm, type FormName } from "./forms";
 import { SettingsPanel, useReleaseUpdates } from "./SettingsPanel";
-import { Button, Dialog, ErrorText, Field, palette, stageStyle } from "./ui";
+import { TaskEditor } from "./TaskEditor";
+import { TaskCardButton } from "./TaskCardButton";
+import { Button, Dialog, Field, palette, stageStyle } from "./ui";
 import { useFleet, type Machine } from "./useFleet";
 
 type Scope = { machine: string; project?: string };
 type Selection = { machine: string; task: string };
 type Card = { task: Task; machine: Machine; project?: Project };
-type Fleet = ReturnType<typeof useFleet>;
 
 const date = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
@@ -27,28 +28,54 @@ function Workspace() {
   const [column, setColumn] = useState<Stage>("todo");
   const [scope, setScope] = useState<Scope>();
   const [selection, setSelection] = useState<Selection>();
+  const [internalChat, setInternalChat] = useState<Selection>();
   const [focus, setFocus] = useState<string>();
   const [form, setForm] = useState<FormName>();
+  const [pairingLink, setPairingLink] = useState<string>();
   const [settings, setSettings] = useState<"providers" | "updates">();
   const [filter, setFilter] = useState("");
   const updates = useReleaseUpdates();
+  useEffect(() => {
+    let active = true;
+    const receive = (url?: string | null) => {
+      if (!active || !url?.startsWith(pairingLinkPrefix) || url.length > 16_384) return;
+      setSettings(undefined);
+      setShowProjects(false);
+      setPairingLink(url);
+      setForm("relay");
+    };
+    const desktop = desktopBridge;
+    const readDesktop = () => void desktop?.takePairingLink().then(receive).catch(() => {});
+    const detach = desktop?.onPairingLink(readDesktop);
+    const subscription = Platform.OS === "android" ? Linking.addEventListener("url", ({ url }) => receive(url)) : undefined;
+    if (desktop) readDesktop();
+    else if (subscription) void Linking.getInitialURL().then(receive).catch(() => {});
+    return () => { active = false; detach?.(); subscription?.remove(); };
+  }, []);
   useEffect(() => desktopBridge?.onNewTask(() => {
     setSettings(undefined);
     setShowProjects(false);
+    setSelection(undefined);
     setForm("task");
   }), []);
   useEffect(() => {
-    if (Platform.OS !== "android" || !scope || form || settings || showProjects) return;
+    if (Platform.OS !== "android" || (!scope && !internalChat) || form || settings || showProjects) return;
     const back = BackHandler.addEventListener("hardwareBackPress", () => {
       if (Keyboard.isVisible()) Keyboard.dismiss();
       else if (selection) setSelection(undefined);
+      else if (internalChat) setInternalChat(undefined);
       else changeScope();
       return true;
     });
     return () => back.remove();
-  }, [scope, selection, form, settings, showProjects]);
+  }, [scope, selection, internalChat, form, settings, showProjects]);
   const scopedMachine = fleet.machines.find((machine) => machine.key === scope?.machine);
   const scopedProject = scopedMachine?.snapshot?.projects.find((project) => project.id === scope?.project);
+  const taskMachine = fleet.machines.find(({ key }) => key === selection?.machine);
+  const selectedTask = taskMachine?.snapshot?.tasks.find(({ id }) => id === selection?.task);
+  const taskProject = taskMachine?.snapshot?.projects.find(({ id }) => id === selectedTask?.projectId);
+  const internalMachine = fleet.machines.find(({ key }) => key === internalChat?.machine);
+  const internalTask = internalMachine?.snapshot?.tasks.find(({ id }) => id === internalChat?.task);
   const connectedCount = fleet.machines.filter(({ status }) => status === "online").length;
   const cards = useMemo(() => fleet.machines.flatMap((machine) => {
     if (scope && scope.machine !== machine.key) return [];
@@ -64,17 +91,24 @@ function Workspace() {
     setScope(next);
     setFocus(taskId);
     setSelection(undefined);
+    setInternalChat(undefined);
     setFilter("");
     setShowProjects(false);
   }
 
   function openForm(next: FormName) {
     setShowProjects(false);
+    setSelection(undefined);
+    setPairingLink(undefined);
     setForm(next);
   }
 
   function openChat(machine: string, task: Task) {
-    changeScope({ machine, project: task.projectId }, task.id);
+    setForm(undefined);
+    if (task.projectId === internalTaskProjectId) {
+      setSelection(undefined);
+      setInternalChat({ machine, task: task.id });
+    } else changeScope({ machine, project: task.projectId }, task.id);
   }
 
   const navigation = <View style={[styles.rail, compact && styles.compactRail]}>
@@ -130,15 +164,20 @@ function Workspace() {
           <Text style={styles.connectedText}>{connectedCount} 台在线</Text>
         </View>
         {scopedProject && <Button label="新建任务" onPress={() => openForm("task")}>{compact ? "＋ 任务" : "＋ 新建任务"}</Button>}
+        {internalTask && <Button onPress={() => setInternalChat(undefined)}>返回看板</Button>}
       </View>
-      {(updates.show || updates.state.kind === "downloaded") && <View style={styles.updateNotice}>
-        <Text style={styles.summary}>AgentBoard2 {updates.state.version} 可用</Text>
+      {updates.show && <View style={styles.updateNotice}>
+        <Text style={styles.summary}>AgentBoard2 {updates.state.version} 已下载，可更新</Text>
         <Button onPress={() => setSettings("updates")}>查看更新</Button>
-        {updates.show && <Button kind="ghost" onPress={updates.dismiss}>稍后</Button>}
+        <Button kind="ghost" onPress={updates.dismiss}>稍后</Button>
       </View>}
-      {scopedProject && scopedMachine
+      {internalTask && internalMachine
+        ? <ChatView key={internalTask.id} machine={internalMachine} task={internalTask} fleet={fleet} compact={compact}
+          editTask={() => setSelection({ machine: internalMachine.key, task: internalTask.id })} />
+        : scopedProject && scopedMachine
         ? <ChatWorkspace key={`${scopedMachine.key}/${scopedProject.id}`} project={scopedProject}
-          machine={scopedMachine} fleet={fleet} focus={focus} compact={compact} />
+          machine={scopedMachine} fleet={fleet} focus={focus} compact={compact}
+          editTask={(task) => setSelection({ machine: scopedMachine.key, task: task.id })} />
         : <>
       <View style={[styles.boardHeader, compact && styles.compactBoardHeader]}>
         <View style={{ flex: 1 }}>
@@ -151,7 +190,7 @@ function Workspace() {
           {!compact && <View style={styles.search}><Field label="筛选任务" value={filter} onChange={setFilter} placeholder="标题或项目" /></View>}
           {compact && fleet.machines.length === 0
             ? <Button kind="primary" onPress={() => openForm("relay")}>连接远程机器</Button>
-            : <Button kind="primary" onPress={() => openForm("task")}>＋ 新建任务</Button>}
+            : <Button kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>}
         </View>
       </View>
       {compact && <View style={styles.tabs}>
@@ -177,9 +216,8 @@ function Workspace() {
             </View>
             <ScrollView nestedScrollEnabled={compact} contentContainerStyle={styles.columnBody}>
               {items.length ? items.map((item) => <TaskCard key={`${item.machine.key}/${item.task.id}`} item={item}
-                open={() => item.task.stage === "todo"
-                  ? setSelection({ machine: item.machine.key, task: item.task.id })
-                  : openChat(item.machine.key, item.task)} />)
+                open={() => openChat(item.machine.key, item.task)}
+                edit={() => setSelection({ machine: item.machine.key, task: item.task.id })} />)
                 : <View style={styles.empty}><Text style={styles.emptyText}>{theme.empty}</Text></View>}
             </ScrollView>
           </View>;
@@ -188,70 +226,35 @@ function Workspace() {
       </>}
     </View>
     {showProjects && <Dialog title="机器与项目" close={() => setShowProjects(false)}>{navigation}</Dialog>}
-    {selection && <TodoDetail key={`${selection.machine}/${selection.task}`} selection={selection}
-      fleet={fleet} close={() => setSelection(undefined)} openChat={(task) => openChat(selection.machine, task)} />}
-    {form && <BoardForm kind={form} fleet={fleet} machine={scopedMachine} project={scopedProject} close={() => setForm(undefined)} />}
+    {selectedTask && taskMachine && <TaskEditor key={`${taskMachine.key}/${selectedTask.id}`} task={selectedTask}
+      fleet={fleet} machine={taskMachine} project={taskProject} close={() => setSelection(undefined)} openConversation={openChat} />}
+    {form === "task" && <TaskEditor fleet={fleet} machine={scopedMachine} project={scopedProject}
+      close={() => setForm(undefined)} openConversation={openChat} />}
+    {form && form !== "task" && <BoardForm key={`${form}:${pairingLink ?? ""}`} kind={form} fleet={fleet} machine={scopedMachine}
+      pairingLink={pairingLink} close={() => { setForm(undefined); setPairingLink(undefined); }} />}
     {settings && <SettingsPanel key={settings} fleet={fleet} close={() => setSettings(undefined)}
+      connect={() => { setSettings(undefined); openForm("relay"); }}
       primaryMachine={scopedMachine?.key} updates={updates} initial={settings} />}
   </SafeAreaView>;
 }
 
-function TaskCard({ item: { task, machine, project }, open }: { item: Card; open(): void }) {
+function TaskCard({ item: { task, machine, project }, open, edit }: { item: Card; open(): void; edit(): void }) {
   const provider = machine.snapshot?.providers.find((value) => value.id === task.providerId);
-  return <Pressable accessibilityRole="button" accessibilityLabel={task.title} onPress={open}
+  return <TaskCardButton accessibilityLabel={task.title || task.description} onPress={open} edit={edit}
     style={({ pressed }) => [styles.card, pressed && { backgroundColor: palette.accentSoft }]}>
     <Text style={styles.cardScope} numberOfLines={1}>{[machine.name, project?.name].filter(Boolean).join(" / ")}</Text>
-    <Text style={styles.cardTitle} numberOfLines={2}>{task.title}</Text>
-    <Text style={styles.cardDescription} numberOfLines={2}>{task.description}</Text>
+    <Text style={styles.cardTitle} numberOfLines={2}>{task.title || task.description}</Text>
+    {!!task.title && <Text style={styles.cardDescription} numberOfLines={2}>{task.description}</Text>}
     <View style={styles.cardFooter}>
       {provider ? <Text style={styles.providerTag}>{provider.name}</Text> : <View />}
       <Text style={styles.cardDate}>{date.format(new Date(task.updatedAt))}</Text>
     </View>
     {(task.permission || task.error) && <Text style={styles.cardAttention}>{task.permission ? "等待权限" : "执行遇到问题"}</Text>}
-  </Pressable>;
-}
-
-function TodoDetail({ selection, close, fleet, openChat }: {
-  selection: Selection; close(): void; fleet: Fleet; openChat(task: Task): void;
-}) {
-  const machine = fleet.machines.find(({ key }) => key === selection.machine);
-  const task = machine?.snapshot?.tasks.find(({ id }) => id === selection.task);
-  const providers = machine?.snapshot?.providers.filter(({ enabled }) => enabled) ?? [];
-  const [provider, setProvider] = useState("");
-  const selected = provider || (machine && preferredProvider(machine)?.id);
-  const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  if (!task || !machine) return null;
-  const project = machine.snapshot?.projects.find((item) => item.id === task.projectId);
-  async function start() {
-    if (!selected || !task || !machine) return;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const client = fleet.clientFor(machine.key);
-      await client.call("task.start", { taskId: task.id, providerId: selected });
-      openChat(task);
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return <Dialog title={task.title} close={close}>
-    <Text style={styles.cardScope}>{[machine.name, project?.name].filter(Boolean).join(" / ")}</Text>
-    <Text selectable style={styles.cardDescription}>{task.description}</Text>
-    <Text selectable style={styles.cardScope}>{task.cwd}</Text>
-    <Text style={styles.cardScope}>选择 Provider</Text>
-    <ChoiceList options={providers.map(({ id, name }) => ({ id, label: name }))}
-      selected={selected ?? ""} onChange={setProvider} />
-    <ErrorText error={error} />
-    <Button kind="primary" disabled={machine.status !== "online" || busy || !selected}
-      onPress={() => void start()}>启动任务</Button>
-  </Dialog>;
+  </TaskCardButton>;
 }
 
 const styles = StyleSheet.create({
-  updateNotice: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 6, backgroundColor: palette.accentSoft },
+  updateNotice: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 6, backgroundColor: palette.accentSoft },
   shell: { flex: 1, flexDirection: "row", backgroundColor: palette.canvas },
   rail: { width: 226, backgroundColor: palette.dark, padding: 14, paddingTop: 19 },
   compactRail: { width: "100%", height: 410, maxHeight: "76%", paddingTop: 7, borderRadius: 11 },

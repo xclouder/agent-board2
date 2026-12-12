@@ -14,6 +14,7 @@ export interface RelayTransportOptions {
 
 export interface RelayTransportController {
   stop: () => Promise<void>;
+  connected: () => boolean;
 }
 
 export interface RelaySocketLike {
@@ -120,9 +121,11 @@ export function startRelayTransport({
   let controlReadyTimeout: ReturnType<typeof setTimeout> | null = null;
   let controlLastSeenAt = 0;
   let controlConnectionSeq = 0;
+  let controlReady = false;
 
   const stop = async (): Promise<void> => {
     stopped = true;
+    controlReady = false;
     if (reconnectTimeout) {
       clearTimeout(reconnectTimeout);
       reconnectTimeout = null;
@@ -137,7 +140,7 @@ export function startRelayTransport({
     }
     if (controlWs) {
       try {
-        controlWs.close();
+        controlWs.terminate();
       } catch {
         // ignore
       }
@@ -145,7 +148,7 @@ export function startRelayTransport({
     }
     for (const ws of dataSockets.values()) {
       try {
-        ws.close();
+        ws.terminate();
       } catch {
         // ignore
       }
@@ -165,6 +168,7 @@ export function startRelayTransport({
     const markControlReady = () => {
       if (controlWs !== socket) return;
       if (controlConnected) return;
+      controlReady = true;
       controlConnected = true;
       reconnectAttempt = 0;
       if (controlReadyTimeout) {
@@ -255,6 +259,7 @@ export function startRelayTransport({
         "relay_control_disconnected",
       );
       controlWs = null;
+      controlReady = false;
       if (controlKeepaliveInterval) {
         clearInterval(controlKeepaliveInterval);
         controlKeepaliveInterval = null;
@@ -378,5 +383,5 @@ export function startRelayTransport({
 
   connectControl();
 
-  return { stop };
+  return { stop, connected: () => controlReady };
 }

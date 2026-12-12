@@ -1,10 +1,12 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { nativeApplicationVersion } from "expo-application";
+import { Directory, File, Paths } from "expo-file-system";
 import { useEffect, useRef, useState } from "react";
-import { Linking, Platform, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
-import type { AntigravityChatAccount, AntigravityChatAuth, ProviderAccounts, ProviderConfig, ProviderInfo } from "@agentboard2/protocol";
+import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import type { AntigravityChatAccount, AntigravityChatAuth, ProviderAccount, ProviderAccounts, ProviderInfo } from "@agentboard2/protocol";
 import { desktopBridge } from "./connectionStorage";
-import { ChoiceList } from "./forms";
+import { RelaySettings } from "./RelaySettings";
+import { openProviderLink, ProviderCatalog, SettingMenu, SettingsGroup, ui } from "./ProviderSettings";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
 import { checkAndroidUpdate, releasePage, type UpdateState } from "./updates";
 import type { useFleet } from "./useFleet";
@@ -12,6 +14,14 @@ import type { useFleet } from "./useFleet";
 type Fleet = ReturnType<typeof useFleet>;
 const installed = nativeApplicationVersion ?? "0.0.1";
 const ignoreKey = "agentboard2:update-ignore";
+
+function androidUpdateDirectory() {
+  return new Directory(Paths.cache, "agentboard2-updates");
+}
+
+function androidUpdateFile(version: string) {
+  return new File(androidUpdateDirectory(), `AgentBoard2-${version}.apk`);
+}
 
 export function useReleaseUpdates() {
   const [state, setState] = useState<UpdateState>({ kind: "idle", installed });
@@ -23,20 +33,47 @@ export function useReleaseUpdates() {
       if (next) setState(next);
       return;
     }
-    if (Platform.OS !== "android") return;
-    request.current?.abort();
+    if (Platform.OS !== "android" || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setState({ kind: "checking", installed });
     const timer = setTimeout(() => controller.abort(), 10_000);
     try {
       const next = await checkAndroidUpdate(installed, fetch, controller.signal);
-      if (request.current === controller) setState(next);
+      if (request.current !== controller) return;
+      if (next.kind === "current") {
+        setState({ kind: "current", installed });
+        return;
+      }
+      clearTimeout(timer);
+      const { version, url } = next;
+      const apk = androidUpdateFile(version);
+      if (!apk.exists) {
+        const directory = androidUpdateDirectory();
+        if (directory.exists) directory.delete();
+        directory.create();
+        const partial = new File(directory, "download.apk.part");
+        setState({ kind: "downloading", installed, version });
+        const file = await File.downloadFileAsync(url, partial, {
+          signal: controller.signal,
+          onProgress: ({ bytesWritten, totalBytes }) => {
+            if (request.current === controller && totalBytes > 0) {
+              setState({ kind: "downloading", installed, version, percent: bytesWritten / totalBytes * 100 });
+            }
+          },
+        });
+        if (!file.size) throw new Error("下载的安装包为空，请重试");
+        await file.move(apk);
+      }
+      if (request.current === controller) setState({ kind: "downloaded", installed, version });
     } catch (err) {
       if (request.current === controller) {
         setState({ kind: "error", installed, message: err instanceof Error ? err.message : String(err) });
       }
-    } finally { clearTimeout(timer); }
+    } finally {
+      clearTimeout(timer);
+      if (request.current === controller) request.current = undefined;
+    }
   };
   useEffect(() => {
     void AsyncStorage.getItem(ignoreKey).then((value) => setIgnored(value ?? undefined)).catch(() => {});
@@ -46,114 +83,125 @@ export function useReleaseUpdates() {
     }
     if (Platform.OS === "android") {
       const timer = setTimeout(() => void check(), 4500);
-      return () => { clearTimeout(timer); request.current?.abort(); };
+      return () => {
+        clearTimeout(timer);
+        request.current?.abort();
+        request.current = undefined;
+      };
     }
   }, []);
   const open = async () => {
-    if (desktopBridge && state.kind === "available") await desktopBridge.update("download");
-    else if (desktopBridge && state.kind === "downloaded") await desktopBridge.update("install");
-    else if (state.url) await Linking.openURL(state.url);
+    if (state.kind !== "downloaded") return;
+    if (desktopBridge) {
+      await desktopBridge.update("install");
+    } else if (Platform.OS === "android" && state.version) {
+      try {
+        const apk = androidUpdateFile(state.version);
+        if (!apk.exists) {
+          await check();
+          return;
+        }
+        const { startActivityAsync } = await import("expo-intent-launcher");
+        await startActivityAsync("android.intent.action.VIEW", {
+          data: apk.contentUri,
+          type: "application/vnd.android.package-archive",
+          flags: 1, // FLAG_GRANT_READ_URI_PERMISSION
+        });
+      } catch (err) {
+        setState({ ...state, message: err instanceof Error ? err.message : String(err) });
+      }
+    }
   };
   const dismiss = () => {
     if (!state.version) return;
     setIgnored(state.version);
     void AsyncStorage.setItem(ignoreKey, state.version).catch(() => {});
   };
-  return { state, show: Boolean(state.version && state.version !== ignored && state.kind === "available"), check, open, dismiss };
+  return { state, show: Boolean(state.version && state.version !== ignored && state.kind === "downloaded"), check, open, dismiss };
 }
 
-export function SettingsPanel({ fleet, close, primaryMachine, updates, initial = "providers" }: {
+const pages = [
+  { id: "providers", label: "Agents" },
+  { id: "accounts", label: "AI Provider 账号" },
+  { id: "updates", label: "应用更新" },
+  { id: "relay", label: "Relay" },
+] as const;
+
+export function SettingsPanel({ fleet, close, primaryMachine, updates, connect, initial = "providers" }: {
   fleet: Fleet;
   close(): void;
+  connect(): void;
   primaryMachine?: string;
   updates: ReturnType<typeof useReleaseUpdates>;
   initial?: "providers" | "updates";
 }) {
-  const [section, setSection] = useState(initial);
+  const [section, setSection] = useState<typeof pages[number]["id"]>(initial);
   const [key, setKey] = useState(primaryMachine ?? "");
-  const machine = fleet.machines.find((item) => item.key === key) ?? fleet.machines.find((item) => item.status === "online");
-  const selectedKey = machine?.key;
-  const online = machine?.status === "online";
-  const [chosenProvider, setChosenProvider] = useState<string>();
-  const providers = machine?.snapshot?.providers ?? [];
-  const selectedProvider = providers.find((provider) => provider.id === chosenProvider);
-  const [working, setWorking] = useState(false);
-  const [error, setError] = useState<string>();
-  const access = useRef(fleet.clientFor);
-  access.current = fleet.clientFor;
+  const machine = fleet.machines.find((item) => item.key === key)
+    ?? fleet.machines.find((item) => item.status === "online") ?? fleet.machines[0];
+  const compact = useWindowDimensions().width < 760;
   const client = () => {
-    if (!selectedKey) throw new Error("请先连接运行 Agent 的机器");
-    return access.current(selectedKey);
+    if (!machine) throw new Error("请先连接运行 Agent 的机器");
+    return fleet.clientFor(machine.key);
   };
-  const detect = async () => {
-    setWorking(true);
-    setError(undefined);
-    try { await client().call("provider.detect", {}); }
-    catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
-    finally { setWorking(false); }
-  };
-  useEffect(() => {
-    if (section === "providers" && online) void detect();
-  }, [selectedKey, section, online]);
-
-  return <Dialog title="设置" close={close}>
-    <ChoiceList options={[{ id: "providers", label: "Provider" }, { id: "updates", label: "应用更新" }]}
-      selected={section} onChange={(id) => setSection(id === "updates" ? "updates" : "providers")} />
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 570, flexGrow: 0, flexShrink: 1 }}
-      contentContainerStyle={{ gap: 10, paddingBottom: 4 }}>
-      {section === "updates" ? <UpdateSettings updates={updates} /> : <>
-        <ChoiceList options={fleet.machines.map(({ key, name }) => ({ id: key, label: name }))}
-          selected={selectedKey ?? ""} onChange={setKey} />
+  return <Dialog title="设置" close={close} maxWidth={1020}>
+    <View style={[styles.layout, compact && { flexDirection: "column" }]}>
+      <View style={[styles.navigation, compact && styles.mobileNavigation]}>
+        {pages.map(({ id, label }) => <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: section === id }}
+          onPress={() => setSection(id)} style={[styles.navItem, section === id && styles.navSelected]}>
+          <Text style={[styles.title, section === id && { color: palette.accent }]}>{label}</Text>
+        </Pressable>)}
+      </View>
+      <ScrollView keyboardShouldPersistTaps="handled" accessibilityLabel="设置内容"
+        style={{ flex: 1 }} contentContainerStyle={{ gap: 14, paddingBottom: 6 }}>
         <View style={styles.row}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.title}>Agent Provider</Text>
-            <Text style={styles.hint}>{online ? "检测此主机的 CLI 与聊天协议" : "请先连接机器"}</Text>
-          </View>
-          <Button onPress={() => void detect()} disabled={!online || working}>{working ? "检测中" : "重新检测"}</Button>
+          <Text accessibilityRole="header" style={styles.pageTitle}>{pages.find(({ id }) => id === section)?.label}</Text>
+          {(section === "providers" || section === "accounts") && machine && <SettingMenu label="Agent 主机" value={machine.name}
+            options={fleet.machines.map(({ key, name }) => ({ id: key, label: name }))} onSelect={setKey} />}
         </View>
-        <ErrorText error={error} />
-        {selectedProvider && selectedKey && <ProviderEditor key={`${selectedKey}/${selectedProvider.id}`} plugin={selectedProvider}
-          client={client} online={online} close={() => setChosenProvider(undefined)} />}
-        {!selectedProvider && [...providers].sort((a, b) =>
-          Number(Boolean(b.detection?.installed)) - Number(Boolean(a.detection?.installed))).map((provider) =>
-          <View key={provider.id} style={styles.provider}>
-            <View style={styles.row}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.title}>{provider.name}{provider.default ? " · 默认" : ""}</Text>
-                <Text numberOfLines={2} style={styles.hint}>
-                  {provider.detection?.installed ? `${provider.detection.version ?? "已安装"} · ${provider.detection.chat ? "聊天可用" : "CLI"}`
-                    : provider.detection ? "未安装" : "未检测"}
-                </Text>
-              </View>
-              <Switch accessibilityLabel={`启用 ${provider.name}`} value={provider.enabled} disabled={!online}
-                onValueChange={(enabled) => void client().call("provider.set", { providerId: provider.id, config: { enabled } })
-                  .catch((problem: unknown) => setError(String(problem)))} />
-              <Button label={`配置 ${provider.name}`} onPress={() => setChosenProvider(provider.id)}>配置</Button>
-            </View>
-          </View>)}
-      </>}
-    </ScrollView>
+        {section === "relay" ? <RelaySettings connect={connect} /> : section === "updates" ? <UpdateSettings updates={updates} /> : !machine
+          ? <Text style={styles.hint}>请先连接运行 Agent 的机器。</Text>
+          : section === "providers"
+            ? <ProviderCatalog key={machine.key} machine={machine} client={client} />
+            : <ProviderAccountsPanel key={machine.key} machine={machine} client={client} />}
+      </ScrollView>
+    </View>
   </Dialog>;
 }
 
-function ProviderEditor({ plugin, client, online, close }: {
+function ProviderAccountsPanel({ machine, client }: {
+  machine: NonNullable<Fleet["machines"][number]>;
+  client(): ReturnType<Fleet["clientFor"]>;
+}) {
+  const providers = machine.snapshot?.providers ?? [];
+  const supported = machine.snapshot?.capabilities?.providerSettings === true;
+  const ordered = ["claude", "codex", "antigravity", "cursor"].flatMap((id) => providers.filter((item) => item.id === id));
+  return <View style={ui.page}>
+    <Text style={styles.hint}>管理所选主机上 Agent 的登录和账号切换。</Text>
+    {machine.status !== "online" && <ErrorText error={machine.error ?? "正在连接 Agent 主机…"} />}
+    {machine.status === "online" && !supported && <ErrorText error="这台机器的 daemon 版本过旧。更新并重启 daemon 后会自动重新连接。" />}
+    {ordered.map((item) => <ProviderAccountGroup key={item.id} plugin={item} client={client}
+      online={machine.status === "online" && supported} />)}
+  </View>;
+}
+
+type AccountAction = { kind: "add" } | { kind: "rename" | "remove"; account: ProviderAccount };
+
+function ProviderAccountGroup({ plugin, client, online }: {
   plugin: ProviderInfo;
   client(): ReturnType<Fleet["clientFor"]>;
-  online?: boolean;
-  close(): void;
+  online: boolean;
 }) {
-  const [command, setCommand] = useState(plugin.command);
-  const [args, setArgs] = useState(JSON.stringify(plugin.args));
-  const [env, setEnv] = useState("");
-  const [surface, setSurface] = useState(plugin.surface ?? "chat");
-  const [approval, setApproval] = useState(plugin.approval ?? "manual");
   const [accounts, setAccounts] = useState<ProviderAccounts>();
+  const [action, setAction] = useState<AccountAction>();
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const access = useRef(client);
   access.current = client;
   const providerId = plugin.id;
+  const isAgy = plugin.accountSupport === "antigravity";
+  const shared = plugin.accountSupport === "provider";
   useEffect(() => {
     if (!online) return;
     let live = true;
@@ -161,88 +209,75 @@ function ProviderEditor({ plugin, client, online, close }: {
       if (live) setAccounts(value);
     }).catch(() => {});
     tick();
-    const interval = setInterval(tick, 2000);
-    return () => { live = false; clearInterval(interval); };
+    const timer = setInterval(tick, 2000);
+    return () => { live = false; clearInterval(timer); };
   }, [online, providerId]);
 
-  async function act(callback: () => Promise<unknown>) {
+  async function run(work: () => Promise<ProviderAccounts>) {
     setBusy(true);
     setError(undefined);
-    try { await callback(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    try { setAccounts(await work()); setAction(undefined); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { setBusy(false); }
   }
 
-  function save() {
-    void act(async () => {
-      const values: unknown = JSON.parse(args);
-      if (!Array.isArray(values) || values.some((value) => typeof value !== "string")) throw new Error("启动参数必须为字符串数组");
-      const environment: ProviderConfig["env"] = env.trim() ? JSON.parse(env) as ProviderConfig["env"] : undefined;
-      await client().call("provider.set", { providerId, config: {
-        command, args: values, surface, approval, ...(environment && { env: environment }),
-      } });
-      setEnv("");
-    });
+  function edit(next: AccountAction) {
+    setLabel(next.kind === "add" ? "" : next.account.label);
+    setError(undefined);
+    setAction(next);
   }
-  const openUrl = (url: string) => desktopBridge ? desktopBridge.openExternal(url) : Linking.openURL(url);
 
-  return <View style={styles.editor}>
-    <View style={styles.row}><Text style={[styles.title, { flex: 1 }]}>{plugin.name}</Text><Button onPress={close}>返回</Button></View>
-    {plugin.detection?.path && <Text selectable style={styles.hint}>{plugin.detection.path}</Text>}
-    {plugin.detection?.detail && <Text style={styles.hint}>{plugin.detection.detail}</Text>}
-    <Field label="可执行命令" value={command} onChange={setCommand} />
-    <Field label="启动参数 JSON" value={args} onChange={setArgs} />
-    <Field label="替换环境变量 JSON（可选）" value={env} onChange={setEnv} secret
-      placeholder={plugin.envKeys.length ? plugin.envKeys.join(", ") : "留空保留当前值"} />
-    <Text style={styles.hint}>新会话的默认界面</Text>
-    <ChoiceList options={[{ id: "chat", label: "Chat" }, { id: "cli", label: "CLI" }]} selected={surface}
-      onChange={(value) => setSurface(value === "cli" ? "cli" : "chat")} />
-    <Text style={styles.hint}>新会话的权限策略</Text>
-    <ChoiceList options={[{ id: "manual", label: "手动审批" }, { id: "automatic", label: "按 Agent 自动处理" }]}
-      selected={approval} onChange={(value) => setApproval(value === "automatic" ? "automatic" : "manual")} />
-    <View style={styles.actions}>
-      <Button kind="primary" disabled={!online || busy || !command.trim()} onPress={save}>保存配置</Button>
-      <Button disabled={!online || busy || !plugin.enabled} onPress={() => void act(() =>
-        client().call("provider.default", { providerId: plugin.default ? undefined : providerId }))}>
-        {plugin.default ? "取消默认" : "设为默认"}</Button>
-      {plugin.installUrl && <Button onPress={() => void act(() => openUrl(plugin.installUrl!))}>安装说明</Button>}
-    </View>
-    {plugin.accountSupport === "antigravity" && <AntigravityAuth client={client} online={online} />}
-    <Text accessibilityRole="header" style={styles.title}>账号</Text>
-    <View style={styles.row}>
-      <Text style={[styles.hint, { flex: 1 }]}>{plugin.accountSupport === "isolated"
-        ? "可以为此 Provider 保留多个独立登录"
-        : "此 Provider 使用主机共享的登录"}</Text>
-      {plugin.accountSupport !== "provider" && <Button disabled={!online || busy || !accounts?.selected} onPress={() => void act(async () => {
-        setAccounts(await client().call("provider.account.select", { providerId }));
-      })}>使用主机登录</Button>}
-    </View>
-    {accounts?.accounts.map((account) => <View key={account.id} style={styles.row}>
+  const description = isAgy ? "Chat 可以使用 agy 的 Google 账号、Gemini API Key 或 Google Agent Platform。"
+    : shared ? "使用此主机上 Provider 的登录。"
+    : "添加独立账号后，可以选择新会话使用的账号。";
+  const add = isAgy ? "保存当前账号" : shared ? "登录" : "添加账号";
+  const disabled = !online || busy;
+  return <SettingsGroup title={plugin.name} description={description} action={<Button kind="ghost"
+    label={`刷新 ${plugin.name} 账号`} disabled={disabled} onPress={() => void run(() =>
+      client().call("provider.accounts", { providerId }))}>⟳</Button>}>
+    {isAgy && <View style={styles.accountContent}><AntigravityAuth client={client} online={online} /></View>}
+    {!shared && <View style={ui.groupRow}>
+      <View style={{ flex: 1 }}><Text style={styles.title}>主机默认登录</Text>
+        {!accounts?.selected && <Text style={styles.hint}>当前使用</Text>}</View>
+      {accounts?.selected && <Button disabled={disabled} onPress={() => void run(() =>
+        client().call("provider.account.select", { providerId }))}>选择</Button>}
+    </View>}
+    {accounts?.accounts.map((account) => <View key={account.id} style={ui.groupRow}>
       <View style={{ flex: 1 }}>
         <Text style={styles.title}>{account.label}</Text>
-        <Text style={styles.hint}>{accounts.selected === account.id ? "当前账号" :
+        <Text style={styles.hint}>{accounts.selected === account.id ? "当前使用" :
           ({ ready: "已登录", pending: "等待登录", error: "登录未完成" })[account.status]}</Text>
       </View>
-      {plugin.accountSupport !== "provider" && <Button disabled={!online || busy || account.status !== "ready" || accounts.selected === account.id}
-        onPress={() => void act(async () => setAccounts(await client().call("provider.account.select", { providerId, accountId: account.id })))}>切换</Button>}
-      <Button disabled={!online || busy} onPress={() => void act(async () =>
-        setAccounts(await client().call("provider.account.remove", { providerId, accountId: account.id })))}>移除</Button>
+      {!shared && accounts.selected !== account.id && <Button disabled={disabled || account.status !== "ready"}
+        onPress={() => void run(() => client().call("provider.account.select", { providerId, accountId: account.id }))}>选择</Button>}
+      <SettingMenu label={`${account.label} 操作`} value="···" icon disabled={disabled}
+        options={[{ id: "rename", label: "重命名" }, { id: "remove", label: "移除" }]}
+        onSelect={(kind) => edit({ kind: kind === "rename" ? "rename" : "remove", account })} />
     </View>)}
-    {plugin.accountSupport ? <>
-      <Field label="新账号的显示名称" value={label} onChange={setLabel} />
-      <Button disabled={!online || busy || !label.trim() || !!accounts?.signIn} onPress={() => void act(async () => {
-        setAccounts(await client().call("provider.account.add", { providerId, label }));
-        setLabel("");
-      })}>{plugin.accountSupport === "antigravity" ? "保存当前 agy 登录"
-          : plugin.accountSupport === "provider" ? "登录或更换主机账号" : "添加并登录"}</Button>
-    </> : <Text style={styles.hint}>在运行 Agent 的机器上，通过官方 CLI 管理此 Provider 的登录。</Text>}
-    {accounts?.signIn && <View style={styles.editor}>
+    {accounts?.signIn && <View style={styles.accountContent}>
       <Text style={styles.hint}>{accounts.signIn.message}</Text>
       {accounts.signIn.code && <Text selectable style={styles.title}>{accounts.signIn.code}</Text>}
-      {accounts.signIn.url && <Button onPress={() => void act(() => openUrl(accounts.signIn!.url!))}>打开登录页面</Button>}
+      {accounts.signIn.url && <Button onPress={() => void openProviderLink(accounts.signIn!.url!)
+        .catch(() => setError("无法打开登录页面"))}>打开登录页面</Button>}
     </View>}
-    <ErrorText error={error} />
-  </View>;
+    <View style={[ui.groupRow, { justifyContent: "flex-start" }]}>
+      <Button kind="ghost" disabled={disabled || !!accounts?.signIn} onPress={() => edit({ kind: "add" })}>＋ {add}</Button>
+    </View>
+    {!action && error && <View style={styles.accountContent}><ErrorText error={error} /></View>}
+    {action && <Dialog title={action.kind === "add" ? add : action.kind === "rename" ? "重命名账号" : "移除账号"}
+      close={() => { if (!busy) { setAction(undefined); setError(undefined); } }}>
+      {action.kind === "remove" ? <Text style={styles.hint}>移除账号「{action.account.label}」？</Text>
+        : <Field label="账号名称" value={label} onChange={setLabel} />}
+      <ErrorText error={error} />
+      <View style={[styles.actions, { justifyContent: "flex-end" }]}>
+        <Button disabled={busy} onPress={() => { setAction(undefined); setError(undefined); }}>取消</Button>
+        <Button kind="primary" disabled={disabled || (action.kind !== "remove" && !label.trim())} onPress={() => void run(() =>
+          action.kind === "remove" ? client().call("provider.account.remove", { providerId, accountId: action.account.id })
+            : action.kind === "rename" ? client().call("provider.account.rename", { providerId, accountId: action.account.id, label })
+              : client().call("provider.account.add", { providerId, label }))}>{action.kind === "remove" ? "移除" : "保存"}</Button>
+      </View>
+    </Dialog>}
+  </SettingsGroup>;
 }
 
 const antigravityMethods: Array<{ id: AntigravityChatAuth["method"]; label: string }> = [
@@ -315,8 +350,12 @@ function AntigravityAuth({ client, online }: { client(): ReturnType<Fleet["clien
 
   return <View style={styles.editor}>
     <Text accessibilityRole="header" style={styles.title}>Antigravity Chat 登录</Text>
-    <ChoiceList options={antigravityMethods} selected={method}
-      onChange={(id) => setMethod(antigravityMethods.find((item) => item.id === id)?.id)} />
+    <View style={styles.row}>
+      <Text style={[styles.hint, { flex: 1 }]}>Chat 账号类型</Text>
+      <SettingMenu label="Chat 账号类型" value={antigravityMethods.find((item) => item.id === method)?.label ?? method}
+        options={antigravityMethods} disabled={disabled || inProgress}
+        onSelect={(id) => { setMethod(antigravityMethods.find((item) => item.id === id)?.id); setCloud(undefined); }} />
+    </View>
     {needsCloud && <>
       <Field label="Google Cloud 项目" value={cloud.project}
         onChange={(project) => setCloud({ ...cloud, project })} placeholder={method === "agent-platform" ? "留空使用主机 gcloud 项目" : undefined} />
@@ -362,15 +401,19 @@ function UpdateSettings({ updates }: { updates: ReturnType<typeof useReleaseUpda
   return <View style={styles.editor}>
     <Text style={styles.title}>AgentBoard2 {state.installed}</Text>
     {state.kind === "current" && <Text style={styles.hint}>当前已是最新版本</Text>}
-    {state.version && <Text style={styles.hint}>新版本 {state.version}{state.kind === "downloading" ? ` · 已下载 ${Math.round(state.percent ?? 0)}%` : ""}</Text>}
+    {state.kind === "downloading" && <Text style={styles.hint}>
+      正在下载 {state.version}{state.percent === undefined ? "" : ` · ${Math.round(state.percent)}%`}
+    </Text>}
+    {state.kind === "downloaded" && <Text style={styles.hint}>新版本 {state.version} 已下载</Text>}
     <ErrorText error={state.message} />
     <View style={styles.actions}>
-      <Button disabled={state.kind === "checking" || state.kind === "downloading"} onPress={() => void updates.check()}>
+      <Button disabled={state.kind === "checking" || state.kind === "downloading" || Boolean(desktopBridge && state.kind === "downloaded")}
+        onPress={() => void updates.check()}>
         {state.kind === "checking" ? "检查中" : "检查更新"}
       </Button>
-      {(state.kind === "available" || state.kind === "downloaded") &&
+      {state.kind === "downloaded" &&
         <Button kind="primary" onPress={() => void updates.open()}>
-          {state.kind === "downloaded" ? "重启并安装" : desktopBridge ? "下载更新" : "打开下载页"}
+          {desktopBridge ? "重启并安装" : "安装更新"}
         </Button>}
       <Button onPress={() => void (desktopBridge ? desktopBridge.openExternal(releasePage) : Linking.openURL(releasePage))}>发行记录</Button>
     </View>
@@ -378,10 +421,16 @@ function UpdateSettings({ updates }: { updates: ReturnType<typeof useReleaseUpda
 }
 
 const styles = StyleSheet.create({
+  layout: { flexDirection: "row", gap: 14, height: 650, maxHeight: "87%", minHeight: 0 },
+  navigation: { width: 178, borderRightWidth: 1, borderColor: palette.edge, gap: 4, paddingRight: 9 },
+  mobileNavigation: { width: "100%", flexDirection: "row", flexWrap: "wrap", borderRightWidth: 0, borderBottomWidth: 1, paddingBottom: 7 },
+  navItem: { paddingHorizontal: 10, paddingVertical: 9, borderRadius: 7 },
+  navSelected: { backgroundColor: palette.accentSoft },
+  pageTitle: { fontSize: 18, fontWeight: "700", color: palette.ink, flex: 1 },
+  accountContent: { padding: 10, borderTopWidth: 1, borderColor: palette.edge, gap: 7 },
   row: { flexDirection: "row", alignItems: "center", gap: 7 },
   actions: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 7 },
   title: { fontSize: 14, fontWeight: "700", color: palette.ink },
   hint: { fontSize: 12, color: palette.secondary },
-  provider: { padding: 10, borderRadius: 8, borderWidth: 1, borderColor: palette.edge },
   editor: { padding: 12, gap: 8, backgroundColor: palette.canvas, borderRadius: 8 },
 });

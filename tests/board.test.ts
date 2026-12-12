@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, expect, test } from "vitest";
 import { BoardClient } from "@agentboard2/client";
 import { startDaemon } from "@agentboard2/daemon";
+import { internalTaskProjectId } from "@agentboard2/protocol";
 import type { Connection, Conversation, Stage } from "@agentboard2/protocol";
 import { WebSocket } from "ws";
 
@@ -172,7 +173,7 @@ test("a CLI-first tab adopts a native conversation without replacing the board t
   expect((await client.call("task.get", { taskId: chat.id })).messages.map(({ text }) => text)).toEqual(["CLI input", "CLI output"]);
 });
 
-test.each(["codex", "antigravity"])("%s imports project CLI history and continues its native conversation", async (providerId) => {
+test.each(["codex", "antigravity", "pi"])("%s imports project CLI history and continues its native conversation", async (providerId) => {
   const daemon = await start();
   const client = await connect(daemon.connection.direct);
   const cwd = scratch();
@@ -184,12 +185,13 @@ test.each(["codex", "antigravity"])("%s imports project CLI history and continue
     { id: sessionId, cwd, name: "CLI from this project", updatedAt: 1_778_000_000, prompt: "Prior question", reply: "Prior answer" },
     { id: "another-session", name: "A different project", cwd: other, updatedAt: 1_778_000_001 },
   ]));
-  await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  await client.call("provider.set", { providerId, config: { enabled: true, command: process.execPath, args: [fixture, providerId] } });
   expect(await client.call("chat.history", { projectId: project.id, providerId })).toEqual([
     { id: sessionId, title: "CLI from this project", updatedAt: new Date(1_778_000_000_000).toISOString() },
   ]);
   await expect(client.call("chat.adopt", { projectId: project.id, providerId, sessionId: "another-session" })).rejects.toThrow();
   const chat = await client.call("chat.adopt", { projectId: project.id, providerId, sessionId });
+  if (providerId === "pi") expect(chat.controls?.options.map(({ id }) => id)).toEqual(["thought_level"]);
   expect((await client.call("task.get", { taskId: chat.id })).messages.map(({ text }) => text)).toEqual(["Prior question", "Prior answer"]);
   expect((await client.call("chat.adopt", { projectId: project.id, providerId, sessionId })).id).toBe(chat.id);
   await client.call("task.message", { taskId: chat.id, text: "Continue imported CLI" });
@@ -229,6 +231,10 @@ test("keeps standalone tabs outside the board and preserves a conversation acros
   const restored = await after.call("chat.controls", { taskId: chat.id });
   expect(restored.options).toContainEqual(expect.objectContaining({ id: "effort", current: "high" }));
   expect((await after.call("task.get", { taskId: chat.id })).messages.at(-1)?.text).toContain("Continue chat");
+  await after.call("task.message", { taskId: chat.id, text: "Continue after daemon restart" });
+  const resumed = await waitTask(after, chat.id, "running");
+  expect(resumed.messages.at(-1)?.text).toContain("Continue after daemon restart [restored]");
+  expect(JSON.parse(readFileSync(join(path, ".agentboard-fixture-codex-resume.json"), "utf8"))).toMatchObject({ excludeTurns: true });
 });
 
 test.each(["codex", "antigravity", "cursor", "codebuddy"])("%s supports the complete task and review flow", async (providerId) => {
@@ -245,7 +251,7 @@ test.each(["codex", "antigravity", "cursor", "codebuddy"])("%s supports the comp
   const task = await client.call("task.create", { projectId: project.id, title: "Feature", description: "Ask a question" });
   expect(task.stage).toBe("todo");
   await expect(client.call("task.finish", { taskId: task.id })).rejects.toThrow();
-  await client.call("task.start", { taskId: task.id, providerId });
+  expect((await client.call("task.start", { taskId: task.id, providerId })).title).toBe("Feature");
   await expect(client.call("task.start", { taskId: task.id, providerId })).rejects.toThrow();
   const ordinary = await waitTask(client, task.id, "running");
   expect(ordinary.messages.at(-1)?.text).toContain("Ask a question");
@@ -270,9 +276,10 @@ test.each(["codex", "antigravity", "cursor", "codebuddy"])("%s supports the comp
   const restarted = await start({ home });
   const after = await connect(restarted.connection.direct);
   expect((await after.call("board.get", {})).host.id).toBe(hostId);
-  await after.call("task.message", { taskId: task.id, text: "Submit revised deliverable" });
+  const followUp = await after.call("task.message", { taskId: task.id, text: "Explain the deliverable" });
+  expect(followUp).toMatchObject({ stage: "running", active: true });
   const revised = await waitTask(after, task.id, "review");
-  expect(revised.messages.at(-1)?.text).toContain(`${nativeSession}: Submit revised deliverable [restored]`);
+  expect(revised.messages.at(-1)?.text).toContain(`${nativeSession}: Explain the deliverable [restored]`);
   expect(revised.messages.slice(0, review.messages.length)).toEqual(review.messages);
   const done = await after.call("task.finish", { taskId: task.id });
   expect(done.stage).toBe("done");
@@ -354,13 +361,67 @@ test("validates a real existing worktree again before continuing", async () => {
     projectId: project.id, title: "Invalid", description: "Invalid", cwd: root,
   })).rejects.toThrow();
   const task = await client.call("task.create", {
-    projectId: project.id, title: "Worktree", description: "Submit result", cwd: worktree,
+    projectId: project.id, title: "  ", description: "\nSubmit result\r\nKeep this detail in the description", cwd: worktree,
   });
-  await client.call("task.start", { taskId: task.id, providerId: "cursor" });
-  await waitTask(client, task.id, "review");
+  expect(task.title).toBe("");
+  const started = await client.call("task.start", { taskId: task.id, providerId: "cursor" });
+  expect(started.title).toBe("Submit result");
+  const reviewed = await waitTask(client, task.id, "review");
+  expect(reviewed.task.title).toBe(started.title);
+  expect(reviewed.messages[0].text).toBe(task.description);
   rmSync(join(worktree, ".git"));
   await expect(client.call("task.message", { taskId: task.id, text: "Continue" })).rejects.toThrow("worktree");
   expect((await client.call("task.get", { taskId: task.id })).task.stage).toBe("review");
+});
+
+test("records, edits, runs and deletes a task without exposing its internal project", async () => {
+  const home = scratch();
+  const daemon = await start({ home });
+  const client = await connect(daemon.connection.direct);
+  const providerId = "codex";
+  await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  const named = await client.call("project.add", { path: scratch() });
+  const draft = await client.call("task.create", { description: "Quick note" });
+  expect(draft).toMatchObject({ projectId: internalTaskProjectId, execution: null, stage: "todo", title: "" });
+  expect((await client.call("board.get", {})).projects).toEqual([named]);
+  await expect(client.call("task.start", { taskId: draft.id, providerId })).rejects.toThrow("请先完成执行设置");
+
+  const description = "Submit a configured task";
+  const assignProject = await client.call("task.update", {
+    taskId: draft.id, projectId: named.id, description, execution: { providerId, model: "fixture-fast" },
+  });
+  expect(assignProject.cwd).toBe(named.path);
+  await expect(client.call("task.start", { taskId: draft.id })).rejects.toThrow("请先完成执行设置");
+  const catalog = await client.call("task.options", { providerId });
+  expect(catalog.modelEfforts?.map(({ model, effort }) => [model, effort?.choices.map(({ id }) => id)])).toEqual([
+    ["fixture-model", ["high"]], ["fixture-fast", ["low"]],
+  ]);
+  const options = await client.call("task.options", { providerId, model: "fixture-fast" });
+  expect(options.effort?.choices).toEqual([{ id: "low", label: "low" }]);
+  await client.call("task.update", {
+    taskId: draft.id, projectId: null, description, execution: { providerId, model: "fixture-fast", effort: "high" },
+  });
+  await expect(client.call("task.start", { taskId: draft.id })).rejects.toThrow("请选择可用的推理强度");
+  expect(await client.call("task.get", { taskId: draft.id })).toMatchObject({ task: { stage: "todo" }, messages: [] });
+
+  await client.call("task.update", {
+    taskId: draft.id, description, execution: { providerId, model: "fixture-fast", effort: "low" },
+  });
+  const started = await client.call("task.start", { taskId: draft.id });
+  expect(started).toMatchObject({ title: description, projectId: internalTaskProjectId, cwd: draft.cwd });
+  await waitTask(client, draft.id, "review");
+  expect(JSON.parse(readFileSync(join(draft.cwd, ".agentboard-task-options.json"), "utf8"))).toEqual({
+    model: "fixture-fast", effort: "low",
+  });
+  const edited = await client.call("task.update", { taskId: draft.id, title: "Saved title", description });
+  expect(edited.title).toBe("Saved title");
+  expect(await client.call("task.delete", { taskId: draft.id })).toBe(true);
+  expect((await client.call("board.get", {})).tasks).toEqual([]);
+  await expect(client.call("task.get", { taskId: draft.id })).rejects.toThrow("任务不存在");
+
+  await daemon.close();
+  const reopened = await connect((await start({ home })).connection.direct);
+  expect((await reopened.call("board.get", {})).tasks).toEqual([]);
 });
 
 test("supports a separately configured provider module and recovers interrupted runs", async () => {
