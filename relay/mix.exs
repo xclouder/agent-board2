@@ -4,7 +4,7 @@ defmodule AgentBoard2Relay.MixProject do
   def project do
     [
       app: :agentboard2_relay,
-      version: "0.1.6",
+      version: "0.1.7",
       elixir: "~> 1.20",
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
