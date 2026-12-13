@@ -577,7 +577,7 @@ export interface Snapshot {
   chatSendStatus?: boolean;
   resumeSearch?: { enabled: boolean; nativeProviders?: string[] };
   host: { id: string; name: string };
-  rpc?: { version: number; supported: RpcVersionRange; localBuild?: string };
+  rpc?: { version: number; supported: RpcVersionRange; relayMux?: 1; localBuild?: string };
   projects: Project[];
   tasks: Task[];
   providers: ProviderInfo[];
@@ -1086,6 +1086,10 @@ export interface Results {
   "task.cancel": Task;
   "task.finish": Task;
   "task.permission": Task;
+}
+
+export function isMediaRequest(method: string) {
+  return method === "chat.image" || method === "chat.workspace.download";
 }
 
 export const requestEnvelope = z.object({

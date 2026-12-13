@@ -4,12 +4,12 @@ import { pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
 import pino from "pino";
 import {
-  legacyRpcVersions, negotiateRpc, protocolUpgradeMessage, rpcV2Methods, rpcVersionRange, rpcVersions,
+  isMediaRequest, legacyRpcVersions, negotiateRpc, protocolUpgradeMessage, rpcV2Methods, rpcVersionRange, rpcVersions,
   connectionSchema, precedingChatPlans, previewLoopbackHost, relayEndpointSchema, relaySettingsSchema, requests, requestEnvelope,
   type Connection, type RelayPairing, type RelayStatus, type ServerFrame,
 } from "@agentboard2/protocol";
 import {
-  importPublicKey, importSecretKey, openDaemonSecureChannel, SecureChannelRejectedError,
+  RpcMux, importPublicKey, importSecretKey, openDaemonSecureChannel, SecureChannelRejectedError,
   type Transport,
 } from "@agentboard2/relay-wire/e2ee";
 import { builtInProviders, type ProviderPlugin } from "@agentboard2/providers";
@@ -312,6 +312,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       const readResumeHistory = resumeHistoryPages(board, !protectedRelay, peer.signal);
       let version: number | undefined;
       let previewOnly = false;
+      let mediaOnly = false;
+      let mux: RpcMux | undefined;
+      let encryptedWrite: ((packet: ArrayBuffer) => Promise<void>) | undefined;
       let authenticating = false;
       let sessionTimer: ReturnType<typeof setTimeout> | undefined;
       const authTimer = setTimeout(() => socket.close(1008, "Authentication timed out"), 20_000);
@@ -333,9 +336,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       void sender.promise.catch(() => undefined);
       let queue = Promise.resolve();
       let queuedBytes = 0;
-      const send = (frame: ServerFrame): void => {
+      const enqueue = (frame: ServerFrame, method?: string): void => {
         if (socket.readyState !== 1) return;
         const value = JSON.stringify(frame);
+        if (mux) return mux.send(value, "id" in frame ? frame.id : undefined, method);
         const bytes = Buffer.byteLength(value);
         if (queuedBytes + bytes > 64 * 1024 * 1024) {
           socket.terminate();
@@ -354,7 +358,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       const forward = (frame: ServerFrame) => {
         if (updates && "event" in frame && frame.event === "board") {
           const delta = updates.update(frame.data);
-          if (delta) send({ event: "board.delta", data: delta });
+          if (delta) enqueue({ event: "board.delta", data: delta });
           return;
         }
         if (version === 2 && "event" in frame && frame.event === "conversation") {
@@ -368,12 +372,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           const offset = start - page.start;
           const omittedPlans = precedingChatPlans(page.messages, offset);
           const precedingPlans = omittedPlans ? { ...page.precedingPlans, ...omittedPlans } : page.precedingPlans;
-          send({ event: "chat.page", data: { ...page, start, precedingPlans, messages: page.messages.slice(offset) } });
+          enqueue({ event: "chat.page", data: { ...page, start, precedingPlans, messages: page.messages.slice(offset) } });
           return;
         }
-        send(frame);
+        enqueue(frame);
       };
       socket.on("close", (...args) => {
+        mux?.close();
         sockets.delete(socket);
         peers.delete(forward);
         clearTimeout(authTimer);
@@ -394,6 +399,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         try { parsed = requestEnvelope.safeParse(JSON.parse(data)); } catch { return; }
         if (!parsed.success) return;
         const { id, method, params } = parsed.data;
+        const send = (frame: ServerFrame) => enqueue(frame, method);
         if (version === undefined) {
           if (authenticating) return;
           authenticating = true;
@@ -424,7 +430,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             return;
           }
           const scope = params && typeof params === "object" && "scope" in params ? params.scope : undefined;
-          if (scope !== undefined && (scope !== "preview" || !protectedRelay || !preview || selected < 2)) {
+          const multiplex = protectedRelay && selected >= 2 && auth.relayMux === 1 && scope !== "preview";
+          if (scope !== undefined && !(scope === "media" && multiplex) &&
+              !(scope === "preview" && protectedRelay && preview && selected >= 2)) {
             send({ id, error: "预览转发需要已配对的 Relay 连接" });
             void queue.then(() => socket.close(1008, "Unsupported connection scope"));
             return;
@@ -449,6 +457,18 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
               rpc: { version, supported: rpcVersions } } });
             return;
           }
+          // Auth itself is a legacy text record so old clients can negotiate safely.
+          const rpc = { version, supported: rpcVersions, localBuild: protectedRelay ? undefined : process.env.AGENTBOARD2_MANAGED_BUILD,
+            ...(multiplex && { relayMux: 1 as const }) };
+          const enableMux = () => {
+            if (multiplex && encryptedWrite) mux = new RpcMux(encryptedWrite, (text) => void accept(text), () => socket.terminate());
+          };
+          if (scope === "media") {
+            mediaOnly = true;
+            send({ id, result: { host: { id: identity.id, name: identity.name }, rpc } });
+            enableMux();
+            return;
+          }
           peers.add(forward);
           const initial = board.snapshot();
           if (version >= 2 && auth.boardDelta === true) updates = boardUpdates(initial);
@@ -456,12 +476,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           send({ id, result: {
             ...snapshot,
             capabilities: protectedRelay ? snapshot.capabilities : { ...snapshot.capabilities, relaySettings: true },
-            rpc: { version, supported: rpcVersions, localBuild: protectedRelay ? undefined : process.env.AGENTBOARD2_MANAGED_BUILD },
+            rpc,
           } });
+          enableMux();
           return;
         }
         try {
           if (shuttingDown) throw new Error("Daemon 正在关闭");
+          if (mediaOnly && !isMediaRequest(method)) throw new Error("媒体连接只允许读取图片和文件");
           if (previewOnly || method === "chat.preview") {
             if (!previewOnly || method !== "chat.preview" || !preview) throw new Error("此连接无权执行该操作");
             void preview.request(owner, requests["chat.preview"].parse(params)).then(
@@ -601,8 +623,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           const channel = await openDaemonSecureChannel(transport, {
             daemonKeyPair: keys,
             minimumMode: "protected",
-            events: { onmessage: (message) => { void accept(message); } },
+            events: { onmessage: (message) => {
+              if (!mux) void accept(message);
+              else if (typeof message === "string") socket.terminate();
+              else mux.receive(message);
+            } },
           });
+          encryptedWrite = (packet) => channel.send(packet);
           sender.resolve(write = (value) => channel.send(value));
         } catch (error) {
           sender.reject(error);

@@ -1,5 +1,5 @@
 import {
-  legacyRpcVersions, negotiateRpc, protocolUpgradeMessage, relayUrl, rpcV2Methods, rpcVersionRange, rpcVersions,
+  isMediaRequest, legacyRpcVersions, negotiateRpc, protocolUpgradeMessage, relayUrl, rpcV2Methods, rpcVersionRange, rpcVersions,
   type RpcVersionRange, type UpgradeSide,
   type BoardCollectionDelta, type BoardDelta,
   type Connection,
@@ -11,7 +11,7 @@ import {
   type Snapshot,
 } from "@agentboard2/protocol";
 import {
-  openClientSecureChannel,
+  RpcMux, openClientSecureChannel,
   type Transport,
 } from "@agentboard2/relay-wire/e2ee";
 
@@ -27,6 +27,7 @@ export interface ClientEvents {
 interface PendingRequest {
   resolve(value: unknown): void;
   reject(error: Error): void;
+  refresh(): void;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -77,6 +78,9 @@ function mergeBoard(snapshot: Snapshot, delta: BoardDelta): Snapshot {
 
 export class BoardClient {
   private socket?: WebSocket;
+  private mux?: RpcMux;
+  private activateMux?: () => void;
+  private media?: { client: BoardClient; ready: Promise<Snapshot> };
   private sequence = 0;
   private protocol?: number;
   private board?: Snapshot;
@@ -88,7 +92,7 @@ export class BoardClient {
     private readonly events: ClientEvents = {},
     private readonly createSocket: (url: string) => WebSocket = (url) => new WebSocket(url),
     private readonly versions: RpcVersionRange = rpcVersions,
-    private readonly scope?: "preview",
+    private readonly scope?: "preview" | "media",
   ) {}
 
   async connect(): Promise<Snapshot> {
@@ -114,6 +118,7 @@ export class BoardClient {
       const error = new Error(event.reason || "Daemon connection closed");
       transport.onclose?.(event.code, event.reason);
       opening.reject(error);
+      this.closeChannels();
       this.send = undefined;
       this.protocol = undefined;
       this.board = undefined;
@@ -143,8 +148,16 @@ export class BoardClient {
           const channel = await openClientSecureChannel(transport, {
             daemonPublicKeyB64: config.publicKey,
             minimumMode: "protected",
-            events: { onmessage: (data) => { if (typeof data === "string") this.handle(data); } },
+            events: { onmessage: (data) => {
+              if (typeof data === "string" && !this.mux) this.handle(data);
+              else if (typeof data !== "string" && this.mux) this.mux.receive(data);
+              else this.close();
+            } },
           });
+          if (this.scope !== "preview") this.activateMux = () => {
+            this.mux = new RpcMux((packet) => channel.send(packet), (text) => this.handle(text),
+              () => this.close(), (id) => this.pending.get(id)?.refresh());
+          };
           this.send = (data) => channel.send(data);
         } else {
           this.send = transport.send;
@@ -152,6 +165,7 @@ export class BoardClient {
         const auth = config.kind === "relayGroup"
           ? { groupId: config.groupId, ticket: config.ticket } : { token: config.token };
         const snapshot = await this.request("auth", { ...auth, rpc: this.versions, boardDelta: true,
+          ...(this.activateMux && { relayMux: 1 }),
           ...(this.scope && { scope: this.scope }) }) as Snapshot;
         const supported = snapshot.rpc ? rpcVersionRange.parse(snapshot.rpc.supported) : legacyRpcVersions;
         const version = negotiateRpc(this.versions, supported);
@@ -170,10 +184,42 @@ export class BoardClient {
   call<M extends Method>(method: M, params: Params<M>): Promise<Results[M]> {
     if (this.protocol === undefined) return Promise.reject(new Error("Daemon is disconnected"));
     if (this.protocol < 2 && rpcV2Methods.has(method)) return Promise.reject(new ProtocolUpgradeError("daemon"));
+    if (this.mux && !this.scope && isMediaRequest(method)) return this.mediaCall(method, params);
     return this.request(method, params) as Promise<Results[M]>;
   }
 
+  private async mediaCall<M extends Method>(method: M, params: Params<M>): Promise<Results[M]> {
+    if (!this.media) {
+      const client = new BoardClient(this.connection, {
+        disconnected: () => { if (this.media?.client === client) this.media = undefined; },
+      }, this.createSocket, this.versions, "media");
+      this.media = { client, ready: client.connect() };
+    }
+    const link = this.media;
+    try {
+      const snapshot = await link.ready;
+      if (snapshot.host.id !== this.board?.host.id || snapshot.rpc?.relayMux !== 1) {
+        throw new Error("Unexpected media endpoint");
+      }
+    } catch (error) {
+      if (this.media === link) this.media = undefined;
+      link.client.close();
+      throw error;
+    }
+    return link.client.call(method, params);
+  }
+
+  private closeChannels() {
+    this.media?.client.close();
+    this.media = undefined;
+    this.mux?.close();
+    this.activateMux = undefined;
+  }
+
   close(): void {
+    this.send = undefined;
+    this.protocol = undefined;
+    this.closeChannels();
     if (this.socket && this.socket.readyState < 2) this.socket.close();
   }
 
@@ -182,10 +228,11 @@ export class BoardClient {
     if (!send) throw new Error("Daemon is disconnected");
     const id = this.sequence++;
     const promise = deferred<unknown>();
-    const timer = setTimeout(() => {
+    const expire = () => {
       this.pending.delete(id);
       promise.reject(new Error("Daemon request timed out"));
-    }, method === "speech.record.finish" || method === "chat.workspace.push" ? 180_000 :
+    };
+    const timeout = method === "speech.record.finish" || method === "chat.workspace.push" ? 180_000 :
       this.connection.kind !== "direct" && (method === "chat.workspace.download" || method === "chat.image") ? 40_000 :
       method === "chat.browser" ? 30_000 :
       method === "chat.resume.history" ? 135_000 :
@@ -193,25 +240,34 @@ export class BoardClient {
       method.startsWith("chat.resume.handoff") ? 45_000 :
       method === "chat.workspace.commit" || method === "chat.workspace.stage" || method === "chat.workspace.switchBranch" ? 90_000 :
       method === "provider.detect" || method === "provider.models" || method === "task.options" || method === "task.start" || method === "chat.switchProvider" || method === "chat.history" ||
-        method.startsWith("chat.workspace.pr.") ? 60_000 : 20_000);
-    this.pending.set(id, {
+        method.startsWith("chat.workspace.pr.") ? 60_000 : 20_000;
+    const pending: PendingRequest = {
       resolve: (value) => {
-        if (method === "auth") this.board = value as Snapshot;
+        if (method === "auth") {
+          this.board = value as Snapshot;
+          if (this.board.rpc?.relayMux === 1) this.activateMux?.();
+        }
         promise.resolve(value);
       },
       reject: promise.reject,
-      timer,
-    });
-    try {
-      void Promise.resolve(send(JSON.stringify({ id, method, params }))).catch((error: Error) => {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        promise.reject(error);
-      });
-    } catch (error) {
-      clearTimeout(timer);
+      timer: setTimeout(expire, timeout),
+      refresh() {
+        clearTimeout(this.timer);
+        this.timer = setTimeout(expire, timeout);
+      },
+    };
+    this.pending.set(id, pending);
+    const reject = (error: unknown) => {
+      clearTimeout(pending.timer);
       this.pending.delete(id);
       promise.reject(error);
+    };
+    try {
+      const text = JSON.stringify({ id, method, params });
+      if (this.mux) this.mux.send(text, id, method);
+      else void Promise.resolve(send(text)).catch(reject);
+    } catch (error) {
+      reject(error);
     }
     return promise.promise;
   }

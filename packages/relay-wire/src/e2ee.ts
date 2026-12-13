@@ -26,3 +26,5 @@ export {
   importSecretKey,
 } from "./crypto.js";
 export type { KeyPair, SharedKey } from "./crypto.js";
+
+export { RpcMux } from "./rpc-mux.js";
