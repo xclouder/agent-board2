@@ -1,0 +1,47 @@
+name: Relay npm package
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to npmjs.org
+        type: boolean
+        default: false
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Build Linux x64 release
+        run: |
+          docker build --target build -t agentboard2-relay-build relay
+          container=$(docker create agentboard2-relay-build)
+          trap 'docker rm "$container"' EXIT
+          docker cp "$container:/app/_build/prod/rel/agentboard2_relay" "$RUNNER_TEMP/agentboard2_relay"
+          sh relay/npm/pack.sh "$RUNNER_TEMP/agentboard2_relay" artifacts
+      - name: Smoke test the npm package
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsctp1
+          npm install --global "$PWD"/artifacts/*.tgz
+          AGENTBOARD2_RELAY_PORT=24119 agentboard2-relay &
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          curl --fail --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:24119/ready
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relay-npm-linux-x64
+          path: artifacts/*.tgz
+      - name: Publish
+        if: inputs.publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish artifacts/*.tgz

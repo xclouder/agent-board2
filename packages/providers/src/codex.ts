@@ -1,7 +1,14 @@
 import { JsonRpcProcess, record, type Launch } from "./rpc.js";
 import { compactHistory, initializeCodex, type NativeMessage } from "./history.js";
 import type { AgentSession, RunHooks } from "./index.js";
-import type { AgentControls, ChatAttachment } from "@agentboard2/protocol";
+import type { AgentControls, AgentOption, ChatAttachment } from "@agentboard2/protocol";
+
+function effortOption(model?: Record<string, unknown>, current?: string): AgentOption | undefined {
+  const efforts = Array.isArray(model?.supportedReasoningEfforts) ? model.supportedReasoningEfforts.map(record) : [];
+  const choices = efforts.flatMap(({ reasoningEffort }) => typeof reasoningEffort === "string"
+    ? [{ id: reasoningEffort, label: reasoningEffort }] : []);
+  if (choices.length) return { id: "effort", label: "推理强度", current, choices };
+}
 
 function codexInput(attachment: ChatAttachment) {
   if (attachment.kind === "image") return { type: "image", url: `data:${attachment.mimeType};base64,${attachment.data}` };
@@ -28,11 +35,18 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
   const rpc = new JsonRpcProcess(launch, false, signal);
   try {
     await initializeCodex(rpc);
+    const approval = launch.approval === "own" ? {} : {
+      approvalPolicy: launch.approval === "full-access" ? "never" : "on-request",
+      ...(launch.approval === "automatic" && { approvalsReviewer: "auto_review" }),
+      ...(launch.approval === "manual" && { approvalsReviewer: "user" }),
+      sandbox: launch.approval === "full-access" ? "danger-full-access"
+        : launch.approval === "manual" ? "read-only" : "workspace-write",
+    };
     const response = record(await rpc.request(previousId ? "thread/resume" : "thread/start", {
-      ...(previousId && { threadId: previousId }),
+      ...(previousId && { threadId: previousId, excludeTurns: !launch.captureHistory }),
+      ...(!previousId && launch.preview && { ephemeral: true }),
       cwd: launch.cwd,
-      approvalPolicy: launch.approval === "automatic" ? "never" : "on-request",
-      ...(previousId ? {} : { sandbox: "workspace-write" }),
+      ...approval,
     }));
     const thread = record(response.thread);
     const id = thread.id;
@@ -47,24 +61,30 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
     let interrupted = false;
     function updateOptions() {
       const chosen = models.find((row) => row.model === selectedModel || row.id === selectedModel);
-      const efforts = Array.isArray(chosen?.supportedReasoningEfforts) ? chosen.supportedReasoningEfforts.map(record) : [];
       controls.options = [{
         id: "model", label: "模型", current: selectedModel,
         choices: models.flatMap((row) => typeof row.model === "string"
           ? [{ id: row.model, label: String(row.displayName ?? row.model) }] : []),
-      }, {
-        id: "effort", label: "推理强度", current: selectedEffort,
-        choices: efforts.flatMap((row) => typeof row.reasoningEffort === "string"
-          ? [{ id: row.reasoningEffort, label: row.reasoningEffort }] : []),
-      }].filter((option) => option.choices.length);
+      }, effortOption(chosen, selectedEffort)].filter((option): option is AgentOption => Boolean(option?.choices.length));
+    }
+    async function loadModels() {
+      if (!models.length) {
+        const result = record(await rpc.request("model/list", { limit: 100 }, 3500));
+        models = Array.isArray(result.data) ? result.data.map(record) : [];
+        updateOptions();
+      }
+    }
+    async function executionControls() {
+      await loadModels();
+      return {
+        ...structuredClone(controls),
+        modelEfforts: models.flatMap((row) => typeof row.model === "string"
+          ? [{ model: row.model, effort: effortOption(row) }] : []),
+      };
     }
     async function refreshControls() {
         await Promise.all([
-          !models.length && rpc.request("model/list", { limit: 100 }, 3500).then((answer) => {
-            const result = record(answer);
-            models = Array.isArray(result.data) ? result.data.map(record) : [];
-            updateOptions();
-          }).catch(() => {}),
+          loadModels().catch(() => {}),
           !loadedSkills && rpc.request("skills/list", { cwds: [launch.cwd] }, 3500).then((answer) => {
             const result = record(answer);
             const folder = Array.isArray(result.data) ? record(result.data[0]) : {};
@@ -85,6 +105,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
       get closed() { return rpc.closed; },
       controls: () => structuredClone(controls),
       refreshControls,
+      executionControls,
       async setOption(option, value) {
         if (!controls.options.find((row) => row.id === option)?.choices.some((choice) => choice.id === value)) {
           throw new Error("Agent 不支持该选项");

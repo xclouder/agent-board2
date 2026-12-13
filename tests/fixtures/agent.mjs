@@ -77,6 +77,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "initialize":
       respond(id, codex ? {} : {
         protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } },
+        ...(provider === "pi" && { agentInfo: { name: "pi-acp", version: "0.0.35" } }),
         authMethods: ["oauth-personal", "oauth-business", "gemini-api-key", "agent-platform"].map((method) => ({ id: method })),
       });
       break;
@@ -97,8 +98,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       })) });
       break;
     case "model/list":
-      respond(id, { data: [{ model: "fixture-model", displayName: "Fixture model",
-        supportedReasoningEfforts: [{ reasoningEffort: "high" }] }] });
+      respond(id, { data: [
+        { model: "fixture-model", displayName: "Fixture model", supportedReasoningEfforts: [{ reasoningEffort: "high" }] },
+        { model: "fixture-fast", displayName: "Fixture fast", supportedReasoningEfforts: [{ reasoningEffort: "low" }] },
+      ] });
       break;
     case "skills/list":
       respond(id, { data: [{ cwd: process.cwd(), skills: [{ name: "fixture-skill", path: join(process.cwd(), "SKILL.md") }] }] });
@@ -107,8 +110,16 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       respond(id, {});
       notify("turn/completed", { threadId: sessionId, turn: { id: turnId, status: "interrupted" } });
       break;
-    case "thread/start": create(); respond(id, { thread: { id: sessionId } }); break;
-    case "thread/resume": resume(params.threadId); respond(id, { thread: { id: sessionId, turns: nativeTurns(sessionId) } }); break;
+    case "thread/start":
+      if (params.ephemeral) sessionId = randomUUID();
+      else create();
+      respond(id, { thread: { id: sessionId } });
+      break;
+    case "thread/resume":
+      resume(params.threadId);
+      writeFileSync(join(process.cwd(), ".agentboard-fixture-codex-resume.json"), JSON.stringify(params));
+      respond(id, { thread: { id: sessionId, turns: params.excludeTurns ? [] : nativeTurns(sessionId) } });
+      break;
     case "session/new": create(); respond(id, { sessionId }); break;
     case "session/load":
       resume(params.sessionId);
@@ -119,7 +130,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           content: { type: "text", text: user ? event.content[0].text : event.text },
         } });
       }
-      respond(id, {});
+      respond(id, provider === "pi" ? {
+        configOptions: [{ id: "thought_level", category: "thought_level", type: "select", name: "Thinking",
+          currentValue: "low", options: [{ value: "low", name: "Low" }] }],
+        modes: { currentModeId: "low", availableModes: [{ id: "low", name: "Low" }] },
+      } : {});
       break;
     case "turn/start":
     case "session/prompt": {
@@ -127,6 +142,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       turn = id;
       turnId = randomUUID();
       const prompt = (params.input ?? params.prompt)[0].text;
+      if (codex && prompt.startsWith("Submit a configured task")) {
+        writeFileSync(join(process.cwd(), ".agentboard-task-options.json"),
+          JSON.stringify({ model: params.model, effort: params.effort }));
+      }
       if (codex) respond(id, { turn: { id: turnId } });
       if (prompt.startsWith("Wait forever")) break;
       if (prompt.startsWith("Permission")) {

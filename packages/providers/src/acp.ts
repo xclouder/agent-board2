@@ -12,6 +12,7 @@ function controlsFromOptions(data: unknown): AgentOption[] {
         ? [{ id: row.value, label: String(row.name ?? row.value) }] : []);
     return choices.length ? [{
       id: option.id, label: String(option.name ?? option.id),
+      category: typeof option.category === "string" ? option.category : undefined,
       current: typeof option.currentValue === "string" ? option.currentValue : undefined, choices,
     }] : [];
   });
@@ -34,6 +35,7 @@ export async function acpSession(
   const thought = new Map<string, string>();
   const optionMethods = new Map<string, string>();
   const history: NativeMessage[] = [];
+  let piAdapter = false;
   let replaying = Boolean(launch.captureHistory && previousId);
   function optionsFrom(result: Record<string, unknown>) {
     if (Array.isArray(result.configOptions)) {
@@ -48,6 +50,8 @@ export async function acpSession(
     ];
     for (const option of nativeOptions) {
       if (!Array.isArray(option.data)) continue;
+      // pi-acp also reports thinking levels as legacy modes.
+      if (piAdapter && option.id === "mode" && controls.options.some(({ category }) => category === "thought_level")) continue;
       const choices = option.data.map(record).flatMap((row) => typeof row[option.key] === "string"
         ? [{ id: String(row[option.key]), label: String(row.name ?? row[option.key]) }] : []);
       if (!choices.length || controls.options.some((current) => current.id === option.id)) continue;
@@ -126,13 +130,14 @@ export async function acpSession(
       return { outcome: { outcome: "cancelled" } };
     }
     const tool = record(params.toolCall);
-    const allowed = launch.approval === "automatic" && Array.isArray(params.options)
+    const allowed = launch.approval === "full-access" && Array.isArray(params.options)
       ? params.options.map(record).find((option) => option.kind === "allow_once")?.optionId : undefined;
     const optionId = typeof allowed === "string" ? allowed : await hooks.permission(String(tool.title ?? "Agent permission"), options);
     return { outcome: { outcome: "selected", optionId } };
   };
   try {
     const init = await initializeAcp(rpc, launch.authMethod);
+    piAdapter = record(init.agentInfo).name === "pi-acp";
     const params = { cwd: launch.cwd, mcpServers: [] };
     const capabilities = record(init.agentCapabilities);
     controls.image = record(capabilities.promptCapabilities).image === true;
@@ -150,6 +155,20 @@ export async function acpSession(
       if (typeof result.sessionId !== "string" || !result.sessionId) throw new Error("ACP session ID was missing");
       currentSession = result.sessionId;
       optionsFrom(result);
+    }
+    if (launch.approval === "automatic" || launch.approval === "accept-edits") {
+      const supported = launch.approval === "automatic" ? ["auto", "smart", "askwhenneeded"] : ["acceptedits", "autoedit", "code"];
+      const matches = (id: string) => supported.includes(id.toLowerCase().replace(/[^a-z]/gu, ""));
+      const mode = controls.options.find((option) => /mode|permission/iu.test(option.id) && option.choices.some(({ id }) => matches(id)));
+      const value = mode?.choices.find(({ id }) => matches(id))?.id;
+      const method = mode && optionMethods.get(mode.id);
+      if (!mode || !method || !value) throw new Error("此版本的 Agent 不支持所选的 Chat 权限模式");
+      if (mode.current !== value) {
+        const params = method === "session/set_config_option" ? { configId: mode.id, value } : { modeId: value };
+        optionsFrom(record(await rpc.request(method, { sessionId: currentSession, ...params })));
+        const updated = controls.options.find(({ id }) => id === mode.id);
+        if (updated) updated.current = value;
+      }
     }
     return {
       id: currentSession,

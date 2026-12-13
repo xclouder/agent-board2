@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import {
-  ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View,
+  AccessibilityInfo, ActivityIndicator, Animated, Easing, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable,
+  StyleSheet, Text, TextInput, View,
 } from "react-native";
 import type { Stage } from "@agentboard2/protocol";
 
@@ -33,23 +34,26 @@ export function Button({ children, onPress, kind = "secondary", disabled = false
   </Pressable>;
 }
 
-export function Field({ label, value, onChange, placeholder, multiline = false, secret = false }: {
+export function Field({ label, value, onChange, placeholder, multiline = false, secret = false, readOnly = false }: {
   label: string;
   value: string;
   onChange(value: string): void;
   placeholder?: string;
   multiline?: boolean;
   secret?: boolean;
+  readOnly?: boolean;
 }) {
   return <View style={{ gap: 6 }}>
     <Text style={styles.label}>{label}</Text>
     <TextInput accessibilityLabel={label} value={value} onChangeText={onChange} placeholder={placeholder}
-      placeholderTextColor={palette.muted} multiline={multiline} secureTextEntry={secret}
+      placeholderTextColor={palette.muted} multiline={multiline} secureTextEntry={secret} editable={!readOnly}
       autoCapitalize="none" style={[styles.input, multiline && styles.multiline]} />
   </View>;
 }
 
-export function Dialog({ title, children, close }: { title: string; children: ReactNode; close(): void }) {
+export function Dialog({ title, children, close, maxWidth }: {
+  title: string; children: ReactNode; close(): void; maxWidth?: number;
+}) {
   const requestClose = () => {
     if (Platform.OS === "android" && Keyboard.isVisible()) Keyboard.dismiss();
     else close();
@@ -57,7 +61,7 @@ export function Dialog({ title, children, close }: { title: string; children: Re
   return <Modal transparent animationType="fade" onRequestClose={requestClose}>
     <KeyboardAvoidingView behavior={Platform.OS === "android" ? "height" : Platform.OS === "ios" ? "padding" : undefined}
       style={styles.backdrop}>
-      <View style={styles.dialog}>
+      <View style={[styles.dialog, maxWidth === undefined ? undefined : { maxWidth }]}>
         <View style={styles.dialogHeader}>
           <Text accessibilityRole="header" style={styles.dialogTitle}>{title}</Text>
           <Button label="关闭弹窗" kind="ghost" onPress={close}>×</Button>
@@ -73,9 +77,32 @@ export function ErrorText({ error }: { error?: string }) {
 }
 
 export function Pending() {
-  return <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
-    <ActivityIndicator size="small" color={palette.accent} />
-    <Text style={styles.label}>Agent 正在处理</Text>
+  const opacity = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    let cancelled = false;
+    const timing = (toValue: number) => Animated.timing(opacity, {
+      toValue, duration: 800, easing: Easing.inOut(Easing.ease), useNativeDriver: Platform.OS !== "web", isInteraction: false,
+    });
+    const pulse = Animated.loop(Animated.sequence([timing(0.72), timing(1)]));
+    const update = (reduceMotion: boolean) => {
+      if (cancelled) return;
+      pulse.stop();
+      pulse.reset();
+      if (!reduceMotion) pulse.start();
+    };
+    void AccessibilityInfo.isReduceMotionEnabled().then(update, () => {});
+    const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", update);
+    return () => {
+      cancelled = true;
+      subscription?.remove();
+      pulse.stop();
+    };
+  }, [opacity]);
+
+  return <View style={styles.pending}>
+    <ActivityIndicator size="small" color={palette.accent} accessibilityLabel="处理中" />
+    <Animated.Text style={[styles.label, styles.pendingLabel, { opacity }]}>Agent 正在处理</Animated.Text>
   </View>;
 }
 
@@ -88,6 +115,8 @@ export const styles = StyleSheet.create({
   disabled: { opacity: 0.42 },
   buttonText: { fontWeight: "600", color: palette.ink, fontSize: 13 },
   label: { color: palette.secondary, fontWeight: "600", fontSize: 13 },
+  pending: { flexDirection: "row", gap: 8, alignItems: "center" },
+  pendingLabel: { color: palette.ink },
   input: { borderWidth: 1, borderColor: palette.edge, borderRadius: 8, color: palette.ink, fontSize: 14, minHeight: 40, padding: 10, backgroundColor: palette.paper },
   multiline: { minHeight: 84, textAlignVertical: "top" },
   backdrop: { flex: 1, padding: 20, backgroundColor: "#161a3566", alignItems: "center", justifyContent: "center" },

@@ -2,14 +2,17 @@
   "expo": {
     "name": "AgentBoard2",
     "slug": "agentboard2",
+    "scheme": "agentboard2",
     "version": "0.0.1",
     "platforms": ["web", "android"],
     "android": {
       "package": "app.agentboard2.mobile",
-      "versionCode": 1
+      "versionCode": 1,
+      "permissions": ["android.permission.REQUEST_INSTALL_PACKAGES"]
     },
     "plugins": [
       "expo-secure-store",
+      ["expo-camera", { "recordAudioAndroid": false }],
       ["expo-build-properties", { "android": { "usesCleartextTraffic": true } }]
     ],
     "web": { "bundler": "metro", "output": "single" }

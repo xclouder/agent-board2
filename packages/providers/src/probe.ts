@@ -27,7 +27,7 @@ export function resolveExecutable(command: string, environment: Record<string, s
 function versionFor(command: string, launch: Launch, signal?: AbortSignal): Promise<string | undefined> {
   return new Promise((done) => {
     const child = spawn(command, ["--version"], {
-      cwd: launch.cwd, env: launchEnvironment(launch), windowsHide: true,
+      cwd: launch.cwd, env: launchEnvironment(launch), windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
     });
     let output = "";
     child.stdout?.on("data", (data) => { output = (output + String(data)).slice(0, 1024); });
@@ -48,6 +48,7 @@ function versionFor(command: string, launch: Launch, signal?: AbortSignal): Prom
 
 export async function probeProvider(
   launch: Launch, native?: "codex" | "acp", terminalCommand?: string, signal?: AbortSignal,
+  chatPrerequisite?: (launch: Launch) => string | undefined,
 ): Promise<NonNullable<ProviderInfo["detection"]>> {
   signal?.throwIfAborted();
   const path = resolveExecutable(launch.command, launch.env, launch.cwd);
@@ -57,21 +58,26 @@ export async function probeProvider(
       ? { installed: true, path: terminal, chat: false, detail: "已安装 CLI，需要安装或配置 ACP 接口" }
       : { installed: false, chat: false, detail: "主机上未找到可执行文件" };
   }
+  const missing = chatPrerequisite?.(launch);
+  if (missing) return { installed: Boolean(terminal), path: terminal, chat: false, detail: missing };
   const version = versionFor(path, launch, signal);
   if (!native) return { installed: true, path, version: await version, chat: true };
   const deadline = AbortSignal.timeout(30_000);
   const rpc = new JsonRpcProcess({ ...launch, command: path }, native === "acp", signal ? AbortSignal.any([signal, deadline]) : deadline);
   let chat = false;
   let detail: string | undefined;
+  let reportedVersion: string | undefined;
   try {
     const init = record(await rpc.request("initialize", {
       ...(native === "acp" && { protocolVersion: 1, clientCapabilities: {} }),
       clientInfo: { name: "agentboard2", title: "AgentBoard2", version: "0.0.1" },
     }, 28_000));
     chat = native === "codex" || init.protocolVersion === 1;
+    const agentVersion = record(init.agentInfo).version;
+    if (chat && typeof agentVersion === "string") reportedVersion = agentVersion.trim().slice(0, 128) || undefined;
     if (!chat) detail = "ACP 协议版本不兼容";
   } catch {
     detail = "CLI 已安装，未能完成聊天协议握手";
   } finally { await rpc.close(); }
-  return { installed: true, path, version: await version, chat, detail };
+  return { installed: true, path, version: (await version) ?? reportedVersion, chat, detail };
 }

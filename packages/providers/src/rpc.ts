@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { execFile, type ChildProcessWithoutNullStreams } from "node:child_process";
 import spawn from "cross-spawn";
+import type { ProviderApproval } from "@agentboard2/protocol";
 
 export function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -13,10 +14,11 @@ export interface Launch {
   args: string[];
   env: Record<string, string>;
   cwd: string;
-  approval?: "manual" | "automatic";
+  approval?: ProviderApproval;
   omitEnv?: string[];
   authMethod?: string;
   captureHistory?: boolean;
+  preview?: boolean;
   hiddenValues?: string[];
 }
 

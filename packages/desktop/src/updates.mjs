@@ -43,12 +43,11 @@ export function desktopUpdates(app, publish, beforeInstall) {
     state = { installed: app.getVersion(), ...details };
     publish(state);
   }
-  updater.autoDownload = false;
+  updater.autoDownload = true;
   updater.autoInstallOnAppQuit = false;
   updater.allowPrerelease = false;
   updater.allowDowngrade = false;
-  updater.on("checking-for-update", () => set({ kind: "checking" }));
-  updater.on("update-available", ({ version }) => set({ kind: "available", version }));
+  updater.on("update-available", ({ version }) => set({ kind: "downloading", version, percent: 0 }));
   updater.on("update-not-available", () => set({ kind: "current" }));
   updater.on("download-progress", ({ percent }) => set({ kind: "downloading", version: state.version, percent }));
   updater.on("update-downloaded", ({ version }) => set({ kind: "downloaded", version }));
@@ -59,14 +58,15 @@ export function desktopUpdates(app, publish, beforeInstall) {
       set({ kind: "error", message: "请在通过 Windows 安装器安装的版本中检查更新" });
       return state;
     }
-    if (state.kind === "downloading" || state.kind === "downloaded") return state;
+    if (state.kind === "checking" || state.kind === "downloading" || state.kind === "downloaded") return state;
     set({ kind: "checking" });
     try {
       const tag = await findWindowsUpdate();
       if (!tag) set({ kind: "current" });
       else {
         updater.setFeedURL({ provider: "generic", url: `https://github.com/${repository}/releases/download/${tag}/` });
-        await updater.checkForUpdates();
+        const result = await updater.checkForUpdates();
+        await result?.downloadPromise;
       }
     } catch (error) { set({ kind: "error", message: error.message }); }
     return state;
@@ -75,12 +75,6 @@ export function desktopUpdates(app, publish, beforeInstall) {
   return {
     status: () => state,
     check,
-    async download() {
-      if (state.kind !== "available") return state;
-      set({ kind: "downloading", version: state.version, percent: 0 });
-      try { await updater.downloadUpdate(); } catch { /* The updater emits the same failure. */ }
-      return state;
-    },
     async install() {
       if (state.kind !== "downloaded") return state;
       try {

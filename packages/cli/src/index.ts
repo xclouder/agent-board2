@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { Command } from "commander";
 import { BoardClient } from "@agentboard2/client";
 import { defaultHome, readConnection, runDaemon } from "@agentboard2/daemon";
-import { providerConfig, relayPairingSchema, type Method, type Params } from "@agentboard2/protocol";
+import { createPairingLink, parsePairingInput, providerConfig, type Method, type Params } from "@agentboard2/protocol";
 import { WebSocket } from "ws";
 
 const program = new Command()
@@ -20,7 +20,7 @@ function home(): string { return program.opts<{ home: string }>().home; }
 async function call<M extends Method>(method: M, params: Params<M>): Promise<void> {
   const pair = program.opts<{ pair?: string }>().pair;
   const connection = pair
-    ? relayPairingSchema.parse(JSON.parse(readFileSync(pair, "utf8"))).connection
+    ? parsePairingInput(readFileSync(pair, "utf8")).connection
     : readConnection(home()).direct;
   const client = new BoardClient(connection, {}, (url) => new WebSocket(url) as unknown as globalThis.WebSocket);
   try {
@@ -41,10 +41,12 @@ daemon.command("start")
   .option("--public-relay <url>", "Alternate URL for connecting clients")
   .action(async (options) => runDaemon({ ...options, home: home() }));
 daemon.command("status").description("Show daemon and board status").action(() => call("board.get", {}));
-daemon.command("pair").description("Print the running daemon's relay pairing JSON").action(() => {
+daemon.command("pair").description("Print the running daemon's relay pairing information")
+  .option("--link", "Print a link that opens in AgentBoard2").action(({ link }) => {
   const pair = readConnection(home()).pairing;
   if (!pair) throw new Error("Start the daemon with --relay to generate relay pairing information");
-  write(pair);
+  if (link) console.log(createPairingLink(pair));
+  else write(pair);
 });
 
 program.command("board").description("Show the board snapshot").action(() => call("board.get", {}));
@@ -70,7 +72,7 @@ chat.command("message <chatId> <text>").action((taskId, text) => call("task.mess
 chat.command("stop <chatId>").action((taskId) => call("task.cancel", { taskId }));
 
 const task = program.command("task").description("Manage the task lifecycle");
-task.command("add <projectId> <title>")
+task.command("add <projectId> [title]")
   .requiredOption("--description <text>")
   .option("--cwd <folder>", "Path to an existing Git worktree on the daemon")
   .action((projectId, title, options) => call("task.create", {

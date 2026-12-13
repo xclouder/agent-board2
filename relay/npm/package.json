@@ -1,0 +1,13 @@
+{
+  "name": "agentboard2-relay",
+  "version": "0.1.0",
+  "description": "Standalone AgentBoard2 WebSocket relay with its Erlang runtime",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/xclouder/agent-board2.git", "directory": "relay" },
+  "os": ["linux"],
+  "cpu": ["x64"],
+  "libc": ["glibc"],
+  "bin": { "agentboard2-relay": "bin.sh" },
+  "files": ["bin.sh", "runtime", "THIRD_PARTY.md"],
+  "publishConfig": { "access": "public" }
+}

@@ -135,8 +135,7 @@ export function useFleet() {
     setStorageError(undefined);
   }
 
-  async function addPair(value: string) {
-    const pair = relayPairingSchema.parse(JSON.parse(value));
+  async function addPair(pair: RelayPairing) {
     await savePairs([...pairs.filter((item) => item.connection.serverId !== pair.connection.serverId), pair]);
   }
 

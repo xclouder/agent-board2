@@ -4,8 +4,8 @@ import { pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
 import pino from "pino";
 import {
-  connectionSchema, requests, requestEnvelope,
-  type Connection, type RelayPairing, type ServerFrame,
+  connectionSchema, relayEndpointSchema, relaySettingsSchema, requests, requestEnvelope,
+  type Connection, type RelayPairing, type RelayStatus, type ServerFrame,
 } from "@agentboard2/protocol";
 import {
   importPublicKey, importSecretKey, openDaemonSecureChannel, SecureChannelRejectedError,
@@ -70,12 +70,8 @@ async function loadProviders(home: string, settings: Settings): Promise<Map<stri
 }
 
 function validateRelay(url: string, identity: { id: string; token: string; publicKey: string }): Extract<Connection, { kind: "relay" }> {
-  const endpoint = new URL(url);
-  if (endpoint.username || endpoint.password || endpoint.pathname !== "/" || endpoint.search || endpoint.hash) {
-    throw new Error("Relay 地址只能包含 ws/wss 协议、主机和端口");
-  }
   return connectionSchema.parse({
-    kind: "relay", url, serverId: identity.id, publicKey: identity.publicKey, token: identity.token,
+    kind: "relay", url: relayEndpointSchema.parse(url), serverId: identity.id, publicKey: identity.publicKey, token: identity.token,
   }) as Extract<Connection, { kind: "relay" }>;
 }
 
@@ -92,13 +88,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
   let shuttingDown = false;
   const managedByDesktop = process.env.AGENTBOARD2_MANAGED_DAEMON === "1";
   try {
-    const settings = readJson<Settings>(join(home, "settings.json"), () => ({}));
+    const settingsFile = join(home, "settings.json");
+    const settings = readJson<Settings>(settingsFile, () => ({}));
     const port = options.port ?? settings.port ?? 8765;
     const identity = loadIdentity(home, options.name ?? settings.name);
     const relayEndpoint = options.relay ?? settings.relay;
     const remote = relayEndpoint ? validateRelay(relayEndpoint, identity) : undefined;
     const pairing = remote ? {
-      name: identity.name,
+      name: identity.name.trim().slice(0, 180) || "AgentBoard2",
       connection: validateRelay(options.publicRelay ?? settings.publicRelay ?? remote.url, identity),
     } : undefined;
     const keys = { publicKey: importPublicKey(identity.publicKey), secretKey: importSecretKey(identity.secretKey) };
@@ -116,10 +113,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "provider.set": (input: unknown) => board.setProvider(requests["provider.set"].parse(input)),
       "provider.detect": (input: unknown) => board.detect(requests["provider.detect"].parse(input).providerId),
       "provider.default": (input: unknown) => board.setDefault(requests["provider.default"].parse(input).providerId),
+      "provider.defaults": (input: unknown) => board.setProviderDefaults(requests["provider.defaults"].parse(input)),
+      "provider.environment": (input: unknown) => board.setProviderEnvironment(requests["provider.environment"].parse(input)),
       "provider.accounts": (input: unknown) => board.accountStatus(requests["provider.accounts"].parse(input)),
       "provider.account.add": (input: unknown) => board.accountAdd(requests["provider.account.add"].parse(input)),
       "provider.account.select": (input: unknown) => board.accountSelect(requests["provider.account.select"].parse(input)),
       "provider.account.remove": (input: unknown) => board.accountRemove(requests["provider.account.remove"].parse(input)),
+      "provider.account.rename": (input: unknown) => board.accountRename(requests["provider.account.rename"].parse(input)),
       "provider.antigravity.auth": (_input: unknown, owner: string) => board.antigravity.status(owner),
       "provider.antigravity.configure": (input: unknown, owner: string) =>
         board.antigravity.configure(owner, requests["provider.antigravity.configure"].parse(input)),
@@ -145,6 +145,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "chat.terminal.close": (input: unknown) => board.terminalClose(requests["chat.terminal.close"].parse(input).taskId),
       "chat.terminal.newChat": (input: unknown) => board.terminalNewChat(requests["chat.terminal.newChat"].parse(input).taskId),
       "task.create": (input: unknown) => board.create(requests["task.create"].parse(input)),
+      "task.update": (input: unknown) => board.updateTask(requests["task.update"].parse(input)),
+      "task.delete": (input: unknown) => board.deleteTask(requests["task.delete"].parse(input).taskId),
+      "task.options": (input: unknown) => board.taskOptions(requests["task.options"].parse(input)),
       "task.get": (input: unknown) => board.conversation(requests["task.get"].parse(input).taskId),
       "task.start": (input: unknown) => board.start(requests["task.start"].parse(input)),
       "task.message": (input: unknown) => board.send(requests["task.message"].parse(input)),
@@ -217,13 +220,33 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           authenticated = true;
           clearTimeout(authTimer);
           peers.add(send);
-          send({ id, result: board.snapshot() });
+          const snapshot = board.snapshot();
+          send({ id, result: protectedRelay ? snapshot : {
+            ...snapshot, capabilities: { ...snapshot.capabilities, relaySettings: true },
+          } });
           return;
         }
         try {
           if (shuttingDown) throw new Error("Daemon 正在关闭");
-          if (method === "daemon.shutdown" && !protectedRelay && managedByDesktop) {
-            if (board.busy) throw new Error("请先结束正在运行的 Agent 与终端，再重启安装更新");
+          if (method === "relay.settings" && !protectedRelay) {
+            const status: RelayStatus = {
+              endpoint: remote?.url,
+              publicEndpoint: (options.publicRelay ?? settings.publicRelay) ? pairing?.connection.url : undefined,
+              managed: managedByDesktop,
+              connected: relay?.connected() ?? false,
+              pairing,
+            };
+            send({ id, result: status });
+            return;
+          }
+          if ((method === "daemon.shutdown" || method === "relay.configure") && !protectedRelay && managedByDesktop) {
+            if (board.busy) throw new Error("请先结束正在运行的 Agent 与终端，再重启 daemon");
+            if (method === "relay.configure") {
+              const { endpoint, publicEndpoint } = relaySettingsSchema.parse(params);
+              writeJson(settingsFile, {
+                ...readJson<Settings>(settingsFile, () => ({})), relay: endpoint, publicRelay: publicEndpoint,
+              });
+            }
             shuttingDown = true;
             send({ id, result: true });
             void queue.then(() => closeDaemon?.()).catch((error) => log.error({ err: error }, "Daemon shutdown error"));

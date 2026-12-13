@@ -212,6 +212,15 @@ export class Accounts {
     return this.status(plugin);
   }
 
+  rename(plugin: ProviderPlugin, id: string, label: string): ProviderAccounts {
+    this.store.update((state) => {
+      const account = state.providerAccounts?.[plugin.id]?.accounts.find((account) => account.id === id);
+      if (!account) throw new Error("账号不存在");
+      account.label = label;
+    });
+    return this.status(plugin);
+  }
+
   close(): void {
     this.closed = true;
     for (const flow of this.logins.values()) flow.kill();
