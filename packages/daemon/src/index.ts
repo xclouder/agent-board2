@@ -293,7 +293,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "task.update": (input: unknown) => board.updateTask(requests["task.update"].parse(input)),
       "task.delete": (input: unknown) => board.deleteTask(requests["task.delete"].parse(input).taskId),
       "task.get": (input: unknown) => board.conversation(requests["task.get"].parse(input).taskId),
-      "task.start": (input: unknown) => board.start(requests["task.start"].parse(input)),
+      "task.options": (input: unknown, _owner: string, signal: AbortSignal) =>
+        board.taskOptions(requests["task.options"].parse(input), signal),
+      "task.start": (input: unknown, _owner: string, signal: AbortSignal) => board.start(requests["task.start"].parse(input), signal),
       "task.message": (input: unknown) => board.send(requests["task.message"].parse(input)),
       "task.cancel": (input: unknown) => {
         const { taskId, expectedTurn } = requests["task.cancel"].parse(input);

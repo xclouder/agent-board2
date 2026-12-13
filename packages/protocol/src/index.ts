@@ -107,6 +107,7 @@ export interface Task {
   controls?: AgentControls;
   chatApproval?: ProviderApproval;
   selectedOptions?: Record<string, string>;
+  execution?: TaskExecution | null;
   terminal?: { active: boolean; transcript: string };
   nativeConversationPending?: boolean;
   forkedFrom?: { taskId: string; title: string; throughMessageId?: string; inheritedMessages?: number };
@@ -581,7 +582,7 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
+  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskWorkspace?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
   projectParent?: string;
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
@@ -688,6 +689,17 @@ export type ResumeSessionSource = z.input<typeof resumeSource>;
 const taskOptions = z.object({
   model: id, effort: id.optional(), speed: z.enum(["default", "priority"]).optional(),
 });
+
+export const internalTaskProjectId = "internal-task-workspace";
+const taskExecution = z.object({
+  providerId: id, options: taskOptions.optional(), model: id.nullish(), effort: id.nullish(),
+});
+export type TaskExecution = z.infer<typeof taskExecution>;
+export interface TaskOptions {
+  model?: AgentOption;
+  effort?: AgentOption;
+  modelEfforts?: Array<{ model: string; effort?: AgentOption }>;
+}
 
 export const requests = {
   "chat.browser": chatBrowserRequest,
@@ -907,13 +919,17 @@ export const requests = {
   "chat.terminal.close": z.object({ taskId: id }),
   "chat.terminal.newChat": z.object({ taskId: id }),
   "task.create": z.object({
-    projectId: id, title: z.string().trim().max(180).optional(), description: text, cwd: text.optional(),
-    execution: z.object({ providerId: id, options: taskOptions.optional() }).optional(),
+    projectId: id.optional(), title: z.string().trim().max(180).optional(), description: text, cwd: text.optional(),
+    execution: taskExecution.nullish(),
   }),
-  "task.update": z.object({ taskId: id, title: z.string().trim().max(180), description: text }),
+  "task.update": z.object({
+    taskId: id, title: z.string().trim().max(180).optional(), description: text,
+    projectId: id.nullish(), cwd: text.nullish(), execution: taskExecution.nullish(),
+  }),
   "task.delete": z.object({ taskId: id }),
   "task.get": z.object({ taskId: id }),
-  "task.start": z.object({ taskId: id, providerId: id, options: taskOptions.nullish() }),
+  "task.options": z.object({ providerId: id, projectId: id.optional(), cwd: text.optional(), model: id.optional() }),
+  "task.start": z.object({ taskId: id, providerId: id.optional(), options: taskOptions.nullish() }),
   "task.message": z.object({ taskId: id, text, attachments: z.array(chatAttachment).max(3).optional() }),
   "task.cancel": z.object({ taskId: id, expectedTurn: id.optional() }),
   "task.finish": z.object({ taskId: id }),
@@ -1064,6 +1080,7 @@ export interface Results {
   "task.update": Task;
   "task.delete": boolean;
   "task.get": Conversation;
+  "task.options": TaskOptions;
   "task.start": Task;
   "task.message": Task;
   "task.cancel": Task;

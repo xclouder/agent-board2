@@ -6,13 +6,16 @@ const native = vi.hoisted(() => ({
   launch: vi.fn(),
   remove: vi.fn(),
   header: vi.fn(),
+  cached: false,
 }));
 vi.mock("expo-file-system", () => ({
   Paths: { cache: "cache" },
   FileMode: { ReadOnly: "r" },
-  Directory: class { create() {} },
+  Directory: class { create() {} list() { return []; } },
   File: class TestFile {
-    exists = false;
+    exists: boolean;
+    constructor(_directory: unknown, name: string) { this.exists = native.cached && name.endsWith(".apk"); }
+    move() { native.cached = true; }
     size = 42;
     contentUri = "content://fixture/update.apk";
     static createDownloadTask = native.download;
@@ -27,6 +30,7 @@ const update = { kind: "available", installed: "0.0.6", version: "0.0.7",
 
 beforeEach(() => {
   vi.clearAllMocks();
+  native.cached = false;
   native.header.mockReturnValue([80, 75, 3, 4]);
   native.download.mockImplementation((_url, target, options) => ({
     downloadAsync: async () => {
@@ -54,5 +58,14 @@ test("cleans up a download whose byte count or file header does not match the AP
   native.header.mockReturnValue([60, 104, 116, 109]);
   await expect(downloadAndroidApk(update, signal, () => {})).rejects.toThrow("不是有效的 Android 安装包");
   expect(native.remove).toHaveBeenCalledTimes(2);
+  expect(native.launch).not.toHaveBeenCalled();
+});
+
+test("reuses a completed Android download on the next check without launching the installer", async () => {
+  const signal = new AbortController().signal;
+  await downloadAndroidApk(update, signal, () => {});
+  await downloadAndroidApk(update, signal, () => {});
+  expect(native.download).toHaveBeenCalledTimes(1);
+  expect(native.header).toHaveBeenCalledTimes(2);
   expect(native.launch).not.toHaveBeenCalled();
 });

@@ -74,8 +74,15 @@ export async function listAcpModels(providerId: string, launch: Launch, signal: 
     const { sessionId } = result;
     if (typeof sessionId !== "string" || !sessionId) throw new Error("Provider 未返回探测会话 ID");
     try {
-      const configured = controlsFromOptions(result.configOptions).find(({ id, category }) => id === "model" || category === "model");
-      if (configured) return { current: configured.current, choices: configured.choices };
+      const options = controlsFromOptions(result.configOptions);
+      const configured = options.find(({ id, category }) => id === "model" || category === "model");
+      if (configured) {
+        const effort = options.find(({ id }) => ["effort", "thought_level", "reasoning_effort", "reasoning"].includes(id));
+        const settings = effort && Object.fromEntries(configured.choices.map(({ id }) => [id, {
+          efforts: effort.choices.map((choice) => choice.id), defaultEffort: effort.current, fast: false,
+        }]));
+        return { current: configured.current, choices: configured.choices, settings };
+      }
       const models = record(result.models);
       return {
         current: typeof models.currentModelId === "string" ? models.currentModelId : undefined,

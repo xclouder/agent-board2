@@ -4,11 +4,12 @@ import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, re
 import { mkdtemp, open as openFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { setImmediate as yieldToDaemon } from "node:timers/promises";
 import type {
   AgentControls, AgentOption, AgentQuestion, ApprovalContext, ChatAttachment, Conversation, ConversationPage, DictationCleanupProvider, Message, Params, PermissionRequest, ProviderInfo, QueuedMessage, Results, ResumeHistoryDepth, ResumeSessionSource, ServerFrame, Snapshot, Task, TimelineItem,
 } from "@agentboard2/protocol";
-import { acceptedChatPlan, changeDictationTerms, chatOutlineEntries, chatPlanDocumentText, precedingChatPlans, dictationTermsFor, formatWorkspaceReviewNotes, isChatClearCommand, isChatPlanDocument, isCodexCompactionCommand, logicalProjectId } from "@agentboard2/protocol";
+import { internalTaskProjectId, acceptedChatPlan, changeDictationTerms, chatOutlineEntries, chatPlanDocumentText, precedingChatPlans, dictationTermsFor, formatWorkspaceReviewNotes, isChatClearCommand, isChatPlanDocument, isCodexCompactionCommand, logicalProjectId } from "@agentboard2/protocol";
 import { chatApprovalModes, createConversationPreview, cursorTerminalSession, fileConversations, findAcpConversationLogs, findCodexConversationLog, findFileConversationLog, isAcpTranscriptProvider, listAcpModels, listAgyModels, listCodexModels,
   inspectAgyTextTarget, inspectCodexTextTarget, runAgyTextTask, runCodexTextTask,
   listCursorTerminalConversations, listNativeConversations, probeProvider, readAcpConversationPreview, readAcpTranscriptHistory,
@@ -178,7 +179,7 @@ export class Board {
         chatWorkspace: true, chatWorkspaceWrite: true, chatQueueActions: true, chatQueueEditReceipts: true,
         chatRewindReceipts: true, chatForkFromReply: true, chatCompaction: true, chatContextClear: true,
         chatResumeHistory: true, chatResumeScopes: true, chatResumeHostWide: true, chatResumePreview: true, chatResumeSummaries: true, chatResumeDepth: true, chatResumeActions: true, chatMessageOutline: true, chatFindOccurrences: true, chatFindOrdered: true, chatFindProse: true, chatFindFileEdits: true,
-        projectAssociations: true, projectRemoval: true, taskEditing: true, taskSettings: true, dictationVocabulary: true,
+        projectAssociations: true, projectRemoval: true, taskEditing: true, taskSettings: true, taskWorkspace: true, dictationVocabulary: true,
         hostDictation: supportsHostDictation, workspaceDocuments: true, workspaceFileLinks: true, workspaceNativePaths: true, workspaceDownload: true,
         chatImages: true, chatWorkers: true, chatLinkPreview: true, chatGitHubLinkPreview: true,
         remoteChatBrowser: this.remoteChatBrowser, remotePortPreview: this.remotePortPreview,
@@ -1023,7 +1024,7 @@ export class Board {
   }
 
   removeProject(projectId: string): boolean {
-    this.project(projectId);
+    this.project(projectId, true);
     if (this.store.state.removedProjectIds?.includes(projectId)) return true;
     if (this.store.state.tasks.some(({ task }) => task.projectId === projectId && this.taskWorking(task))) {
       throw new Error("请先结束此项目中正在执行的会话或关闭终端");
@@ -1039,7 +1040,7 @@ export class Board {
   }
 
   associateProject({ projectId, logicalId, expectedLogicalId }: Params<"project.associate">) {
-    const current = this.project(projectId);
+    const current = this.project(projectId, true);
     if (expectedLogicalId && expectedLogicalId !== logicalProjectId(current, this.host.id)) throw new Error("项目关联已更新，请重新选择");
     const nextId = logicalId && logicalId !== logicalProjectId({ id: current.id }, this.host.id) ? logicalId : undefined;
     if (current.logicalId === nextId) return current;
@@ -1054,7 +1055,7 @@ export class Board {
   }
 
   updateProjectDictationTerms({ projectId, change }: Params<"project.dictation.terms">) {
-    const current = this.project(projectId);
+    const current = this.project(projectId, true);
     const prior = current.dictationTerms ?? [];
     const terms = changeDictationTerms(prior, change);
     if (terms === prior) return current;
@@ -2192,12 +2193,36 @@ export class Board {
     return entry.task;
   }
 
-  create({ projectId, title = "", description, cwd, execution }: Params<"task.create">): Task {
+  async taskOptions({ providerId, projectId, cwd, model }: Params<"task.options">, signal: AbortSignal): Promise<Results["task.options"]> {
+    this.taskWorkspace(projectId, cwd);
+    const catalog: Results["provider.models"] = await this.listModels(providerId, signal);
+    const current = catalog.current ?? catalog.defaultModel ?? catalog.choices[0]?.id;
+    const modelEfforts = catalog.choices.map(({ id }) => {
+      const settings = catalog.settings?.[id];
+      const effort = settings?.efforts.length ? {
+        id: "effort", label: "推理强度", current: settings.defaultEffort,
+        choices: settings.efforts.map((value) => ({ id: value, label: value })),
+      } : undefined;
+      return { model: id, effort };
+    });
+    return {
+      model: catalog.choices.length ? { id: "model", label: "模型", current, choices: catalog.choices } : undefined,
+      effort: modelEfforts.find((row) => row.model === (model ?? current))?.effort, modelEfforts,
+    };
+  }
+
+  private taskWorkspace(projectId = internalTaskProjectId, cwd?: string) {
+    if (projectId === internalTaskProjectId && cwd) throw new Error("选择项目后才能指定 worktree");
     const project = this.registeredProject(projectId);
+    return { projectId, cwd: workDirectory(project.path, cwd) };
+  }
+
+  create({ projectId, title = "", description, cwd, execution }: Params<"task.create">): Task {
+    const workspace = this.taskWorkspace(projectId, cwd);
     const task: Task = {
-      id: randomUUID(), projectId, title, description,
+      id: randomUUID(), ...workspace, title, description,
+      execution: execution ?? (projectId ? undefined : null),
       ...(execution && { providerId: execution.providerId, selectedOptions: execution.options }),
-      cwd: workDirectory(project.path, cwd),
       stage: "todo", active: false, createdAt: now(), updatedAt: now(),
     };
     this.store.update((state) => state.tasks.push({ task, messages: [] }));
@@ -2205,18 +2230,47 @@ export class Board {
     return task;
   }
 
-  start(input: Params<"task.start">): Task {
+  async start(input: Params<"task.start">, signal: AbortSignal): Promise<Task> {
     const { taskId } = input;
     const { task } = this.entry(taskId);
     if (task.stage !== "todo") throw new Error("只能启动待办任务");
-    return this.queue(taskId, input, task.description);
+    const providerId = input.providerId ?? task.providerId ?? task.execution?.providerId;
+    if (!providerId) throw new Error("请先完成执行设置");
+    const saved = task.execution;
+    if (!input.providerId && saved && !saved.options && (saved.model !== undefined || saved.effort !== undefined)) {
+      if (saved.model === undefined || saved.effort === undefined) throw new Error("请先完成执行设置");
+      const { model, effort } = saved;
+      const catalog = await this.taskOptions({ providerId, projectId: task.projectId,
+        cwd: task.projectId === internalTaskProjectId ? undefined : task.cwd, model: model ?? undefined }, signal);
+      signal.throwIfAborted();
+      if (!isDeepStrictEqual(this.entry(taskId).task, task)) throw new Error("任务已变化，请重试");
+      if (model && !catalog.model?.choices.some(({ id }) => id === model)) throw new Error("模型不可用，请重新选择");
+      if (effort && !catalog.effort?.choices.some(({ id }) => id === effort)) throw new Error("推理强度不可用，请重新选择");
+      input = { ...input, options: model ? { model, effort: effort ?? undefined } : null };
+    }
+    return this.queue(taskId, { ...input, providerId }, task.description);
   }
 
-  updateTask({ taskId, title, description }: Params<"task.update">): Task {
+  updateTask({ taskId, title, description, projectId, cwd, execution }: Params<"task.update">): Task {
     const { task } = this.entry(taskId);
     if (task.kind === "chat") throw new Error("此操作仅支持看板任务");
-    if (!title && task.stage !== "todo") throw new Error("请输入任务标记");
-    const changed = this.change(taskId, ({ task }) => { Object.assign(task, { title, description }); });
+    if (this.taskWorking(task)) throw new Error("请先结束当前执行");
+    if (title === "" && task.stage !== "todo") throw new Error("请输入任务标记");
+    const moving = projectId !== undefined || cwd !== undefined;
+    if (task.stage !== "todo" && (moving || execution !== undefined)) throw new Error("仅待办任务可修改执行设置");
+    const nextProject = projectId === undefined ? task.projectId : projectId ?? internalTaskProjectId;
+    const keepPath = nextProject === task.projectId && nextProject !== internalTaskProjectId && cwd === undefined;
+    const workspace = moving ? this.taskWorkspace(nextProject, keepPath ? task.cwd : cwd ?? undefined) : undefined;
+    const changed = this.change(taskId, ({ task }) => {
+      task.title = title ?? task.title;
+      task.description = description;
+      if (workspace) Object.assign(task, workspace);
+      if (execution !== undefined) {
+        task.execution = execution;
+        task.providerId = execution?.providerId;
+        task.selectedOptions = execution?.options;
+      }
+    });
     this.publishTask(taskId);
     return this.visibleTask(changed);
   }
@@ -2672,7 +2726,7 @@ export class Board {
     await Promise.allSettled([...this.opening.values(), ...Array.from(this.sessions.keys(), (id) => this.closeSession(id)), ...this.jobs]);
   }
 
-  private queue(taskId: string, target: string | Params<"task.start">, text: string, attachments: ChatAttachment[] = [],
+  private queue(taskId: string, target: string | (Params<"task.start"> & { providerId: string }), text: string, attachments: ChatAttachment[] = [],
     messageId?: string, dequeue = false, command?: QueuedMessage["command"], acknowledge?: (task: Task) => void): Task {
     const providerId = typeof target === "string" ? target : target.providerId;
     const { task } = this.entry(taskId);
@@ -2694,6 +2748,7 @@ export class Board {
         if (!selectedWasHeld || !row.queued?.some(({ heldByClear }) => !heldByClear)) row.queuePaused = false;
       }
       if (typeof target !== "string") {
+        delete task.execution;
         if (target.options !== undefined || task.providerId !== providerId) task.selectedOptions = target.options ?? undefined;
         if (!task.title) task.title = Array.from(task.description.trim().split(/\r?\n/)[0]).slice(0, 70).join("");
       }
@@ -3025,7 +3080,9 @@ export class Board {
         const options = Object.entries(entry.task.selectedOptions ?? {}).sort(([a], [b]) => Number(b === "model") - Number(a === "model"));
         if (options.length) await session.refreshControls?.();
         for (const [key, value] of options) {
-          const option = session.controls?.().options.find(({ id, category }) => id === key || (key === "model" && category === "model"));
+          const option = session.controls?.().options.find(({ id, category }) => id === key ||
+            (key === "model" && category === "model") ||
+            (key === "effort" && ["thought_level", "reasoning_effort", "reasoning"].includes(id)));
           if (option?.current !== value && option?.choices.some(({ id }) => id === value)) {
             try { await session.setOption?.(option.id, value); }
             catch { /* The provider can change the available choices between sessions. */ }
@@ -3108,7 +3165,13 @@ export class Board {
     return copy;
   }
 
-  private project(id: string) {
+  private project(id: string, registeredOnly = false) {
+    if (!registeredOnly && id === internalTaskProjectId) {
+      const path = join(directory(this.home), "task-workspace");
+      mkdirSync(path, { recursive: true, mode: 0o700 });
+      if (directory(path) !== path) throw new Error("默认任务目录已移动");
+      return { id, name: "未关联项目", path };
+    }
     const project = this.store.state.projects.find((item) => item.id === id);
     if (!project) throw new Error("项目不存在");
     return project;

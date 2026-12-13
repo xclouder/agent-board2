@@ -41,8 +41,10 @@ export function useReleaseUpdates() {
     const timer = setTimeout(() => controller.abort(), 10_000);
     try {
       const next = await checkAndroidUpdate(installed, fetch, controller.signal);
-      if (request.current === controller) setState(androidPackage.current?.version === next.version &&
-        androidPackage.current?.file.exists ? { ...next, kind: "downloaded" } : next);
+      if (request.current !== controller) return;
+      clearTimeout(timer);
+      if (next.kind === "available" && next.apk) await download(next);
+      else setState(next);
     } catch (err) {
       if (request.current === controller) {
         setState({ kind: "error", installed, message: err instanceof Error ? err.message : String(err) });
@@ -60,33 +62,40 @@ export function useReleaseUpdates() {
       return () => { clearTimeout(timer); request.current?.abort(); androidAction.current?.abort(); };
     }
   }, []);
+  async function download(update: UpdateState) {
+    if (androidAction.current) return;
+    const controller = new AbortController();
+    androidAction.current = controller;
+    try {
+      const cached = androidPackage.current;
+      if (!cached || cached.version !== update.version || !cached.file.exists) {
+        setState({ ...update, kind: "downloading" });
+        const file = await downloadAndroidApk(update, controller.signal, (percent) => {
+          if (!controller.signal.aborted) setState((current) => current.kind === "downloading" && current.percent !== percent
+            ? { ...current, percent } : current);
+        });
+        if (controller.signal.aborted) return;
+        androidPackage.current = { version: update.version, file };
+      }
+      setState({ ...update, kind: "downloaded", message: undefined });
+    } catch (error) {
+      if (!controller.signal.aborted) setState({ ...update, kind: "available",
+        message: error instanceof Error ? error.message : String(error) });
+    } finally { androidAction.current = undefined; }
+  }
   const open = async () => {
-    if (desktopBridge && state.kind === "available") await desktopBridge.update("download");
-    else if (desktopBridge && state.kind === "downloaded") await desktopBridge.update("install");
-    else if (Platform.OS === "android" && state.apk && (state.kind === "available" || state.kind === "downloaded")) {
+    if (desktopBridge && state.kind === "downloaded") await desktopBridge.update("install");
+    else if (Platform.OS === "android" && state.apk) {
       if (androidAction.current) return;
-      const controller = new AbortController();
-      androidAction.current = controller;
-      let downloaded = false;
-      try {
-        const cached = androidPackage.current;
-        let file = cached?.version === state.version && cached?.file.exists ? cached.file : undefined;
-        if (!file) {
-          setState({ ...state, kind: "downloading", percent: undefined, message: undefined });
-          file = await downloadAndroidApk(state, controller.signal, (percent) => {
-            if (!controller.signal.aborted) setState((current) => current.kind === "downloading" && current.percent !== percent
-              ? { ...current, percent } : current);
-          });
-          if (controller.signal.aborted) return;
-          androidPackage.current = { version: state.version, file };
-        }
-        downloaded = true;
-        setState({ ...state, kind: "downloaded", message: undefined });
-        await installAndroidApk(file);
-      } catch (error) {
-        if (!controller.signal.aborted) setState({ ...state, kind: downloaded ? "downloaded" : "available",
-          message: error instanceof Error ? error.message : String(error) });
-      } finally { androidAction.current = undefined; }
+      const cached = androidPackage.current;
+      if (state.kind !== "downloaded" || !cached?.file.exists || cached.version !== state.version) {
+        await download(state);
+        return;
+      }
+      androidAction.current = new AbortController();
+      try { await installAndroidApk(cached.file); }
+      catch (error) { setState({ ...state, message: error instanceof Error ? error.message : String(error) }); }
+      finally { androidAction.current = undefined; }
     } else if (state.url) await Linking.openURL(state.url);
   };
   const dismiss = () => {
@@ -94,7 +103,7 @@ export function useReleaseUpdates() {
     setIgnored(state.version);
     void AsyncStorage.setItem(ignoreKey, state.version).catch(() => {});
   };
-  return { state, show: Boolean(state.version && state.version !== ignored && state.kind === "available"), check, open, dismiss };
+  return { state, show: Boolean(state.version && state.version !== ignored && state.kind === "downloaded"), check, open, dismiss };
 }
 
 const pages = [
@@ -487,7 +496,7 @@ function UpdateSettings({ updates }: { updates: ReturnType<typeof useReleaseUpda
       </Button>
       {(state.kind === "available" || state.kind === "downloaded") &&
         <Button kind="primary" onPress={() => void updates.open()}>
-          {state.kind === "downloaded" ? desktopBridge ? "重启并安装" : "安装更新" : desktopBridge ? "下载更新" : "下载并安装"}
+          {state.kind === "downloaded" ? desktopBridge ? "重启并安装" : "安装更新" : "重试下载"}
         </Button>}
       <Button onPress={() => void (desktopBridge ? desktopBridge.openExternal(releasePage) : Linking.openURL(releasePage))}>发行记录</Button>
     </View>
