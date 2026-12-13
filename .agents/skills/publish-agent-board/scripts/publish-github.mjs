@@ -12,6 +12,11 @@ if (!token) throw new Error("Set GH_TOKEN or GITHUB_TOKEN for publishing");
 
 const appVersion = JSON.parse(readFileSync("package.json", "utf8")).version;
 const relayVersion = JSON.parse(readFileSync("relay/npm/package.json", "utf8")).version;
+// A dedicated version commit makes the artifact list reproducible on retries.
+const previous = (path) => JSON.parse(git("show", `HEAD^:${path}`)).version;
+if (previous("package.json") === appVersion) throw new Error("Expected a dedicated release version commit");
+const includeRelay = previous("relay/npm/package.json") !== relayVersion;
+const relayNote = includeRelay ? ` Includes the Linux x64 Relay ${relayVersion} npm tarball.` : "";
 const installer = `AgentBoard2-${appVersion}-x64-setup.exe`;
 const desktopDir = join("packages", "desktop", "release", appVersion);
 const head = git("rev-parse", "HEAD");
@@ -20,9 +25,9 @@ const releases = [
     tag: `v${appVersion}`,
     name: `AgentBoard2 ${appVersion}`,
     prerelease: false,
-    body: `Windows x64 installer and update metadata. Includes the Linux x64 Relay ${relayVersion} npm tarball.\n\nAndroid installers are published under android-v${appVersion}.`,
+    body: `Windows x64 installer and update metadata.${relayNote}\n\nAndroid installers are published under android-v${appVersion}.`,
     paths: [join(desktopDir, installer), join(desktopDir, `${installer}.blockmap`), join(desktopDir, "latest.yml"),
-      join("artifacts", `agentboard2-relay-${relayVersion}.tgz`)],
+      ...(includeRelay ? [join("artifacts", `agentboard2-relay-${relayVersion}.tgz`)] : [])],
   },
   {
     tag: `android-v${appVersion}`,

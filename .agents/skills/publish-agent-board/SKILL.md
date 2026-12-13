@@ -1,14 +1,41 @@
 ---
 name: publish-agent-board
-description: Cut an AgentBoard2 patch release, build the Windows installer, signed Android APK, and Linux Relay tarball, then push Git tags and publish the matching GitHub releases when requested.
+description: Compile, publish and push AgentBoard2 releases. Include local work, sync origin/main, build Windows and signed Android packages, deploy changed Relay builds to Tencent Cloud when needed, then push main.
 ---
 
 # Publish AgentBoard2
 
-1. Fetch the repository's default branch from `origin`. Use a clean worktree from that revision if the current worktree contains other changes. Read the app patch version from `package.json` and the independent Relay patch version from `relay/npm/package.json`. Keep both starting values for retries.
-2. From the repository root run `node <skill-dir>/scripts/prepare-version.mjs <app-start> <relay-start>` once per release. Repeat with the original inputs to resume. This increments both patches, synchronizes app workspaces and the npm lock, and advances the Android version code once.
-3. Install locked npm dependencies with `npm ci`. On Windows with Android SDK and JDK, build with `npm run package:desktop` and `& <skill-dir>/scripts/build-android-signed.ps1`. The Android command can read the current Windows user?s existing protected signing files under `%LOCALAPPDATA%/AgentBoard2/signing`. Use the project's existing Android signing identity through `AGENTBOARD2_ANDROID_KEYSTORE`, `AGENTBOARD2_ANDROID_STORE_PASSWORD`, and the optional alias and key password variables. Keep credentials outside the repository. For a first public Android release, persist a dedicated release keystore and its credentials for future upgrades.
-4. Build Relay on Linux x64 with the build stage in `relay/Dockerfile`. Extract `/app/_build/prod/rel/agentboard2_relay` and run `sh relay/npm/pack.sh <extracted-release> artifacts`. The GitHub `relay-npm.yml` workflow uses these same steps. Keep npm publication disabled for a GitHub-only request.
-5. Verify the Windows package and updater files in `packages/desktop/release/<app-version>`, the APK's version and signature, and the Relay tarball's package version and readiness endpoint. Keep the NSIS EXE, matching blockmap, and `latest.yml` together. The publishing script expects `artifacts/AgentBoard2-android-<app-version>.apk` and the Relay tarball under `artifacts/`.
-6. Commit the scoped changes. Create `v<app-version>` and `android-v<app-version>` as tags on that commit and push the default branch and both tags to `origin` with `git push --atomic`. For a retry, verify both existing tags point to the release commit before reusing them.
-7. Run `node <skill-dir>/scripts/publish-github.mjs` with `GH_TOKEN` or `GITHUB_TOKEN` that can write repository contents. It stages drafts and publishes the Windows and Relay distribution on the desktop release and the APK on a separate Android prerelease so both updaters can discover them. If upload fails, resume on the same commit and tags with the original verified artifact files. Verify the final release pages and asset lists.
+Use this sequence for a full release. Honor narrower user requests such as build-only. Run commands from the repository root. The scripts live in `.agents/skills/publish-agent-board/scripts`.
+
+## 1. Commit local changes first
+
+- Locate the working tree containing the requested work with `git worktree list` and `git status --short --branch --untracked-files=all`. Include all local changes in that tree, including staged, unstaged, deleted and new files. Check for credentials and signing material before staging. Keep secrets and ignored build outputs outside Git.
+- Run `git add -A`, review `git diff --cached --stat`, then commit all staged changes with a descriptive message. Skip the commit when the index is empty. Verify the tree is clean and record the commit. Never lose work by starting from a clean checkout of the remote branch. If the current task spans linked worktrees, commit the relevant work in each and integrate those commits into the release branch. Leave unrelated worktrees alone.
+
+## 2. Integrate latest main
+
+- Run `git fetch origin --tags` and `git merge --no-edit origin/main` on the branch containing the saved work. Resolve conflicts preserving both sets of changes. Verify `git merge-base --is-ancestor origin/main HEAD` and the same check for each saved commit before building. A release branch can push `HEAD:main` even if another worktree owns main.
+- Record the synchronized revision and starting versions from `package.json` and `relay/npm/package.json`. Run `node .agents/skills/publish-agent-board/scripts/prepare-version.mjs <app-start> <relay-start>`. Keep these inputs and the returned release plan for retries.
+- The script advances the app patch and Android versionCode once. It checks committed Relay runtime, dependency, packaging and build changes since `v<app-start>`. Review `relayChanges`. For changes outside those paths requiring a new Relay build, pass `--with-relay`. App UI, Daemon business RPCs and compatible payload fields alone need no Relay rebuild. Check transport compatibility separately. If the baseline tag is missing or unrelated, resolve the baseline before proceeding.
+
+## 3. Build and verify
+
+- Run `npm ci`, `npm run typecheck`, `npm test` and `npm run package:desktop`. Build the signed APK on Windows with Android SDK and JDK using `& .agents/skills/publish-agent-board/scripts/build-android-signed.ps1`. Reuse the protected signing identity in `%LOCALAPPDATA%/AgentBoard2/signing` or the existing `AGENTBOARD2_ANDROID_KEYSTORE` and password/alias environment variables.
+- Verify the NSIS EXE, matching blockmap and `latest.yml` version and SHA-512 in `packages/desktop/release/<app-version>`. Verify `artifacts/AgentBoard2-android-<app-version>.apk` version, increasing versionCode, ABIs and certificate against the previous published APK.
+- Only if `includeRelay` is true, build Linux x64 with the build stage of `relay/Dockerfile`, extract `/app/_build/prod/rel/agentboard2_relay`, and run `sh relay/npm/pack.sh <extracted-release> artifacts`. Check the tarball version and readiness endpoint. Keep npm registry publication disabled unless requested.
+- Review and commit the generated version changes in a **separate release commit**. The publisher compares this commit with its parent to determine whether to upload Relay. Verify a clean tree and record the release SHA. Fetch main again before publishing. If it advanced beyond the integrated history, integrate it and rebuild from the updated source before making anything public.
+
+## 4. Publish GitHub releases
+
+- Create `v<app-version>` and `android-v<app-version>` on the release SHA. The publisher verifies both remote tags. Push only these tags here with `git push --atomic origin refs/tags/v<app-version> refs/tags/android-v<app-version>`. Keep main unchanged until the final step. Never replace a conflicting tag.
+- With `GH_TOKEN` or `GITHUB_TOKEN` set, run `node .agents/skills/publish-agent-board/scripts/publish-github.mjs`. Verify the Windows latest release, Android prerelease, asset lists and SHA-256 digests. An app-only release has three Windows files and one APK. A Relay release adds its tarball to the Windows release.
+
+## 5. Deploy Relay when needed
+
+- Compare the deployed Tencent Cloud Relay version and artifact identity with the required release. Skip deployment when already current. For app-only releases leave the service running unless a missing required Relay update is confirmed. A health response alone does not identify a version.
+- For a required deployment use the configured Tencent Cloud Relay target and existing service manager. Verify the uploaded artifact checksum. Preserve the service configuration, group credentials and persistent data. Back up the current build and group file, replace the service using its existing deployment method, and never run two processes against the same group file. Verify the installed version, `/health`, `/ready`, host reconnection and a client round trip. On failure restore the previous working build, check recovery and report the partial release.
+
+## 6. Push main last
+
+- After publication and successful or skipped deployment, run `git push origin <release-sha>:refs/heads/main`. Verify main and both peeled tags resolve to the release SHA with `git ls-remote`. Report versions, download links, verification results, Relay deployment or skip reason, and push status.
+- On retry resume at the failed step. Reuse the original version inputs, verified files, commit and tags. For a rejected final push, fetch main and reconcile without forcing or moving published tags. If integration changes published content, rebuild under a fresh version. Report outstanding steps explicitly.

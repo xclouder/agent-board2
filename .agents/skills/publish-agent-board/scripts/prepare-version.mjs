@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -12,7 +13,15 @@ function patch(version) {
 }
 
 const appVersion = patch(appFrom);
-const relayVersion = patch(relayFrom);
+const nextRelay = patch(relayFrom);
+const baseline = `refs/tags/v${appFrom}`;
+const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
+git("merge-base", "--is-ancestor", baseline, "HEAD");
+const relayChanges = git("diff", "--name-only", baseline, "HEAD", "--",
+  "relay/lib", "relay/config", "relay/mix.exs", "relay/mix.lock", "relay/Dockerfile",
+  "relay/.dockerignore", "relay/.tool-versions", "relay/npm");
+const includeRelay = Boolean(relayChanges) || process.argv.includes("--with-relay");
+const relayVersion = includeRelay ? nextRelay : relayFrom;
 const read = (path) => readFileSync(path, "utf8");
 const json = (path) => JSON.parse(read(path));
 const writes = new Map();
@@ -82,11 +91,13 @@ literal("packages/app/src/SettingsPanel.tsx", `nativeApplicationVersion ?? "${ap
 
 const relayManifest = "relay/npm/package.json";
 assertVersion(json(relayManifest).version, relayFrom, relayVersion, relayManifest);
-writes.set(relayManifest, replaceField(relayManifest, read(relayManifest), "version", relayFrom, relayVersion));
-literal("relay/mix.exs", `version: "${relayFrom}"`, `version: "${relayVersion}"`);
-literal("relay/README.md", `agentboard2-relay-${relayFrom}.tgz`, `agentboard2-relay-${relayVersion}.tgz`);
+if (includeRelay) {
+  writes.set(relayManifest, replaceField(relayManifest, read(relayManifest), "version", relayFrom, relayVersion));
+  literal("relay/mix.exs", `version: "${relayFrom}"`, `version: "${relayVersion}"`);
+  literal("relay/README.md", `agentboard2-relay-${relayFrom}.tgz`, `agentboard2-relay-${relayVersion}.tgz`);
+}
 
 for (const [path, text] of writes) {
   if (read(path) !== text) writeFileSync(path, text);
 }
-console.log(JSON.stringify({ appVersion, relayVersion, androidVersionCode: versionCode }));
+console.log(JSON.stringify({ appVersion, relayVersion, includeRelay, relayChanges, androidVersionCode: versionCode }));
