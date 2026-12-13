@@ -1,6 +1,6 @@
 {
   "name": "@agentboard2/relay-wire",
-  "version": "0.0.11",
+  "version": "0.0.12",
   "private": true,
   "type": "module",
   "exports": {
