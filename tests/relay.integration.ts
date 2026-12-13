@@ -159,3 +159,67 @@ test.skipIf(!process.env.AGENTBOARD2_TEST_RELAY_GROUPS)(
     }
   }, 60_000,
 );
+
+test("multiplexes large encrypted pages and isolates concurrent media reads", async () => {
+  const home = mkdtempSync(join(tmpdir(), "agentboard2-mux-"));
+  const path = join(home, "project");
+  mkdirSync(path);
+  writeFileSync(join(path, "sample.txt"), "sample");
+  const makeSocket = (url: string) => new WebSocket(url) as unknown as globalThis.WebSocket;
+  let daemon = await startDaemon({ home, port: 0 });
+  let client = new BoardClient(daemon.connection.direct, {}, makeSocket);
+  let media: BoardClient | undefined;
+  try {
+    expect((await client.connect()).rpc?.relayMux).toBeUndefined();
+    const project = await client.call("project.add", { name: "Mux", path });
+    const { id: taskId } = await client.call("chat.create", { projectId: project.id, providerId: "codex" });
+    client.close();
+    await daemon.close();
+    const db = new DatabaseSync(join(home, "board.db"));
+    try {
+      const insert = db.prepare("INSERT OR REPLACE INTO messages (task_id, sequence, data) VALUES (?, ?, ?)");
+      for (let i = 0; i < 80; i++) {
+        insert.run(taskId, i, JSON.stringify({ id: String(i), role: "assistant", at: new Date().toISOString(),
+          text: "a".repeat(i < 40 ? 22250 : 8650) }));
+      }
+    } finally { db.close(); }
+    daemon = await startDaemon({ home, port: 0, relay: process.env.AGENTBOARD2_TEST_RELAY! });
+    const connection = daemon.connection.pairing!.connection;
+    let sockets = 0;
+    client = new BoardClient(connection, {}, (url) => { sockets++; return makeSocket(url); });
+    expect((await client.connect()).rpc?.relayMux).toBe(1);
+    const start = Date.now();
+    const order: string[] = [];
+    const pages = [40, 80].map(async (before) => {
+      const page = await client.call("chat.page", { taskId, before });
+      console.log("page", before, Date.now() - start);
+      order.push("page");
+      return Buffer.byteLength(JSON.stringify(page));
+    });
+    const workers = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const sent = Date.now();
+      await client.call("chat.workers", { taskId });
+      console.log("workers", Date.now() - sent);
+      order.push("workers");
+      return Date.now() - sent;
+    };
+    const [sizes, latency] = await Promise.all([Promise.all(pages), workers()]);
+    console.log({ sizes, latency, elapsed: Date.now() - start });
+    expect(order[0]).toBe("workers");
+    expect(Math.min(...sizes)).toBeGreaterThan(100000);
+    const download = () => client.call("chat.workspace.download", { taskId, path: "sample.txt", offset: 0 });
+    for (const file of await Promise.all([download(), download()])) {
+      expect(Buffer.from(file.data, "base64").toString()).toBe("sample");
+    }
+    expect(sockets).toBe(2);
+    media = new BoardClient(connection, {}, makeSocket, undefined, "media");
+    await media.connect();
+    await expect(media.call("board.get", {})).rejects.toThrow("媒体连接");
+  } finally {
+    client.close();
+    media?.close();
+    await daemon.close();
+    rmSync(home, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
+  }
+}, 120_000);

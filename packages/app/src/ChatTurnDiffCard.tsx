@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import * as Clipboard from "expo-clipboard";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { ChatDiffDialog } from "./ChatDiffDialog";
 import { ChatDiffPatchBody } from "./ChatDiffPatchBody";
 import { DesktopChatFilePatch } from "./DesktopChatFilePatch";
 import { ComposerIcon } from "./ComposerIcons";
-import { chatFileDisplayPath, type ChatDiffPatch, type ChatTurnDiff } from "./chatTurnDiff";
+import { chatFileDisplayPath, type ChatDiffFile, type ChatDiffPatch, type ChatTurnDiff } from "./chatTurnDiff";
 import { Button, palette, stageStyle } from "./ui";
 
 const fileLimit = 20;
@@ -20,6 +21,7 @@ export function ChatTurnDiffCard({ diff, cwd, expansion, openFile, hide, reveal,
   desktop?: boolean;
 }) {
   const [, refresh] = useState(0);
+  const [review, setReview] = useState<ChatDiffFile>();
   const cardKey = `all:${diff.files[0]?.patches[0]?.key}`;
   const all = expansion.has(cardKey);
   const update = (key: string) => {
@@ -54,11 +56,14 @@ export function ChatTurnDiffCard({ diff, cwd, expansion, openFile, hide, reveal,
       </>;
       return <View key={key}>
         <View style={styles.fileRow}>
-          {file.deleted ? <View style={[styles.fileLink, styles.fileLabel, desktop && styles.desktopFileLink]}>{label}</View>
+          {desktop ? <Pressable accessibilityRole="button" accessibilityLabel={`打开差异 ${display}`} aria-haspopup="dialog"
+            style={({ pressed }) => [styles.fileLink, styles.fileLabel, styles.desktopFileLink, pressed && styles.hover]}
+            onPress={() => setReview(file)}>{label}</Pressable>
+            : file.deleted ? <View style={[styles.fileLink, styles.fileLabel]}>{label}</View>
             : <Pressable accessibilityRole="link" accessibilityLabel={`打开文件 ${display}`}
-              style={({ pressed }) => [styles.fileLink, styles.fileLabel, desktop && styles.desktopFileLink, pressed && styles.hover]}
+              style={({ pressed }) => [styles.fileLink, styles.fileLabel, pressed && styles.hover]}
               onPress={() => openFile(file.path)}>{label}</Pressable>}
-          <Pressable accessibilityRole="button" accessibilityLabel={`查看差异 ${display}`}
+          <Pressable accessibilityRole="button" accessibilityLabel={`${desktop ? "内联差异" : "查看差异"} ${display}`}
             aria-expanded={expanded} style={({ pressed }) => [styles.chevron, pressed && styles.hover]}
             onPress={() => update(key)}>
             <Chevron open={!!expanded} />
@@ -75,6 +80,10 @@ export function ChatTurnDiffCard({ diff, cwd, expansion, openFile, hide, reveal,
     {!all && diff.files.length > fileLimit && <Button kind="ghost" onPress={() => update(cardKey)}>
       显示其余 {diff.files.length - fileLimit} 个文件
     </Button>}
+    {review && <ChatDiffDialog file={review} cwd={cwd} close={() => setReview(undefined)} openFile={() => {
+      setReview(undefined);
+      openFile(review.path);
+    }} />}
   </View>;
 }
 
