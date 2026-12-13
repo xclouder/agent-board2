@@ -1,15 +1,36 @@
 import { useRef, useState } from "react";
 import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
-import type { PermissionRequest } from "@agentboard2/protocol";
+import { formComponents, type PermissionRequest } from "@agentboard2/protocol";
+import { useAgentForms } from "./agentFormPreference";
 import { ComposerIcon, ComposerIconButton } from "./ComposerIcons";
 
-export function AndroidChatPrompt({ request, folded, disabled, toggle, stop, submit }: {
+// Worker prompts only accept a complete answer map. Accumulate the fallback steps locally.
+export function AndroidWorkerForm({ request, disabled, stop, answer }: {
+  request: PermissionRequest; disabled: boolean; stop(): void; answer(values: Record<string, string>): Promise<void>;
+}) {
+  const [folded, setFolded] = useState(false);
+  const [previous, setPrevious] = useState<Record<string, string>>({});
+  const remaining = request.questions?.filter(q => !Object.hasOwn(previous, q.id));
+  const current = remaining?.[0];
+  if (!current) return null;
+  return <AndroidChatPrompt key={current.id} request={{ ...request, title: current.title, options: current.options,
+    allowText: current.allowText, questions: remaining }} disabled={disabled} folded={folded}
+    stop={stop} toggle={() => setFolded(!folded)} submitForm={values => answer({ ...previous, ...values })}
+    submit={async (option, text) => {
+      const values = { ...previous, [current.id]: text ?? option };
+      if (remaining.length > 1) setPrevious(values);
+      else await answer(values);
+    }} />;
+}
+
+export function AndroidChatPrompt({ request, folded, disabled, toggle, stop, submit, submitForm }: {
   request: PermissionRequest;
   folded: boolean;
   disabled: boolean;
   toggle(): void;
   stop(): void;
   submit(optionId: string, answer?: string): Promise<void>;
+  submitForm(values: Record<string, string>): Promise<void>;
 }) {
   const { height } = useWindowDimensions();
   const [choice, setChoice] = useState<string>();
@@ -21,6 +42,11 @@ export function AndroidChatPrompt({ request, folded, disabled, toggle, stop, sub
   const submitting = useRef(false);
   const input = useRef<TextInput>(null);
   const question = request.kind === "question";
+  const enabled = useAgentForms();
+  const [standard, setStandard] = useState(false);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const questions = request.questions;
+  const formTitle = enabled && !standard && question && questions?.[0]?.formTitle;
   const context = request.context;
   const title = context?.action === "command" ? "运行这条命令？" : context?.action === "files" ? "应用文件更改？" : request.title;
   const contextText = context?.detail ?? (context && !context.reason && request.title !== "Codex permission" ? request.title : undefined);
@@ -44,6 +70,64 @@ export function AndroidChatPrompt({ request, folded, disabled, toggle, stop, sub
     <ComposerIconButton phone icon="stopFilled" label="停止 Agent" disabled={locked} onPress={stop} />
   </View>;
 
+  if (formTitle && questions) {
+    const ready = questions.every(({ id, checkbox }) => checkbox || values[id]?.trim());
+    const sendForm = async () => {
+      if (!ready || locked || submitting.current) return;
+      submitting.current = true;
+      setPending("form");
+      Keyboard.dismiss();
+      try { await submitForm(Object.fromEntries(questions.map(({ id }) => [id, values[id]?.trim() ?? "否"]))); }
+      finally { submitting.current = false; setPending(undefined); }
+    };
+    return <View style={styles.card}>
+      <View style={[styles.heading, { paddingTop: 12, alignItems: "center" }]}>
+        <Text style={[styles.title, styles.fill]} numberOfLines={3}>{formTitle}</Text>
+        <Pressable accessibilityRole="button" disabled={locked} onPress={() => setStandard(true)} style={styles.later}>
+          <Text style={styles.laterText}>逐题回答</Text>
+        </Pressable>
+      </View>
+      <ScrollView style={{ maxHeight: height * 0.4 }} keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled contentContainerStyle={styles.content}>
+        {formComponents(questions).map((field, index) => {
+          const id = questions[index].id;
+          const write = (value: string) => setValues(previous => ({ ...previous, [id]: value }));
+          if (field.component === "CheckBox") {
+            const checked = values[id] === "是";
+            return <Pressable key={field.id} accessibilityRole="checkbox" accessibilityLabel={field.label}
+              accessibilityState={{ checked }} disabled={locked} onPress={() => write(checked ? "否" : "是")} style={styles.row}>
+              <Text style={styles.label}>{checked ? "☑" : "☐"}</Text>
+              <Text style={[styles.label, styles.fill]}>{field.label}</Text>
+            </Pressable>;
+          }
+          return <View key={field.id} style={{ gap: 6 }}>
+            <Text style={styles.label}>{field.label}</Text>
+            {field.component === "TextField" ? <TextInput style={styles.field} accessibilityLabel={field.label}
+              value={values[id] ?? ""} onChangeText={write} editable={!locked} maxLength={16384}
+              autoCapitalize="none" placeholder="输入你的回答" multiline /> :
+              <View style={styles.group}>{field.options.map(option => {
+                const selected = values[id] === option.value;
+                return <Pressable key={option.value} disabled={locked} accessibilityRole="radio"
+                  accessibilityLabel={option.label} accessibilityState={{ checked: selected }}
+                  onPress={() => { Keyboard.dismiss(); write(option.value); }}
+                  style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
+                  <Radio selected={selected} /><Text style={[styles.label, styles.fill]}>{option.label}</Text>
+                </Pressable>;
+              })}</View>}
+          </View>;
+        })}
+      </ScrollView>
+      <View style={styles.footer}>
+        <Pressable accessibilityRole="button" disabled={locked} style={styles.later} onPress={() => { Keyboard.dismiss(); toggle(); }}>
+          <Text style={styles.laterText}>暂不回答</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" disabled={locked || !ready} onPress={() => void sendForm()}
+          style={[styles.send, (locked || !ready) && styles.disabled]}>
+          {pending ? <ActivityIndicator color="#fff" /> : <Text style={styles.sendText}>提交回答</Text>}
+        </Pressable>
+      </View>
+    </View>;
+  }
   const canSend = custom ? !!answer.trim() : choice !== undefined;
   const optionRow = (id: string, label: string, description?: string) => {
     const selected = !custom && choice === id;
@@ -72,7 +156,8 @@ export function AndroidChatPrompt({ request, folded, disabled, toggle, stop, sub
       contentContainerStyle={styles.content}>
       <View style={styles.heading}>
         <ComposerIcon name={question ? "question" : "shield"} size={18} color={question ? "#bc4600" : "#222"} />
-        <Text style={[styles.title, styles.fill]}>{title}</Text>
+        <Text style={[styles.title, styles.fill]}>{question && request.questions?.[0]?.formTitle
+          ? `${request.questions[0].formTitle} · ${title}` : title}</Text>
       </View>
       {!!context?.reason && context.reason !== contextText && <Text selectable style={styles.description}>{context.reason}</Text>}
       {!!context?.cwd && <Text selectable style={styles.description}>{context.cwd}</Text>}

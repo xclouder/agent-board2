@@ -102,7 +102,7 @@ export async function inspectCodexTextTarget(launch: Launch, signal: AbortSignal
   }
 }
 
-export async function runCodexTextTask(launch: Launch, input: { prompt: string; model?: string },
+export async function runCodexTextTask(launch: Launch, input: { prompt: string; model?: string; question?: boolean },
   authorized: (fingerprint: string) => boolean, signal: AbortSignal) {
   const rpc = openTextTask(launch, signal);
   try {
@@ -116,7 +116,8 @@ export async function runCodexTextTask(launch: Launch, input: { prompt: string; 
       cwd: launch.cwd, ephemeral: true, permissions: ":read-only", approvalPolicy: "never", config,
       environments: [], runtimeWorkspaceRoots: [], dynamicTools: [], selectedCapabilityRoots: [],
       modelProvider: recipient.modelProvider, allowProviderModelFallback: false,
-      baseInstructions: "Revise only the given dictation. Return a text response without tools.",
+      baseInstructions: input.question ? "Answer the user directly in their language without tools."
+        : "Revise only the given dictation. Return a text response without tools.",
       developerInstructions: "",
       ...(input.model && { model: input.model }),
     }));

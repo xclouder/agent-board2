@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, net, protocol, session, shell } from "electron";
+import { installQuickAsk, mainWindow } from "./quick-ask.mjs";
 import { installVideoStreams } from "./video-stream.mjs";
 import { desktopUpdates } from "./updates.mjs";
 import { withWorkspaceShellTarget } from "./workspace-shell.mjs";
@@ -219,7 +220,7 @@ function showPairing(link) {
   if (!link) return;
   pendingPairing = link;
   if (!app.isReady()) return;
-  const window = BrowserWindow.getAllWindows()[0] ?? createWindow();
+  const window = mainWindow() ?? createWindow();
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
@@ -358,7 +359,7 @@ if (ownsInstance) void app.whenReady().then(() => {
     app.once("will-quit", () => clearTimeout(check));
   }
   if (!globalShortcut.register("Ctrl+Shift+I", () => {
-    const window = BrowserWindow.getAllWindows()[0] ?? createWindow();
+    const window = mainWindow() ?? createWindow();
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();
@@ -366,6 +367,7 @@ if (ownsInstance) void app.whenReady().then(() => {
     if (window.webContents.isLoadingMainFrame() || !window.webContents.getURL()) window.webContents.once("did-finish-load", open);
     else open();
   })) console.warn("Ctrl+Shift+I is already registered on this host");
+  installQuickAsk(appUrl, assertRenderer);
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on("will-quit", () => {

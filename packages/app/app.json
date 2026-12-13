@@ -17,6 +17,11 @@
       }
     },
     "plugins": [
+      ["expo-splash-screen", {
+        "backgroundColor": "#FFFFFF",
+        "image": "./assets/branding/splash.png",
+        "imageWidth": 176
+      }],
       "expo-secure-store",
       ["expo-camera", { "recordAudioAndroid": false }],
       "expo-image-picker",

@@ -1,7 +1,9 @@
 import { open, realpath } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { JsonRpcProcess, launchEnvironment, record, type Launch } from "./rpc.js";
+import { expandedAgentForm, agentSurface, surfaceKey } from "@agentboard2/protocol";
 import { historyTimestamp, initializeCodex, sameWorkspace, type NativeMessage, type NativeSearchLine } from "./history.js";
 import { codexFileChanges } from "./file-edits.js";
 import { CodexWorkers } from "./codex-workers.js";
@@ -63,6 +65,29 @@ async function respondToCodexPrompt(method: string, params: Record<string, unkno
     const decision = await hooks.permission((command ?? reason ?? "Codex permission").slice(0, 16_000), options,
       { action, detail, reason: reason?.slice(0, 4000), cwd: cwd?.slice(0, 2000) });
     return { decision };
+  }
+  if (method === "mcpServer/elicitation/request" && params.serverName === "agentboard2_ui" && params.mode === "form" && hooks.questions) {
+    const schema = record(params.requestedSchema);
+    const properties = record(schema.properties);
+    const required = schema.required;
+    if (schema.type !== "object" || !Array.isArray(required) || required.length !== Object.keys(properties).length) {
+      return { action: "decline", content: null, _meta: null };
+    }
+    // Codex sorts properties alphabetically. The bridge keeps display order in required.
+    const fields = required.map(id => {
+      const field = record(properties[id]);
+      return { id, label: field.type === "string" ? field.title : undefined, options: field.enum };
+    });
+    const parsed = expandedAgentForm.safeParse({ title: params.message, fields });
+    if (new Set(required).size !== required.length) return { action: "decline", content: null, _meta: null };
+    if (!parsed.success) return { action: "decline", content: null, _meta: null };
+    const answers = await hooks.questions(parsed.data.fields.map(({ id, label, options }) => ({
+      id, title: label, formTitle: parsed.data.title, allowText: !options,
+      checkbox: record(properties[id]).description === "agentboard2:checkbox" && options?.join(",") === "是,否",
+      options: (options ?? []).map(value => ({ id: value, label: value })),
+    })));
+    const content = Object.fromEntries(parsed.data.fields.map(({ id }) => [id, answers[id]]));
+    return { action: "accept", content, _meta: null };
   }
   if (method === "item/tool/requestUserInput" && Array.isArray(params.questions) && (hooks.questions || hooks.question)) {
     const mapped = params.questions.map(record).map((question) => {
@@ -213,8 +238,30 @@ export async function listCodexModels(launch: Launch, signal: AbortSignal) {
   } finally { await rpc.close(); }
 }
 
+const replyGuidance = {
+  plain: "Reply in ordinary text or Markdown. Do not use any agentboard2_ui tools, including for questions.",
+  auto: "Choose the clearest reply format. Use ordinary text or Markdown for straightforward answers. Use agentboard2_ui request_ui_input when the user needs to choose options or supply parameters. Use show_ui for comparisons, metrics, dashboards or progress when useful, and update_ui with the same surfaceId for changes during this turn.",
+  interactive: "Prefer an interactive reply. Use agentboard2_ui show_ui to present results as a concise card, table, chart or progress display. Use update_ui with the same surfaceId to refresh a card during this turn. Use request_ui_input for needed choices or parameters. Keep accompanying text brief. Do not ask unnecessary questions.",
+};
+
+export function withAgentForm(launch: Launch): Launch {
+  const setting = launchEnvironment(launch).AGENTBOARD2_A2UI;
+  if (setting === "0" || setting !== "1" && (launch.args.length !== 1 || launch.args[0] !== "app-server")) return launch;
+  const script = typeof __filename === "string" && basename(__filename) === "daemon.cjs" ? join(__dirname, "ui-mcp.cjs")
+    : resolve(import.meta.dirname, "../../cli/dist/ui-mcp.js");
+  if (!existsSync(script)) return launch;
+  const config = "mcp_servers.agentboard2_ui=" +
+    `{command=${JSON.stringify(process.execPath)},args=[${JSON.stringify(script)}],env={ELECTRON_RUN_AS_NODE="1"},tool_timeout_sec=1800}`;
+  return { ...launch, args: [...launch.args, "-c", config] };
+}
+
 export async function codexSession(launch: Launch, previousId?: string, signal?: AbortSignal): Promise<AgentSession> {
-  const rpc = new JsonRpcProcess(launch, false, signal);
+  const configured = withAgentForm(launch);
+  const hasAgentUI = configured !== launch;
+  let replyMode: keyof typeof replyGuidance = "auto";
+  const declineForm = (method: string, params: Record<string, unknown>) =>
+    replyMode === "plain" && method === "mcpServer/elicitation/request" && params.serverName === "agentboard2_ui";
+  const rpc = new JsonRpcProcess(configured, false, signal);
   try {
     await initializeCodex(rpc);
     const approval = launch.approval === "own" ? {} : {
@@ -240,6 +287,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         throw new Error("此请求不属于已知的后台 Agent");
       }
       await workers.awaitOwnership(threadId, turnId, requestId);
+      if (declineForm(method, params)) return { action: "decline", content: null, _meta: null };
       return respondToCodexPrompt(method, params, {
         permission: async (title, options, context) => {
           const timelineItemId = typeof itemId === "string" && itemId.length <= 256
@@ -294,7 +342,12 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         id: "interactionMode", label: "交互模式", current: selectedMode,
         choices: [{ id: "default", label: "默认" }, { id: "plan", label: "计划" }],
       });
+      if (hasAgentUI) controls.options.push({
+        id: "replyMode", label: "回复方式", current: replyMode,
+        choices: [{ id: "plain", label: "普通回复" }, { id: "auto", label: "自动选择" }, { id: "interactive", label: "交互式 UI" }],
+      });
     }
+    if (hasAgentUI) updateOptions();
     function setGoal(result: unknown) {
       const goal = record(record(result).goal);
       controls.goal = typeof goal.objective === "string"
@@ -371,6 +424,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
           selectedSpeed = undefined;
         } else if (option === "speed") selectedSpeed = value;
         else if (option === "interactionMode") selectedMode = value;
+        else if (option === "replyMode") replyMode = value as keyof typeof replyGuidance;
         else selectedEffort = value;
         updateOptions();
         return structuredClone(controls);
@@ -492,6 +546,17 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
               publishItem({ id: params.itemId, kind: "file", title: "文件更改", status: "running", ...previous, fileChanges });
             }
           }
+          if (replyMode !== "plain" && method === "item/completed" && item.type === "mcpToolCall" && item.server === "agentboard2_ui" &&
+              item.status === "completed" && !item.error && item.result) {
+            const tool = item.tool;
+            if (tool === "close_ui") {
+              const parsed = surfaceKey.safeParse(item.arguments);
+              if (parsed.success) hooks.surface?.({ tool, surface: parsed.data });
+            } else if (tool === "show_ui" || tool === "update_ui") {
+              const parsed = agentSurface.safeParse(item.arguments);
+              if (parsed.success) hooks.surface?.({ tool, surface: parsed.data });
+            }
+          }
           if (method === "item/completed" && item.type === "agentMessage" && typeof item.text === "string") {
             messages.set(String(item.id), item.text);
             publishText();
@@ -589,6 +654,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
               throw new Error("此请求不属于当前可交互的主会话轮次");
             }
           }
+          if (declineForm(method, params)) return { action: "decline", content: null, _meta: null };
           return respondToCodexPrompt(method, params, hooks, runItemDetails.get(String(params.itemId)));
         };
         rpc.onClose = (error) => { closeWorkers(error); completion.reject(error); };
@@ -605,6 +671,11 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
           const skillPath = skill ? skills.get(skill) : undefined;
           const result = record(await rpc.request("turn/start", {
             threadId: id,
+            // Keep the user's prompt and Codex's built-in plan instructions intact.
+            ...(hasAgentUI && { additionalContext: { agentboard2_reply_mode: {
+              kind: "application", value: replyGuidance[replyMode] +
+                " If a UI tool is unavailable, answer in text. Never use a form for secrets or permission approvals.",
+            } } }),
             input: [
               { type: "text", text: skillPath ? "$" + prompt.slice(1) : prompt, text_elements: [] },
               ...(skillPath ? [{ type: "skill", name: skill, path: skillPath }] : []),

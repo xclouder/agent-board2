@@ -1,0 +1,5 @@
+<resources>
+  <string name="ask_tile">快速问答</string>
+  <string name="ask_keys">AgentBoard2 双击音量下键</string>
+  <string name="ask_description">双击音量下键打开快速问答。仅在本机判断按键，不读取屏幕内容，不保存或上传按键记录，保留音量调节功能。</string>
+</resources>

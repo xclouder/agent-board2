@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <service android:name="app.agentboard2.ask.AskTile" android:exported="true"
+      android:label="@string/ask_tile" android:icon="@drawable/ic_ask_tile"
+      android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+    </service>
+    <service android:name="app.agentboard2.ask.AskKeys" android:exported="true"
+      android:label="@string/ask_keys" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+      <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+      <meta-data android:name="android.accessibilityservice" android:resource="@xml/ask_keys" />
+    </service>
+  </application>
+</manifest>

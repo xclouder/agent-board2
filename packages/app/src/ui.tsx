@@ -3,6 +3,7 @@ import {
   AccessibilityInfo, ActivityIndicator, Animated, Easing, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type TextInputProps, type ViewStyle,
 } from "react-native";
 import type { Stage, Task } from "@agentboard2/protocol";
+import Svg, { Path } from "react-native-svg";
 
 export const palette = {
   canvas: "#f5f6fa", paper: "#ffffff", ink: "#1b2134", secondary: "#526077",
@@ -66,6 +67,20 @@ export function Field({ label, value, onChange, placeholder, multiline = false, 
   </View>;
 }
 
+function DialogCloseButton({ close }: { close(): void }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel="关闭弹窗" onPress={close}
+    hitSlop={Platform.OS === "web" ? 0 : 6}
+    style={(state) => [
+      styles.dialogClose,
+      "hovered" in state && state.hovered === true && styles.dialogCloseHover,
+      state.pressed && styles.dialogClosePressed,
+    ]}>
+    <Svg width={18} height={18} viewBox="0 0 18 18" pointerEvents="none">
+      <Path d="M4 4L14 14M14 4L4 14" stroke={palette.secondary} strokeWidth={1.8} strokeLinecap="round" />
+    </Svg>
+  </Pressable>;
+}
+
 export function Dialog({ title, children, close, keyboardClose, maxWidth, height, compact, subtitle, headerActions,
   confirmation = false }: {
   title: string; children: ReactNode; close(): void; keyboardClose?(): void; maxWidth?: number; height?: number;
@@ -91,10 +106,7 @@ export function Dialog({ title, children, close, keyboardClose, maxWidth, height
           </View>
           {(!confirmation || headerActions) && <View style={styles.dialogActions}>
             {headerActions}
-            {!confirmation && (compact ? <Pressable accessibilityRole="button" accessibilityLabel="关闭弹窗" onPress={close}
-              style={({ pressed }) => [styles.compactClose, pressed && styles.compactPressed]}>
-              <Text style={styles.compactCloseText}>×</Text>
-            </Pressable> : <Button label="关闭弹窗" kind="ghost" onPress={close}>×</Button>)}
+            {!confirmation && <DialogCloseButton close={close} />}
           </View>}
         </View>
         {children}
@@ -161,8 +173,8 @@ export const styles = StyleSheet.create({
   dialogTitle: { fontSize: 20, fontWeight: "700", color: palette.ink },
   compactTitle: { fontSize: 14 },
   dialogSubtitle: { fontSize: 11, color: palette.muted },
-  compactClose: { width: 24, height: 26, borderRadius: 5, alignItems: "center", justifyContent: "center" },
-  compactCloseText: { color: palette.ink, fontSize: 17 },
-  compactPressed: { backgroundColor: palette.canvas },
+  dialogClose: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: palette.canvas },
+  dialogCloseHover: { backgroundColor: "#e8ebf3" },
+  dialogClosePressed: { backgroundColor: "#dce1ed", transform: [{ scale: 0.94 }] },
   error: { color: palette.danger, backgroundColor: palette.errorBg, fontSize: 13, padding: 9, borderRadius: 7 },
 });

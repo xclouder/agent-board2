@@ -8,6 +8,8 @@
     "build": "expo export --platform web && node scripts/build-chat-markup.mjs"
   },
   "dependencies": {
+    "@a2ui/react": "^0.17.1",
+    "@a2ui/web_core": "^0.18.0",
     "@agentboard2/client": "0.0.11",
     "@agentboard2/protocol": "0.0.11",
     "@expo/metro-runtime": "~57.0.0",
@@ -25,6 +27,7 @@
     "expo-image-picker": "~57.0.22",
     "expo-intent-launcher": "~57.0.1",
     "expo-secure-store": "~57.0.4",
+    "expo-splash-screen": "~57.0.12",
     "expo-video": "~57.0.5",
     "katex": "0.18.10",
     "lowlight": "3.3.0",

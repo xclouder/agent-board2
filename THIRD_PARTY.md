@@ -1,5 +1,7 @@
 # Third-party code
 
+- Interactive forms use the Apache-2.0 licensed A2UI React renderer, web core and Markdown integration, and the MIT-licensed Model Context Protocol TypeScript SDK. Their licenses are included in the Windows desktop package.
+
 - Agent settings interactions, CLI permission mappings, Provider icons, the pinned local dictation model catalog, Android diff review interactions and note formatting, chat math parsing and selection, linked-file launch classification, and Cursor and Antigravity transcript layout mappings are adapted from the Agent Board reference checkout at `626f1ec2`, Copyright (c) 2026 Lovecast Inc., under the MIT license included in `packages/app/AGENT-BOARD-LICENSE`.
 - PC dictation uses the MIT-licensed transcribe.cpp bindings and native libraries. The Windows desktop package includes their license files and the Koffi license.
 - The dictation filler and spelling algorithms are adapted from the MIT-licensed Agent Board reference at `626f1ec2`. The bundled English spelling filter includes the SCOWL notices in `packages/daemon/src/dictation/dictation-english-words.ts`.

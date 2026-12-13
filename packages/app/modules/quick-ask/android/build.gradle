@@ -1,0 +1,9 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+android {
+  namespace 'app.agentboard2.ask'
+  defaultConfig { versionName '1.0.0' }
+}

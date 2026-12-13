@@ -5,11 +5,21 @@ const file = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 await build({
   entryPoints: [file("../../daemon/dist/main.js")],
   outfile: file("../dist/daemon.cjs"),
+  define: { "import.meta.dirname": "__dirname" },
   bundle: true,
   platform: "node",
   format: "cjs",
   target: "node22",
   external: ["bufferutil", "utf-8-validate", "koffi", "node-pty", "transcribe-cpp", "@vscode/ripgrep-universal"],
+  legalComments: "linked",
+});
+await build({
+  entryPoints: [file("../../cli/dist/ui-mcp.js")],
+  outfile: file("../dist/ui-mcp.cjs"),
+  bundle: true,
+  platform: "node",
+  format: "cjs",
+  target: "node22",
   legalComments: "linked",
 });
 await build({

@@ -1,5 +1,6 @@
 import { Buffer } from "buffer";
 import { z } from "zod";
+export * from "./agent-ui.js";
 import type { WorkspacePullRequestDiscussionUpdate, WorkspacePullRequestFileView, WorkspacePullRequestFileViews,
   WorkspacePullRequestOverview, WorkspacePullRequestSection, WorkspacePullRequestTarget } from "./pull-request.js";
 export * from "./pull-request.js";
@@ -59,10 +60,34 @@ export const logicalProjectId = (project: Pick<Project, "id" | "logicalId">, hos
   project.logicalId ?? JSON.stringify([hostId, project.id]);
 
 export interface AgentQuestion {
+  formTitle?: string;
+  checkbox?: boolean;
   id: string;
   title: string;
   options: Array<{ id: string; label: string; description?: string }>;
   allowText?: boolean;
+}
+
+// Multiple choice is expanded into yes/no questions for older clients.
+const formLabel = z.string().trim().min(1).max(512);
+export const agentForm = z.object({
+  title: formLabel,
+  fields: z.array(z.object({
+    id: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/).refine(key => !(key in Object.prototype) && key !== "prototype"),
+    label: formLabel,
+    multiple: z.boolean().optional(),
+    options: z.array(formLabel).min(2).max(20).refine(values => new Set(values).size === values.length).optional(),
+  }).strict()).min(1).max(12).refine(fields => new Set(fields.map(field => field.id)).size === fields.length &&
+    fields.every(field => !field.multiple || field.options && field.options.every(o => field.label.length + o.length <= 509))),
+}).strict();
+
+export const expandedAgentForm = agentForm.extend({ fields: agentForm.shape.fields.element.array().min(1).max(240) });
+type ExpandedField = { id: string; label: string; options?: string[]; checkbox: boolean; original: string; option?: string };
+export function expandForm(fields: z.infer<typeof agentForm>["fields"]) {
+  return fields.flatMap<ExpandedField>((field, i) => field.multiple && field.options
+    ? field.options.map((option, j) => ({ id: `ui_${i}_${j}`, label: field.label + " · " + option,
+        options: ["是", "否"], checkbox: true, original: field.id, option }))
+    : [{ id: `ui_${i}`, label: field.label, options: field.options, checkbox: false, original: field.id, option: undefined }]);
 }
 
 export interface ApprovalContext {
@@ -351,6 +376,7 @@ export interface ChatTurnEnd {
 }
 
 export interface Message {
+  ui?: import("./agent-ui.js").AgentSurface;
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
@@ -546,7 +572,7 @@ export const rpcV2Methods: ReadonlySet<string> = new Set([
   "chat.workspace.open", "chat.workspace.save", "chat.workspace.download", "chat.browser", "chat.preview", "chat.linkPreview",
   "chat.githubReference", "chat.githubLinkPreview",
   "speech.setup", "speech.configure", "speech.download", "speech.record.start", "speech.record.append", "speech.record.finish", "speech.record.cancel",
-  "speech.cleanup.settings", "speech.cleanup.configure", "speech.cleanup.run", "speech.cleanup.cancel", "project.dictation.terms",
+  "quick.ask", "speech.cleanup.settings", "speech.cleanup.configure", "speech.cleanup.run", "speech.cleanup.cancel", "project.dictation.terms",
 ]);
 
 export interface DictationSetup {
@@ -582,7 +608,7 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskWorkspace?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
+  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskWorkspace?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
   projectParent?: string;
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
@@ -751,6 +777,7 @@ export const requests = {
   "speech.record.append": z.object({ id, pcm: z.string().min(4).max(88_000).regex(/^[A-Za-z0-9+/]+={0,2}$/u) }),
   "speech.record.finish": z.object({ id }),
   "speech.record.cancel": z.object({ id }),
+  "quick.ask": z.object({ providerId: dictationCleanupProvider, model: z.string().trim().min(1).max(256).optional(), question: z.string().trim().min(1).max(20_000) }),
   "speech.cleanup.settings": z.object({ providerId: dictationCleanupProvider.optional() }),
   "speech.cleanup.configure": z.object({
     enabled: z.boolean().optional(), consent: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
@@ -985,6 +1012,7 @@ export interface Results {
   "speech.record.append": { preview: string };
   "speech.record.finish": { text: string; cleanup?: boolean };
   "speech.record.cancel": boolean;
+  "quick.ask": string;
   "speech.cleanup.settings": DictationCleanupSettings;
   "speech.cleanup.configure": DictationCleanupSettings;
   "speech.cleanup.run": DictationCleanupResult;

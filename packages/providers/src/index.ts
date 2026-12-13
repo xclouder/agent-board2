@@ -11,6 +11,7 @@ import type { NativeMessage } from "./history.js";
 import type { AgentControls, AgentQuestion, ApprovalContext, ChatAttachment, ChatWorkerResponse, PermissionRequest, ProviderApproval, ProviderInfo, TimelineItem } from "@agentboard2/protocol";
 
 export interface RunHooks {
+  surface?(update: import("@agentboard2/protocol").SurfaceUpdate): void;
   command?: "compact";
   text(text: string, parts?: string[]): void;
   started?(nativeTurnId: string): void;

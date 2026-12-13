@@ -29,6 +29,9 @@ export interface DesktopBridge {
   workspaceNativeFile?(request: { hostId: string; taskId: string; path: string; action: "open" | "reveal" | "prefer-editor" }): Promise<boolean>;
   workspaceDownload?: WorkspaceDownload;
   update(action: "status" | "check" | "install"): Promise<UpdateState | undefined>;
+  hideQuickAsk?(): void;
+  openQuickAsk?(): Promise<void>;
+  askShortcut?(value?: string): Promise<{ shortcut: string; registered: boolean }>;
   onNewTask(listener: () => void): () => void;
   onUpdate(listener: (state: UpdateState) => void): () => void;
 }

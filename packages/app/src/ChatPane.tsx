@@ -28,6 +28,7 @@ import { setChatDiffVisible, useChatDiffVisible, useChatMarkNewMessages, useChat
 import { DesktopChatWorkspaceFooter, type DesktopChatWorkspaceTarget } from "./DesktopChatWorkspaceFooter";
 import { DesktopChatAntigravityAuth } from "./DesktopChatAntigravityAuth";
 import { chatWidths, setChatWidth, useChatWidth } from "./chatWidthPreference";
+import { setAgentForms, useAgentForms } from "./agentFormPreference";
 import { buildChatTurnDiff, chatDiffPatch, type ChatTurnDiff } from "./chatTurnDiff";
 import { browserAttachments, chooseAttachments, choosePhotos, emptyDraft, queueRecoveryKey, readDraft, restoreDetachedQueueEdit, stageQueueRecovery, writeDraft,
   type DetachedQueueEdit, type Draft, type PendingRewind, type RecoveredQueueDraft, type StoredDraft } from "./chatDrafts";
@@ -66,7 +67,9 @@ import { AndroidChatQueue } from "./AndroidChatQueue";
 import { DesktopChatQueue, type DesktopChatQueueHandle } from "./DesktopChatQueue";
 import { appendRecoveredQueueDraft, queuedDraftKey } from "./queuedChatDraft";
 import type { QueueEditorMove } from "./useQueuedChatEditor";
-import { AndroidChatPrompt } from "./AndroidChatPrompt";
+import { AndroidChatPrompt, AndroidWorkerForm } from "./AndroidChatPrompt";
+import { AgentDashboard } from "./AgentDashboard";
+import { ReplyModePicker } from "./ReplyModePicker";
 
 function requestId() {
   return Array.from(getRandomValues(new Uint8Array(16)), (part) => part.toString(16).padStart(2, "0")).join("");
@@ -92,7 +95,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   retainQueueEditor?(taskId: string, editing: boolean): void;
   queueEditorMove?: QueueEditorMove & { arrived(): void };
   focusRequest?: { complete(): void };
-  phoneNavigation?: { workspace: string; tabs: number; unread: boolean; codeWrapChoices: Set<string>; back(): void; openTabs(): void; switchTab(direction: -1 | 1): void };
+  phoneNavigation?: { workspace: string; tabs: number; unread: boolean; codeWrapChoices: Set<string>; back(): void; ask(): void; openTabs(): void; switchTab(direction: -1 | 1): void };
   desktopWorkspace?: DesktopChatWorkspaceTarget;
   openSource?(target: ChatFileTarget): void;
   openBrowser?: OpenChatBrowser;
@@ -120,6 +123,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const terminalChat = modern && ["codex", "claude", "codebuddy"].includes(task.providerId ?? "");
   const canReply = !blank && !task.nativeConversationPending && (task.stage === "running" || task.stage === "review");
   const controls = task.controls;
+  const replyMode = task.providerId === "codex" && modern ? controls?.options.find(option => option.id === "replyMode") : undefined;
   const provider = machine.snapshot?.providers.find(({ id }) => id === task.providerId);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [queueRecovery, setQueueRecovery] = useState<RecoveredQueueDraft[]>([]);
@@ -229,6 +233,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const contextCopyGeneration = useRef(0);
   const [handoff, setHandoff] = useState(false);
   const appearanceWidth = useChatWidth();
+  const agentForms = useAgentForms();
   const chatMaxWidth = chatWidths.find(({ id }) => id === appearanceWidth)?.max;
   const desktopComposer = desktopLayout && !terminal && !blank;
   const handoffSource = useMemo(() => ({ source: "saved" as const, taskId: task.id }), [task.id]);
@@ -1829,7 +1834,8 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     const searchQuery = insideToolRun && searchMatch ? query.trim() : undefined;
     const disclosure = `tool:${entry.id}`;
     const temporaryOpen = desktopFind.revealId === findId && !desktopFind.collapsedDetails?.has(disclosure);
-    const message = <ChatMessage entry={entry} highlighted={highlight === entry.id} searchMatch={searchMatch} searchQuery={searchQuery}
+    const message = entry.ui && agentForms ? <AgentDashboard surface={entry.ui} /> :
+    <ChatMessage entry={entry} highlighted={highlight === entry.id} searchMatch={searchMatch} searchQuery={searchQuery}
     revealSearchMatch={temporaryOpen} findFileEdits={findFileEdits} findRenderedDetails={proseOnlyFind}
     insideToolRun={insideToolRun}
     eventOpen={desktopLayout && !terminalChatShown && entry.timeline ? openTurns.has(disclosure) || temporaryOpen : undefined}
@@ -1913,6 +1919,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         </Text>
       </Pressable>
       <View pointerEvents="none" style={{ flex: 1 }} />
+      <ComposerIconButton icon="question" phone label="快速问答" onPress={phoneNavigation.ask} />
       <ComposerIconButton icon="more" phone label="会话菜单" onPress={() => { Keyboard.dismiss(); setMenu(true); }} />
       <Pressable accessibilityRole="button" accessibilityLabel={`会话页签，${phoneNavigation.tabs} 条`} style={styles.phoneTabsHit}
         onPress={phoneNavigation.openTabs}>
@@ -1927,12 +1934,13 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         onPress={() => setHandoff(true)} />}
       {split && <ComposerIconButton compact icon="splitRight" label="向右分屏" onPress={() => split("right")} />}
       <span title="聊天设置" style={{ display: "flex" }}>
-        {visible && <ComposerPopover label="聊天设置" width={158} height={130} preferBelow restoreFocus hasPopup="menu" triggerStyle={styles.paneMenuTrigger}
+        {visible && <ComposerPopover label="聊天设置" width={178} height={170} preferBelow restoreFocus hasPopup="menu" triggerStyle={styles.paneMenuTrigger}
           trigger={<ComposerIcon name="settings" size={14} />}>
           {(close) => <ResumeMenu focusSelected>
             <Text style={styles.paneMenuHeading}>宽度</Text>
             {chatWidths.map(({ id, label }) => <ResumeMenuRow key={id} label={label} checked={appearanceWidth === id} radio
               onPress={() => { setChatWidth(id); close(); }} />)}
+            <ResumeMenuRow label="A2UI 交互界面" checked={agentForms} onPress={() => { setAgentForms(!agentForms); close(); }} />
           </ResumeMenu>}
         </ComposerPopover>}
       </span>
@@ -2283,6 +2291,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           </Pressable>)}</ScrollView>}
       </View>}
       {task.permission && !terminal && (phoneLayout ? <AndroidChatPrompt key={task.permission.id} request={task.permission}
+        submitForm={answers => act(() => client().call("chat.question", { taskId: task.id, permissionId: task.permission!.id, answers }))}
         folded={promptCollapsed} disabled={!online || busy}
         toggle={() => setFoldedPrompt(promptCollapsed ? undefined : task.permission?.id)} stop={stop}
         submit={(optionId, answer) => act(() => client().call("task.permission", { taskId: task.id, permissionId: task.permission!.id, optionId, answer }))} />
@@ -2374,9 +2383,14 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
               <ErrorText error={error} />
             </ScrollView>}
           </ComposerPopover>}
+          {visible && replyMode && <ReplyModePicker option={replyMode} phone={phoneLayout}
+            disabled={!online || busy || task.active} select={value => void act(async () => {
+              if (replyMode.current !== value) await client().call("chat.option", { taskId: task.id, option: replyMode.id, value });
+              if (value === "interactive" && !agentForms) setAgentForms(true);
+            })} />}
           {!phoneLayout && <View style={styles.toolbarSpace} />}
           {visible && !collapsedComposer && provider && <ModelPicker provider={provider} providers={machine.snapshot?.providers ?? []}
-            options={controls?.options ?? []} selectedModel={task.selectedOptions?.model}
+            options={controls?.options.filter(option => option !== replyMode) ?? []} selectedModel={task.selectedOptions?.model}
             client={online ? fleet.connectedClient(machine.key) : undefined}
             canList={machine.snapshot?.capabilities?.providerModels} canSwitch={machine.snapshot?.capabilities?.chatProviderSwitch}
             disabled={!online || busy || task.active}
@@ -2545,6 +2559,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           <Button onPress={() => { setMenu(false); split("right"); }}>向右分屏</Button>
           <Button onPress={() => { setMenu(false); split("down"); }}>向下分屏</Button>
         </View>}
+        {phoneLayout && <Button onPress={() => setAgentForms(!agentForms)}>A2UI 交互界面 · {agentForms ? "已开启" : "已关闭"}</Button>}
         <View style={styles.actions}><Text style={[styles.hint, { flex: 1 }]}>消息字号</Text>
           {[-1, 1].map((delta) => <Button key={delta} onPress={() => {
             const next = Math.min(20, Math.max(12, textSize + delta));
@@ -2569,7 +2584,12 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       stop={(!workerRequest || phoneLayout) && online && !busy && selectedWorker.worker.canStop ? () => void act(() => client().call("chat.worker.stop", {
         taskId: task.id, workerId: selectedWorker.worker.id,
       })) : undefined}
-      prompt={workerRequest && !phoneLayout && <DesktopChatPrompt key={workerRequest.id} request={workerRequest}
+      prompt={workerRequest && (phoneLayout ? workerRequest.kind === "question" &&
+        <AndroidWorkerForm key={workerRequest.id} request={workerRequest} disabled={!online || busy}
+          stop={() => void act(() => client().call("chat.worker.stop", { taskId: task.id, workerId: selectedWorker.worker.id }))}
+          answer={answers => act(() => client().call("chat.worker.respond", {
+            taskId: task.id, workerId: selectedWorker.worker.id, promptId: workerRequest.id, response: { kind: "answers", answers },
+          }))} /> : <DesktopChatPrompt key={workerRequest.id} request={workerRequest}
         paneId={workerPaneId} activePane={desktopGroupActive} inWorkerSheet memoryKey={`${key}/${selectedWorker.worker.id}/${workerRequest.id}`}
         disabled={!online || busy}
         stop={() => { if (online && !busy) void act(() => client().call("chat.worker.stop", { taskId: task.id, workerId: selectedWorker.worker.id })); }}
@@ -2579,7 +2599,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         }))}
         answer={(answers) => respondToPrompt(() => client().call("chat.worker.respond", {
           taskId: task.id, workerId: selectedWorker.worker.id, promptId: workerRequest.id, response: { kind: "answers", answers },
-        }))} />}>
+        }))} />)}>
       <DesktopChatContextMenu enabled={desktopLayout} cwd={task.cwd} fileLookup={fileLookup} nativeFileAction={nativeFileAction} remoteFileAction={remoteFileAction}
         remoteBrowserSource={machine.key !== "local"} openPortPreview={openPortPreview} onLinkError={setError}
         openBrowser={openBrowser ? (url, placement) => { setWorkerId(undefined); openBrowser(url, placement); } : undefined}

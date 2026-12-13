@@ -9,6 +9,8 @@ import { BackgroundDictationStatus } from "./DesktopDictation";
 import { BoardForm, useTaskExecution, type FormName } from "./forms";
 import { ProjectDrawer } from "./ProjectDrawer";
 import { SettingsPanel, useReleaseUpdates } from "./SettingsPanel";
+import { useAndroidAsk } from "./QuickAskTriggers";
+import { QuickAskDialog, QuickAskSettings } from "./QuickAsk";
 import { SidebarAction } from "./SidebarAction";
 import { Button, Dialog, ErrorText, Field, palette, stageStyle, taskDisplayStage, type TaskDisplayStage } from "./ui";
 import { useFleet, type Machine } from "./useFleet";
@@ -52,9 +54,29 @@ function saveStartupProject(scope?: Scope) {
 export default function App() {
   return <SafeAreaProvider>
     <KeyboardAvoidingView behavior={Platform.OS === "android" ? "padding" : undefined} style={{ flex: 1 }}>
-      <Workspace />
+      {desktopBridge && window.location.hash === "#quick-ask" ? <AskWindow /> : <Workspace />}
     </KeyboardAvoidingView>
   </SafeAreaProvider>;
+}
+
+function AskWindow() {
+  const fleet = useFleet();
+  const [configure, setConfigure] = useState(false);
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing) {
+        setConfigure(false);
+        desktopBridge?.hideQuickAsk?.();
+      }
+    };
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  }, []);
+  if (configure) return <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }}>
+    <Button onPress={() => setConfigure(false)}>返回快速问答</Button>
+    <QuickAskSettings fleet={fleet} />
+  </ScrollView>;
+  return <QuickAskDialog standalone fleet={fleet} close={() => desktopBridge?.hideQuickAsk?.()} configure={() => setConfigure(true)} />;
 }
 
 function Workspace() {
@@ -89,9 +111,15 @@ function Workspace() {
   const [focus, setFocus] = useState<string>();
   const [form, setForm] = useState<FormName>();
   const [pairingLink, setPairingLink] = useState<string>();
-  const [settings, setSettings] = useState<"providers" | "updates">();
+  const [asking, setAsking] = useState(false);
+  const [settings, setSettings] = useState<"providers" | "updates" | "ask">();
   const [filter, setFilter] = useState("");
   const updates = useReleaseUpdates();
+  const openAsk = useCallback(() => {
+    setShowProjects(false);
+    setAsking(true);
+  }, []);
+  useAndroidAsk(openAsk);
   useEffect(() => {
     if (!startupProject) return;
     window.addEventListener("pointerdown", cancelStartupRestore, true);
@@ -245,6 +273,12 @@ function Workspace() {
         </View>)}
       </ScrollView>
       <View style={styles.railFooter}>
+        <Pressable accessibilityRole="button" accessibilityLabel="快速问答"
+          onPress={() => desktopBridge?.openQuickAsk ? void desktopBridge.openQuickAsk() : openAsk()}
+          style={({ pressed }) => [styles.askButton, pressed && { backgroundColor: palette.dark2 }]}>
+          <ComposerIcon name="question" size={18} color={palette.onDark} />
+          <Text style={styles.navText}>快速问答</Text>
+        </Pressable>
         <SidebarAction icon="settings" label="设置" onPress={() => { setShowProjects(false); setSettings("providers"); }} />
       </View>
     </View>;
@@ -261,6 +295,10 @@ function Workspace() {
         <Text numberOfLines={1} style={styles.breadcrumb}>
           {[compact ? "AgentBoard2" : "工作台", scopedMachine?.name, scopedProject?.name].filter(Boolean).join(" / ")}
         </Text>
+        {Platform.OS === "android" && <Pressable accessibilityRole="button" accessibilityLabel="快速问答"
+          onPress={openAsk} style={styles.drawerToggle}>
+          <ComposerIcon name="question" size={22} color={palette.ink} />
+        </Pressable>}
         <View style={styles.connected}>
           <View style={[styles.dot, { backgroundColor: connectedCount ? "#37a477" : "#8891a5" }]} />
           <Text style={styles.connectedText}>{connectedCount} 台在线</Text>
@@ -280,7 +318,7 @@ function Workspace() {
           historyBrowserOpen={visible && historyBrowserOpen} setHistoryBrowserOpen={setHistoryBrowserOpen}
           openProjectChat={(machineKey, projectId, taskId) => openChat(machineKey, { projectId, id: taskId })}
           openProjectWorkspace={(machineKey, projectId) => changeScope({ machine: machineKey, project: projectId })}
-          mobileActions={{ back: openProjects, createTask: () => openForm("task"),
+          mobileActions={{ back: openProjects, ask: openAsk, createTask: () => openForm("task"),
             openTodo: (task) => setSelection({ machine: machine.key, task: task.id }) }} />;
       })}
       {!currentProjectKey && <>
@@ -353,6 +391,8 @@ function Workspace() {
       }} openChat={(task) => openChat(selection.machine, task)} />}
     {form && <BoardForm key={`${form}:${pairingLink ?? ""}`} kind={form} openChat={openChat} fleet={fleet} machine={scopedMachine} project={scopedProject}
       pairingLink={pairingLink} close={() => { setForm(undefined); setPairingLink(undefined); }} />}
+    {asking && <QuickAskDialog fleet={fleet} close={() => setAsking(false)}
+      configure={() => { setAsking(false); setSettings("ask"); }} />}
     {settings && <SettingsPanel key={settings} fleet={fleet} close={() => setSettings(undefined)}
       connect={() => { setSettings(undefined); openForm("relay"); }}
       primaryMachine={scopedMachine?.key} project={scopedProject} updates={updates} initial={settings} />}
@@ -553,6 +593,7 @@ const styles = StyleSheet.create({
   removeActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
   projectText: { color: "#d6daf0", fontSize: 13, flex: 1 },
   railFooter: { flexDirection: "row", alignItems: "center", paddingTop: 6, borderTopWidth: 1, borderTopColor: "#333a58" },
+  askButton: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, padding: 9, borderRadius: 7 },
   main: { flex: 1, minWidth: 0 },
   topbar: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 25, height: 59, borderBottomWidth: 1, borderBottomColor: palette.edge, backgroundColor: palette.paper },
   compactTopbar: { paddingHorizontal: 10, height: 54, gap: 9 },

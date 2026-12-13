@@ -15,6 +15,7 @@ import { Button, Dialog, ErrorText, Field, palette } from "./ui";
 import { checkAndroidUpdate, releasePage, type UpdateState } from "./updates";
 import { downloadAndroidApk, installAndroidApk } from "./androidUpdateInstall";
 import type { File } from "expo-file-system";
+import { QuickAskSettings } from "./QuickAsk";
 import type { useFleet } from "./useFleet";
 
 type Fleet = ReturnType<typeof useFleet>;
@@ -111,6 +112,7 @@ const pages = [
   { id: "projects", label: "项目" },
   { id: "accounts", label: "AI Provider 账号" },
   { id: "chat", label: "聊天" },
+  { id: "ask", label: "快速问答" },
   { id: "voice", label: "语音输入" },
   { id: "updates", label: "应用更新" },
   { id: "relay", label: "Relay" },
@@ -123,7 +125,7 @@ export function SettingsPanel({ fleet, close, primaryMachine, project, updates, 
   primaryMachine?: string;
   project?: Project;
   updates: ReturnType<typeof useReleaseUpdates>;
-  initial?: "providers" | "updates";
+  initial?: "providers" | "updates" | "ask";
 }) {
   const [section, setSection] = useState<typeof pages[number]["id"]>(initial);
   const [key, setKey] = useState(primaryMachine ?? "");
@@ -153,6 +155,7 @@ export function SettingsPanel({ fleet, close, primaryMachine, project, updates, 
             options={fleet.machines.map(({ key, name }) => ({ id: key, label: name }))} onSelect={setKey} />}
         </View>
         {section === "relay" ? <RelaySettings connect={connect} groups={fleet.relayGroups} /> : section === "updates" ? <UpdateSettings updates={updates} /> :
+          section === "ask" ? <QuickAskSettings fleet={fleet} /> :
           section === "chat" ? <ChatSettings fleet={fleet} /> :
           section === "voice" ? <DictationSettings client={fleet.connectedClient("local")} scope={vocabularyProject} /> : !machine
           ? <Text style={styles.hint}>请先连接运行 Agent 的机器。</Text>

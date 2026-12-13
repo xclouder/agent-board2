@@ -38,6 +38,51 @@ const launch = () => _electron.launch({
   timeout: 20_000,
 });
 const wait = (locator) => locator.waitFor({ state: "visible", timeout: 12_000 });
+async function checkQuickAsk(application, board, client) {
+  await client.call("provider.set", { providerId: "codex", config: {
+    command: process.execPath, args: [resolve("tests/fixtures/quick-ask.mjs")],
+  } });
+  const opened = application.waitForEvent("window", { timeout: 8000 });
+  await board.getByRole("button", { name: "快速问答", exact: true }).click();
+  const popup = await opened;
+  popup.setDefaultTimeout(10000);
+  await popup.getByText("问答设置", { exact: true }).click();
+  await popup.getByText("修改快捷键", { exact: true }).click();
+  await popup.keyboard.press("Control+Alt+Shift+F9");
+  await wait(popup.getByText("Ctrl+Alt+Shift+F9", { exact: true }));
+  assert.ok(await application.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("Ctrl+Alt+Shift+F9")));
+  await popup.getByText("关闭快捷键", { exact: true }).click();
+  await wait(popup.getByText("已关闭", { exact: true }));
+  await popup.getByText("恢复默认", { exact: true }).click();
+  await popup.getByPlaceholder("留空使用 Agent 默认模型").fill("small");
+  await popup.getByText("保存问答设置", { exact: true }).click();
+  await wait(popup.getByText("已保存", { exact: true }));
+  await popup.getByText("返回快速问答", { exact: true }).click();
+  const input = popup.getByPlaceholder("每次提问独立回答");
+  await wait(input);
+  assert.ok(await input.evaluate(node => document.activeElement === node));
+  await input.fill("Hello");
+  await input.press("Shift+Enter");
+  await popup.keyboard.type("World");
+  await input.press("Enter");
+  await wait(popup.getByText("small/Hello World", { exact: true }));
+  const native = await application.browserWindow(popup);
+  assert.ok(await native.evaluate(win => win.isAlwaysOnTop()));
+  async function checkVisibility(visible) {
+    for (let i = 0; i < 50; i++) {
+      if (await native.evaluate(win => win.isVisible()) === visible) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail("Unexpected quick ask window visibility");
+  }
+  await popup.keyboard.press("Escape");
+  await checkVisibility(false);
+  await board.getByRole("button", { name: "快速问答", exact: true }).click();
+  await checkVisibility(true);
+  await wait(popup.getByText("small/Hello World", { exact: true }));
+  await popup.close();
+}
+
 async function closeApp(application) {
   const launcher = application.process();
   const mainPid = await application.evaluate(() => process.pid);
@@ -160,8 +205,10 @@ try {
   assert.equal(legacy.exitCode, 0);
   client = new BoardClient(local.direct, {}, socket);
   await client.connect();
+  await checkQuickAsk(app, page, client);
   await client.call("provider.set", {
-    providerId: "codex", config: { command: process.execPath, args: [resolve("tests/fixtures/agent.mjs"), "codex"] },
+    providerId: "codex", config: { command: process.execPath, args: [resolve("tests/fixtures/agent.mjs"), "codex"],
+      env: { AGENTBOARD2_A2UI: "1" } },
   });
   await client.call("provider.set", {
     providerId: "cursor", config: { command: process.execPath, args: [resolve("tests/fixtures/agent.mjs"), "cursor"] },
@@ -352,6 +399,23 @@ try {
   await otherTab.click();
   await wait(page.getByText(/fixture session.*Remote hello/u));
   await otherTab.locator("[data-chat-unread-dot]").waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "回复方式 · 自动选择" }).click();
+  await page.getByRole("menuitem", { name: "交互式 UI" }).click();
+  await wait(page.getByRole("button", { name: "回复方式 · 交互式 UI" }));
+  await client.call("chat.send", { taskId: otherDevice.id, messageId: crypto.randomUUID(), draft: { text: "Configure my build" } });
+  const form = page.getByRole("group", { name: "Build", exact: true });
+  await wait(form.getByRole("radio", { name: "Android" }));
+  await wait(page.getByText("25%", { exact: true }));
+  await form.getByText("Android", { exact: true }).click();
+  await form.getByRole("textbox", { name: "Branch" }).fill("release");
+  await form.getByRole("checkbox", { name: "Use cache" }).check();
+  await form.getByRole("button", { name: "提交回答" }).click();
+  await wait(page.getByText(/fixture session.*Android.*release.*是/u));
+  await wait(page.getByText("100%", { exact: true }));
+  await page.getByRole("button", { name: "按Time排序" }).click();
+  await wait(page.getByText("Time ↑", { exact: true }));
+  await page.getByText("Preview changes", { exact: true }).or(page.getByText("▸ Preview changes", { exact: true })).first().click();
+  await wait(page.getByText(/-old.*\+new/su).last());
   await originalTab.click();
   await client.call("chat.rename", { taskId: otherDevice.id, title: "Other device renamed" });
   const renamedTab = page.getByRole("button", { name: "Other device renamed", exact: true });

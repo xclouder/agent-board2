@@ -18,6 +18,18 @@ const temp: string[] = [];
 const daemons: Array<Awaited<ReturnType<typeof startDaemon>>> = [];
 const clients: BoardClient[] = [];
 
+test("quick ask uses the chosen model without a project or board task", async () => {
+  const client = await connect((await start()).connection.direct);
+  expect((await client.call("board.get", {})).capabilities?.quickAsk).toBe(true);
+  await client.call("provider.set", { providerId: "codex", config: {
+    command: process.execPath, args: [resolve("tests/fixtures/quick-ask.mjs")],
+  } });
+  await expect(client.call("quick.ask", { providerId: "codex", question: " " })).rejects.toThrow();
+  await expect(client.call("quick.ask", { providerId: "codex", model: "small", question: " Hello " })).resolves.toBe("small/Hello");
+  await expect(client.call("quick.ask", { providerId: "codex", question: "Next" })).resolves.toBe("default/Next");
+  expect((await client.call("board.get", {})).tasks).toEqual([]);
+});
+
 test("creates projects only inside the selected host parent and persists it across restarts", async () => {
   const home = scratch();
   const daemon = await start({ home });
@@ -887,6 +899,71 @@ test("persists leased queue edit receipts and never reapplies a confirmed edit",
   expect(await reconnected.call("chat.queue.editStatus", lease)).toBe(true);
   expect((await reconnected.call("chat.page", { taskId })).messages.filter(({ id, role }) => role === "user" && id === "queued"))
     .toMatchObject([{ id: "queued", text: "Later edit" }]);
+});
+
+test("Codex reply mode is per chat, independent of plan mode and never changes the user message", async () => {
+  const daemon = await start();
+  const client = await connect(daemon.connection.direct);
+  const phone = await connect(daemon.connection.direct);
+  await client.call("provider.set", { providerId: "codex", config: {
+    command: process.execPath, args: [fixture, "codex"], env: { AGENTBOARD2_A2UI: "1", FIXTURE_TASK_OPTIONS: "1" },
+  } });
+  const project = await client.call("project.add", { path: scratch() });
+  const create = () => client.call("chat.create", { projectId: project.id, providerId: "codex" });
+  const { id: taskId } = await create();
+  const current = async (id: string) => (await phone.call("chat.controls", { taskId: id }))
+    .options.find(option => option.id === "replyMode")?.current;
+  expect(await current(taskId)).toBe("auto");
+  const send = async (text: string, messageId: string) => {
+    await client.call("chat.send", { taskId, messageId, draft: { text } });
+    const result = await waitTask(client, taskId, "running");
+    const params = JSON.parse(readFileSync(join(project.path, ".task-options"), "utf8"));
+    expect(params.input).toEqual([{ type: "text", text, text_elements: [] }]);
+    expect(result.messages.findLast(m => m.role === "user")?.text).toBe(text);
+    return { result, params };
+  };
+  expect((await send("Hello", "automatic")).params.additionalContext.agentboard2_reply_mode.value).toContain("when useful");
+  await client.call("chat.option", { taskId, option: "replyMode", value: "plain" });
+  expect(await current(taskId)).toBe("plain");
+  const plain = await send("Ask UI form", "plain");
+  expect(plain.result.messages.some(m => m.ui)).toBe(false);
+  expect(plain.result.messages.at(-1)?.text).toContain("Text only");
+  await phone.call("chat.option", { taskId, option: "replyMode", value: "interactive" });
+  await client.call("chat.option", { taskId, option: "interactionMode", value: "plan" });
+  const interactive = await send("Compare the timings", "interactive");
+  expect(interactive.params.additionalContext.agentboard2_reply_mode.value).toContain("show_ui");
+  expect(interactive.params.collaborationMode).toMatchObject({ mode: "plan", settings: { developer_instructions: null } });
+  expect(interactive.result.task.selectedOptions?.replyMode).toBe("interactive");
+  expect(await current((await create()).id)).toBe("auto");
+});
+
+test("answers an MCP form across clients and rejects invalid or stale submissions", async () => {
+  const daemon = await start();
+  const client = await connect(daemon.connection.direct);
+  const phone = await connect(daemon.connection.direct);
+  await client.call("provider.set", { providerId: "codex", config: { command: process.execPath, args: [fixture, "codex"] } });
+  const project = await client.call("project.add", { path: scratch() });
+  const task = await client.call("chat.create", { projectId: project.id, providerId: "codex" });
+  const taskId = task.id;
+  await client.call("chat.send", { taskId, messageId: "ui", draft: { text: "Ask UI form" } });
+  const prompt = async () => (await client.call("chat.page", { taskId })).task.permission;
+  await expect.poll(async () => (await prompt())?.questions?.[0]?.formTitle, { timeout: 15000 }).toBe("Build");
+  const active = (await phone.call("chat.page", { taskId })).messages.filter(m => m.ui);
+  expect(active).toHaveLength(1);
+  expect(active[0].text).toContain("25%");
+  const permissionId = (await prompt())!.id;
+  const answers = { platform: "unknown", branch: "main", cache: "是" };
+  await expect(client.call("chat.question", { taskId, permissionId, answers })).rejects.toThrow();
+  await phone.call("task.permission", { taskId, permissionId, optionId: "PC" });
+  expect((await prompt())?.questions?.map(q => q.id)).toEqual(["branch", "cache"]);
+  await expect(client.call("chat.question", { taskId, permissionId, answers: { ...answers, platform: "Android" } })).rejects.toThrow();
+  await client.call("chat.question", { taskId, permissionId: (await prompt())!.id, answers: { branch: "main", cache: "是" } });
+  expect((await waitTask(client, taskId, "running")).messages.at(-1)?.text).toContain('{"platform":"PC","branch":"main","cache":"是"}');
+  const reconnected = await connect(daemon.connection.direct);
+  const saved = (await reconnected.call("chat.page", { taskId })).messages;
+  expect(saved.filter(m => m.ui).map(m => m.id)).toEqual([active[0].id]);
+  expect(saved.find(m => m.ui)?.text).toContain("100%");
+  expect(saved.some(m => m.text.includes("已关闭"))).toBe(true);
 });
 
 test("answers multiple Codex questions atomically and rejects stale decisions", async () => {

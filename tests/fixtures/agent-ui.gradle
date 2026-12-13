@@ -1,0 +1,11 @@
+// Keep the component harness separate from an installed AgentBoard2.
+gradle.beforeProject { p ->
+  if (p.path == ':app') {
+    p.pluginManager.withPlugin('com.android.application') {
+      p.android.buildTypes.release.applicationIdSuffix = '.uitest'
+      p.afterEvaluate {
+        p.extensions.getByName('react').entryFile.set(new File(p.rootDir, '../../../tests/fixtures/agent-ui.android.js'))
+      }
+    }
+  }
+}

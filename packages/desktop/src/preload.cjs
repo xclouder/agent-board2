@@ -34,6 +34,9 @@ contextBridge.exposeInMainWorld("agentboard2", {
   workspaceNativeFile: (request) => ipcRenderer.invoke("agentboard2:workspace-native-file", request),
   workspaceDownload: (request) => ipcRenderer.invoke("agentboard2:workspace-download", request),
   update: (action) => ipcRenderer.invoke("agentboard2:update", action),
+  hideQuickAsk: () => ipcRenderer.send("agentboard2:hide-ask"),
+  openQuickAsk: () => ipcRenderer.invoke("agentboard2:quick-ask"),
+  askShortcut: (value) => ipcRenderer.invoke("agentboard2:ask-shortcut", value),
   onNewTask: (listener) => {
     const handler = () => listener();
     ipcRenderer.on("agentboard2:new-task", handler);

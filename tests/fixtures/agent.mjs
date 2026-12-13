@@ -28,6 +28,16 @@ if (process.argv.includes("--login")) {
 function send(payload) { console.log(JSON.stringify({ ...wire, ...payload })); }
 function respond(id, result) { send({ id, result }); }
 function notify(method, params) { send({ method, params }); }
+function dashboard(tool, surfaceId, percent, server = "agentboard2_ui") {
+  const args = tool === "close_ui" ? { surfaceId } : { surfaceId, title: "Build monitor", components: [
+    { component: "Progress", label: "Build progress", percent },
+    { component: "Table", columns: ["Module", "Time"], rows: [["Engine", "12"], ["App", "3"]] },
+    { component: "BarChart", label: "Frame time", unit: "ms", points: [{ label: "GPU", value: 12 }] },
+    { component: "Diff", label: "Preview changes", patch: "-old\n+new" },
+  ] };
+  notify("item/completed", { threadId: sessionId, turnId, item: { type: "mcpToolCall", id: randomUUID(),
+    server, tool, status: "completed", arguments: args, result: { content: [] } } });
+}
 function sessionPath(id) { return join(process.cwd(), `.agentboard-fixture-${id}`); }
 function readTurns(id) {
   try { return JSON.parse(readFileSync(sessionPath(id) + ".turns", "utf8")); }
@@ -292,6 +302,23 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (codex) respond(id, { turn: { id: turnId } });
       if (prompt.startsWith("Wait forever")) break;
       if (process.env.FIXTURE_HOLD_HANDOFF === "1" && prompt.startsWith("请接手此会话")) break;
+      if (codex && (prompt.startsWith("Ask UI form") || prompt === "Configure my build" &&
+          params.additionalContext?.agentboard2_reply_mode?.value.includes("Prefer an interactive reply"))) {
+        dashboard("show_ui", "build", 25);
+        dashboard("show_ui", "bad", 101);
+        dashboard("show_ui", "wrong", 10, "other");
+        dashboard("show_ui", "transient", 0);
+        dashboard("close_ui", "transient");
+        send({ id: "form", method: "mcpServer/elicitation/request", params: {
+          serverName: "agentboard2_ui", mode: "form", message: "Build",
+          requestedSchema: { type: "object", required: ["platform", "branch", "cache"], properties: {
+            cache: { type: "string", title: "Use cache", description: "agentboard2:checkbox", enum: ["是", "否"] },
+            branch: { type: "string", title: "Branch" },
+            platform: { type: "string", title: "Platform", enum: ["PC", "Android"] },
+          } },
+        } });
+        break;
+      }
       if (codex && prompt.startsWith("Ask several questions")) {
         send({ id: "questions", method: "item/tool/requestUserInput", params: { questions: [
           { id: "choice", question: "Choose one", options: [{ label: "One", description: "First option" }, { label: "Two" }] },
@@ -313,6 +340,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       break;
     }
     default:
+      if (id === "form" && result?.action === "decline") reply("Text only");
+      if (id === "form" && result?.action === "accept") {
+        dashboard("update_ui", "build", 100);
+        reply(JSON.stringify(result.content));
+      }
       if (id === "questions" && result?.answers) {
         reply(`${result.answers.choice.answers[0]} / ${result.answers.text.answers[0]}`);
       }

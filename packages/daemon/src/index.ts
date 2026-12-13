@@ -144,7 +144,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       });
     }
     const dictation = new HostDictation(home);
-    const cleanup = new DictationCleanup(home, (id) => board.dictationCleanupTarget(id), () => board.dictationCleanupProviders());
+    const cleanup = new DictationCleanup(home, (id) => board.textTaskTarget(id), () => board.dictationCleanupProviders());
     const searches = new WeakMap<AbortSignal, { id?: string; controller: AbortController }>();
 
     const methods = {
@@ -193,6 +193,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "speech.download": (input: unknown) => dictation.download(requests["speech.download"].parse(input).modelId),
       "speech.record.append": (input: unknown, owner: string) => dictation.append(owner, requests["speech.record.append"].parse(input)),
       "speech.record.cancel": (input: unknown, owner: string) => dictation.cancel(owner, requests["speech.record.cancel"].parse(input).id),
+      "quick.ask": (input: unknown, _owner: string, signal: AbortSignal) =>
+        board.quickAsk(requests["quick.ask"].parse(input), signal),
       "speech.cleanup.settings": (input: unknown) => cleanup.settings(requests["speech.cleanup.settings"].parse(input).providerId),
       "speech.cleanup.configure": (input: unknown) => cleanup.configure(requests["speech.cleanup.configure"].parse(input)),
       "speech.cleanup.run": (input: unknown, owner: string, signal: AbortSignal) =>

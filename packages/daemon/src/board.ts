@@ -5,6 +5,7 @@ import { mkdtemp, open as openFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { surfaceText } from "@agentboard2/protocol";
 import { setImmediate as yieldToDaemon } from "node:timers/promises";
 import type {
   AgentControls, AgentOption, AgentQuestion, ApprovalContext, ChatAttachment, Conversation, ConversationPage, DictationCleanupProvider, Message, Params, PermissionRequest, ProviderInfo, QueuedMessage, Results, ResumeHistoryDepth, ResumeSessionSource, ServerFrame, Snapshot, Task, TimelineItem,
@@ -179,7 +180,7 @@ export class Board {
         chatWorkspace: true, chatWorkspaceWrite: true, chatQueueActions: true, chatQueueEditReceipts: true,
         chatRewindReceipts: true, chatForkFromReply: true, chatCompaction: true, chatContextClear: true,
         chatResumeHistory: true, chatResumeScopes: true, chatResumeHostWide: true, chatResumePreview: true, chatResumeSummaries: true, chatResumeDepth: true, chatResumeActions: true, chatMessageOutline: true, chatFindOccurrences: true, chatFindOrdered: true, chatFindProse: true, chatFindFileEdits: true,
-        projectAssociations: true, projectRemoval: true, taskEditing: true, taskSettings: true, taskWorkspace: true, dictationVocabulary: true,
+        projectAssociations: true, projectRemoval: true, taskEditing: true, taskSettings: true, taskWorkspace: true, quickAsk: true, dictationVocabulary: true,
         hostDictation: supportsHostDictation, workspaceDocuments: true, workspaceFileLinks: true, workspaceNativePaths: true, workspaceDownload: true,
         chatImages: true, chatWorkers: true, chatLinkPreview: true, chatGitHubLinkPreview: true,
         remoteChatBrowser: this.remoteChatBrowser, remotePortPreview: this.remotePortPreview,
@@ -1129,7 +1130,24 @@ export class Board {
     });
   }
 
-  async dictationCleanupTarget(providerId: DictationCleanupProvider): Promise<DictationCleanupTarget | undefined> {
+  async quickAsk({ providerId, model, question }: Params<"quick.ask">, peer: AbortSignal) {
+    const signal = AbortSignal.any([peer, this.lifetime.signal, AbortSignal.timeout(150_000)]);
+    const target = await this.textTaskTarget(providerId);
+    if (!target) throw new Error("请在问答主机上安装并启用所选 Agent");
+    signal.throwIfAborted();
+    const cwd = await mkdtemp(join(tmpdir(), "agentboard2-ask-"));
+    try {
+      const answer = await target.run({ ...target.launch, cwd }, {
+        prompt: question, model, question: true,
+      }, () => !signal.aborted, signal);
+      if (!answer?.trim()) throw new Error("模型未返回回答，请检查主机上的账号和模型设置");
+      return answer.trim();
+    } finally {
+      await rm(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
+    }
+  }
+
+  async textTaskTarget(providerId: DictationCleanupProvider): Promise<DictationCleanupTarget | undefined> {
     const plugin = this.providers.get(providerId);
     if (!plugin) return;
     const provider = this.providerInfo(plugin);
@@ -2809,6 +2827,7 @@ export class Board {
       run.updateTimer = undefined;
       this.publish({ event: "conversation", data: this.conversation(taskId) });
     };
+    const surfaces = new Map<string, string>();
     const publishDraft = () => {
       run.updateTimer ??= setTimeout(flushDraft, 60);
     };
@@ -2912,6 +2931,22 @@ export class Board {
           return decision.promise;
         },
         controls: (controls) => { this.updateControls(taskId, controls); },
+        surface: (update) => {
+          if (this.stopping || run.cancelled || this.active.get(taskId) !== run) return;
+          const id = update.surface.surfaceId;
+          const key = surfaces.get(id);
+          const prior = key ? run.timeline.get(key) : undefined;
+          if (update.tool === "close_ui") {
+            if (!prior?.ui) return;
+            run.timeline.set(prior.id, { ...prior, ui: undefined, text: prior.ui.title + " · 已关闭" });
+          } else {
+            if (!key && surfaces.size >= 12 || update.tool === "update_ui" && !prior?.ui) return;
+            const row = prior || { ...message("system", ""), turnOrder: ++run.order };
+            surfaces.set(id, row.id);
+            run.timeline.set(row.id, { ...row, text: surfaceText(update.surface), ui: update.surface });
+          }
+          publishDraft();
+        },
         timeline: (item) => {
           const live = this.active.get(taskId) === run;
           if (this.stopping || !live && !item.worker && !item.workerId) return;

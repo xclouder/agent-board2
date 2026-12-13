@@ -1,6 +1,6 @@
 ---
 name: publish-agent-board
-description: Compile, publish and push AgentBoard2 releases. Include local work, sync origin/main, build Windows and signed Android packages, deploy changed Relay builds to Tencent Cloud when needed, then push main.
+description: Compile, publish and push AgentBoard2 releases. Include local work, sync origin/main, build Windows and signed Android packages, deploy changed Relay builds to Tencent Cloud when needed, then push main with verified version tags.
 ---
 
 # Publish AgentBoard2
@@ -27,7 +27,7 @@ Use this sequence for a full release. Honor narrower user requests such as build
 
 ## 4. Publish GitHub releases
 
-- Create `v<app-version>` and `android-v<app-version>` on the release SHA. The publisher verifies both remote tags. Push only these tags here with `git push --atomic origin refs/tags/v<app-version> refs/tags/android-v<app-version>`. Keep main unchanged until the final step. Never replace a conflicting tag.
+- Run `node .agents/skills/publish-agent-board/scripts/push-release.mjs tags <full-release-sha>`. The publisher requires both remote tags before upload. The script reads the committed app version, creates or reuses `v<app-version>` and `android-v<app-version>` on the release commit, and pushes only those tags. Stop on conflicts and never move an existing tag.
 - With `GH_TOKEN` or `GITHUB_TOKEN` set, run `node .agents/skills/publish-agent-board/scripts/publish-github.mjs`. Verify the Windows latest release, Android prerelease, asset lists and SHA-256 digests. An app-only release has three Windows files and one APK. A Relay release adds its tarball to the Windows release.
 
 ## 5. Deploy Relay when needed
@@ -35,7 +35,7 @@ Use this sequence for a full release. Honor narrower user requests such as build
 - Compare the deployed Tencent Cloud Relay version and artifact identity with the required release. Skip deployment when already current. For app-only releases leave the service running unless a missing required Relay update is confirmed. A health response alone does not identify a version.
 - For a required deployment use the configured Tencent Cloud Relay target and existing service manager. Verify the uploaded artifact checksum. Preserve the service configuration, group credentials and persistent data. Back up the current build and group file, replace the service using its existing deployment method, and never run two processes against the same group file. Verify the installed version, `/health`, `/ready`, host reconnection and a client round trip. On failure restore the previous working build, check recovery and report the partial release.
 
-## 6. Push main last
+## 6. Push main with the version tags
 
-- After publication and successful or skipped deployment, run `git push origin <release-sha>:refs/heads/main`. Verify main and both peeled tags resolve to the release SHA with `git ls-remote`. Report versions, download links, verification results, Relay deployment or skip reason, and push status.
+- After publication and successful or skipped deployment, run `node .agents/skills/publish-agent-board/scripts/push-release.mjs final <full-release-sha>`. This atomic push includes main and both version tags, even on retries. Only report success after the script verifies all three remote refs resolve to the release SHA. Report the tag names and SHA alongside versions, download links, artifact checks and Relay deployment status.
 - On retry resume at the failed step. Reuse the original version inputs, verified files, commit and tags. For a rejected final push, fetch main and reconcile without forcing or moving published tags. If integration changes published content, rebuild under a fresh version. Report outstanding steps explicitly.

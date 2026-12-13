@@ -48,7 +48,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
   setHistoryBrowserOpen(open: boolean): void;
   openProjectChat(machineKey: string, projectId: string, taskId: string): void;
   openProjectWorkspace(machineKey: string, projectId: string): void;
-  mobileActions: { back(): void; createTask(): void; openTodo(task: Task): void };
+  mobileActions: { back(): void; ask(): void; createTask(): void; openTodo(task: Task): void };
 }) {
   const key = `agentboard2:tabs:${machine.key}:${project.id}`;
   const layoutKey = `agentboard2:chat-layout:${machine.key}:${project.id}`;
@@ -602,6 +602,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
       {phoneLayout && !selected && <View style={styles.phoneHeader}>
         <ComposerIconButton icon="sidebar" phone label="机器与项目" onPress={mobileActions.back} />
         <Text accessibilityRole="header" numberOfLines={1} style={styles.phoneTitle}>{project.name}</Text>
+        <ComposerIconButton icon="question" phone label="快速问答" onPress={mobileActions.ask} />
         <ComposerIconButton icon="more" phone label="会话与任务" onPress={() => setPhoneProjectActions(true)} />
         <ComposerIconButton icon="plus" phone label="新建对话" onPress={() => setCreating(true)} />
       </View>}
@@ -637,7 +638,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
         { transform: [{ translateX: -(drawerWidth - width * 0.025) }, { scale: 0.91 }] }]]}>
         <ChatPane key={selected.id} machine={machine} fleet={fleet} task={selected}
           phoneNavigation={phoneLayout ? { workspace: project.name, tabs: openTabs.length, unread: openTabs.some(({ id }) => unread.has(id)), codeWrapChoices: codeWrapChoices.current,
-            back: mobileActions.back, openTabs: openPhoneTabs, switchTab: switchPhoneTab } : undefined}
+            back: mobileActions.back, ask: mobileActions.ask, openTabs: openPhoneTabs, switchTab: switchPhoneTab } : undefined}
           chooseCliHistory={(task) => setCliHistory({ task })} open={openChat} resumeHistory={setResumeHistory} />
       </View> : <View style={styles.empty}>
         <Text style={styles.emptyTitle}>打开一条对话</Text>

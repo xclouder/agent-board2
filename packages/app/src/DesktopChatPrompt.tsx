@@ -1,6 +1,7 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { Component, lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import type { AgentQuestion, PermissionRequest } from "@agentboard2/protocol";
 import { ChatMarkdown } from "./ChatTranscript";
+import { useAgentForms } from "./agentFormPreference";
 import { approvalKindLabel } from "./chatApprovalLabels";
 import { ComposerIcon } from "./ComposerIcons";
 import { palette, stageStyle } from "./ui";
@@ -11,6 +12,13 @@ type PromptState = { index: number; answers: Answers; typed: Record<string, stri
 const promptViews = new Map<string, PromptState>();
 const emptyView: PromptState = { index: 0, answers: {}, typed: {}, folded: false, details: false };
 const autoAdvanceMs = 200;
+const AgentForm = lazy(() => import("./AgentForm"));
+class FormBoundary extends Component<{ fallback(): void; children: ReactNode }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch() { this.props.fallback(); }
+  render() { return this.state.failed ? null : this.props.children; }
+}
 
 type PromptProps = {
   request: PermissionRequest;
@@ -36,6 +44,9 @@ export function DesktopChatPrompt({ request, paneId, memoryKey, disabled, active
   const textInput = useRef<HTMLTextAreaElement>(null);
   const advanceTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const question = request.kind === "question";
+  const [standard, setStandard] = useState(false);
+  const enabled = useAgentForms();
+  const formTitle = question && enabled && !standard && request.questions?.[0]?.formTitle;
   const questions: AgentQuestion[] = request.questions?.length ? request.questions : [{
     id: request.id, title: request.title, options: request.options, allowText: request.allowText,
   }];
@@ -148,10 +159,10 @@ export function DesktopChatPrompt({ request, paneId, memoryKey, disabled, active
     pick(option);
   });
   useEffect(() => {
-    if (!question || view.folded || locked) return;
+    if (!question || formTitle || view.folded || locked) return;
     document.addEventListener("keydown", keysOutsideCard);
     return () => document.removeEventListener("keydown", keysOutsideCard);
-  }, [question, view.folded, locked]);
+  }, [question, formTitle, view.folded, locked]);
 
   function keys(event: KeyboardEvent<HTMLDivElement>) {
     if (locked || event.defaultPrevented || event.repeat || event.nativeEvent.isComposing ||
@@ -203,6 +214,21 @@ export function DesktopChatPrompt({ request, paneId, memoryKey, disabled, active
       if (stops[next] === field) field?.setSelectionRange(field.value.length, field.value.length);
     }
   }
+
+  if (formTitle) return <div ref={card} role="group" aria-label={formTitle} tabIndex={-1} aria-busy={!!pending}
+    style={{ ...styles.card, maxHeight: "55vh" }} data-worker-prompt-focus={inWorkerSheet || undefined}>
+    <header style={styles.questionHeader}>
+      <ComposerIcon name="question" size={16} color={palette.accent} />
+      <div style={styles.title}>{formTitle}</div>
+      <button type="button" disabled={locked} style={styles.secondary} onClick={() => setStandard(true)}>逐题回答</button>
+      <IconButton name="close" label="停止任务" disabled={locked} onClick={cancel} />
+    </header>
+    <FormBoundary fallback={() => setStandard(true)}>
+      <Suspense fallback={<div style={header}>正在加载表单…</div>}>
+        <AgentForm questions={questions} disabled={locked} submit={values => void submit("answer", () => answer(values))} />
+      </Suspense>
+    </FormBoundary>
+  </div>;
 
   if (question && view.folded) return <div ref={card} role="group" aria-label="等待你的回答" style={styles.strip} onKeyDown={keys}>
     <button type="button" style={styles.stripButton} onClick={() => fold(false)} aria-expanded={false} aria-label={`展开提问，${title}`}

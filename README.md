@@ -24,6 +24,50 @@ CLI 输出 JSON。用 `npm run cli -- --help` 查看任务、对话和 Provider 
 
 从左侧选择项目进入会话页签。独立对话保存在项目的会话历史中。在「会话历史 → 导入 CLI 会话」选取当前工作区的原生对话，客户端会打开已有记录并沿用该会话继续。由内置终端发起的对话可以在终端退出后选取原生会话并切回原页签。全局看板跟踪四个任务阶段，启动任务后可以从卡片回到该任务的会话。在 Windows 按 `Ctrl+Shift+I` 唤回应用并快速创建待办，当前项目会自动选中。未关联项目的待办默认在主机数据目录下的 `task-workspace` 执行。启动前可以编辑项目、工作区和执行设置。
 
+## A2UI 表单和动态卡片
+
+在默认 Codex 会话的输入框旁选择回复方式。电脑和 Android 共用当前会话的设置，空闲时可以切换。新会话默认使用「自动选择」。
+
+| 回复方式 | 行为 |
+| --- | --- |
+| 普通回复 | 使用文字和 Markdown，屏蔽本轮新增的 A2UI 卡片和表单。正常的权限审批和 Codex 原生提问仍然可用。 |
+| 自动选择 | 简单问题直接回答，需要收集参数或展示数据时由模型决定是否使用表单或图表。 |
+| 交互式 UI | 优先用卡片、表格、图表展示结果，需要选择时优先用表单。工具不可用时仍可用文字回答。 |
+
+例如，选择「交互式 UI」后直接输入：
+
+> 帮我配置一次构建。平台可以选 Android 或 PC，分支由我填，模块可以多选。确认后只展示配置，不执行构建。
+
+AgentBoard2 通过 Codex 的应用上下文传递偏好，原始消息保持不变。默认通过进程参数注册本地 MCP 服务 `agentboard2_ui`，不修改全局 Codex 配置。自定义 Codex 启动参数时，如果命令支持追加 `-c`，可在 Provider 环境变量中设置 `AGENTBOARD2_A2UI=1` 启用。需要支持 `turn/start.additionalContext` 的 Codex 版本。
+
+### 工具接口
+
+工具参数示例：
+
+```json
+{"title":"构建参数","fields":[{"id":"platform","label":"平台","options":["Android","PC"]},{"id":"branch","label":"分支"},{"id":"modules","label":"模块","options":["引擎","资源"],"multiple":true}]}
+```
+
+每次接受 1–12 个字段，字段 ID 以英文字母开头，后续可用字母、数字和下划线。文本、单选必填。选项为 2–20 个不同的字符串。多选返回数组，允许空选，可用于从已知文件列表中选择路径。桌面端用官方 A2UI 渲染器，Android 原生支持同一份 A2UI 1.0 表单描述中的 TextField、ChoicePicker 和 CheckBox。逐题模式将多选拆成多个是非题。请勿填写凭据。命令和文件审批仍走原有流程。
+
+在主会话使用 `show_ui` 展示以下卡片。每次 `update_ui` 使用同一 surfaceId 提交完整快照。运行中按工具调用逐次刷新，结束后最后一版随对话保存。调用 `close_ui` 并传入 `{"surfaceId":"build"}` 可将卡片收为关闭记录。每轮最多 12 张，ID 仅在本轮生效，历史卡片不会重新触发操作。
+
+```json
+{
+  "surfaceId":"build","title":"构建概览",
+  "components":[
+    {"component":"Text","text":"等待选择构建模块"},
+    {"component":"Progress","label":"准备进度","percent":20},
+    {"component":"Metric","label":"缓存命中率","value":"78%"},
+    {"component":"BarChart","label":"耗时","unit":"s","points":[{"label":"引擎","value":12},{"label":"资源","value":5}]},
+    {"component":"Table","columns":["模块","耗时"],"rows":[["引擎","12"],["资源","5"]]},
+    {"component":"Diff","label":"查看配置变更","patch":"-cache=false\n+cache=true"}
+  ]
+}
+```
+
+卡片使用 AgentBoard2 自定义组件，每张最多 16 个组件、序列化后最多 16384 个字符。可点击表头排序，展开 Diff 查看内容。卡片只显示数据，需用户决策时配合 `request_ui_input`。桌面端在「聊天设置」、Android 在会话菜单可关闭「A2UI 交互界面」，显示文本摘要并逐题回答。也可在当前表单选择「逐题回答」。切换模式可能丢失未提交内容。历史记录保留已提交的问答。若要禁用工具注册，启动 daemon 前设置环境变量 `AGENTBOARD2_A2UI=0`。自定义启动参数的 Provider 不自动注册工具。
+
 ## Android
 
 在配置好 Android SDK 和 JDK 的机器上运行 `npm run build:android`，得到 `artifacts/AgentBoard2-android-<版本>.apk`。默认同时包含 arm64-v8a 和 x86_64，支持主流 Android 真机和 x86_64 模拟器。开发构建使用调试证书。发布构建通过 `AGENTBOARD2_ANDROID_KEYSTORE`、`AGENTBOARD2_ANDROID_STORE_PASSWORD` 和 `AGENTBOARD2_ANDROID_KEY_ALIAS` 指定签名凭据。后续发布使用同一签名，并递增 `packages/app/app.json` 的 Android `versionCode`。
