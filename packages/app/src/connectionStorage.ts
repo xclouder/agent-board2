@@ -28,7 +28,7 @@ export interface DesktopBridge {
   )) => void): () => void;
   workspaceNativeFile?(request: { hostId: string; taskId: string; path: string; action: "open" | "reveal" | "prefer-editor" }): Promise<boolean>;
   workspaceDownload?: WorkspaceDownload;
-  update(action: "status" | "check" | "download" | "install"): Promise<UpdateState | undefined>;
+  update(action: "status" | "check" | "install"): Promise<UpdateState | undefined>;
   onNewTask(listener: () => void): () => void;
   onUpdate(listener: (state: UpdateState) => void): () => void;
 }

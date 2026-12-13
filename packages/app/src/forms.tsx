@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
-import type { Params, Project, Results, Task } from "@agentboard2/protocol";
+import { internalTaskProjectId, type Params, type Project, type Results, type Task } from "@agentboard2/protocol";
 import type { Machine } from "./useFleet";
 import { desktopBridge } from "./connectionStorage";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
@@ -36,10 +36,10 @@ export function preferredProvider(machine: Machine) {
 
 export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, onEdit?: () => void) {
   const providers = machine?.snapshot?.providers.filter(canChat) ?? [];
-  const [provider, setProvider] = useState(task?.providerId);
+  const [provider, setProvider] = useState(task?.providerId ?? task?.execution?.providerId);
   const providerId = providers.find(({ id }) => id === provider)?.id ?? (machine && preferredProvider(machine)?.id);
-  const [model, setModel] = useState(task?.selectedOptions?.model);
-  const [effort, setEffort] = useState(task?.selectedOptions?.effort);
+  const [model, setModel] = useState(task?.selectedOptions?.model ?? task?.execution?.model ?? undefined);
+  const [effort, setEffort] = useState(task?.selectedOptions?.effort ?? task?.execution?.effort ?? undefined);
   const [fast, setFast] = useState(task?.selectedOptions?.speed === "priority");
   const [catalog, setCatalog] = useState<Results["provider.models"]>();
   const [error, setError] = useState<string>();
@@ -113,19 +113,21 @@ export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, o
   return { execution, fields, reset };
 }
 
-export function BoardForm({ kind, fleet, machine: requested, project, close, pairingLink, openChat }: {
-  kind: FormName; fleet: Fleet; machine?: Machine; project?: Project; close(): void; pairingLink?: string; openChat(machine: string, task: Task): void;
+export function BoardForm({ kind, fleet, machine: requested, project, task: draft, close, pairingLink, openChat }: {
+  kind: FormName; fleet: Fleet; machine?: Machine; project?: Project; task?: Task; close(): void; pairingLink?: string; openChat(machine: string, task: Task): void;
 }) {
   const online = fleet.machines.filter((machine) => machine.status === "online");
-  const [key, setKey] = useState((requested?.status === "online" ? requested : online[0])?.key ?? "");
+  const [key, setKey] = useState((draft || requested?.status === "online" ? requested : online[0])?.key ?? "");
   const machine = online.find((item) => item.key === key);
-  const [projectId, setProjectId] = useState(project?.id ?? "");
+  const [projectId, setProjectId] = useState(draft?.projectId ?? project?.id ?? "");
   const [picking, setPicking] = useState(false);
   const projects = machine?.snapshot?.projects ?? [];
-  const selectedProject = projectId ? projects.find((item) => item.id === projectId) : projects[0];
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [path, setPath] = useState("");
+  const supportsWorkspace = machine?.snapshot?.capabilities?.taskWorkspace;
+  const selectedProject = projectId ? projects.find((item) => item.id === projectId) : supportsWorkspace ? undefined : projects[0];
+  const unassigned = supportsWorkspace && (!projectId || projectId === internalTaskProjectId);
+  const [title, setTitle] = useState(draft?.title ?? "");
+  const [body, setBody] = useState(draft?.description ?? "");
+  const [path, setPath] = useState(draft && selectedProject && draft.cwd !== selectedProject.path ? draft.cwd : "");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -133,16 +135,16 @@ export function BoardForm({ kind, fleet, machine: requested, project, close, pai
   const [edited, setEdited] = useState(false);
   const [confirmExit, setConfirmExit] = useState(false);
   const markEdited = () => setEdited(true);
-  const { fields, execution, reset } = useTaskExecution(fleet, configured ? machine : undefined, undefined, markEdited);
+  const { fields, execution, reset } = useTaskExecution(fleet, configured ? machine : undefined, draft, markEdited);
 
   function requestClose() {
     if (busy) return;
-    if (kind === "task" && edited) setConfirmExit(true);
+    if (kind === "task" && !draft && edited) setConfirmExit(true);
     else close();
   }
 
-  const canSave = !busy && !!selectedProject && !!body.trim();
-  const labels = { task: "新建任务", project: "添加项目", relay: "连接远程机器" };
+  const canSave = !busy && !!machine && (!!selectedProject || unassigned) && !!body.trim();
+  const labels = { task: draft ? "编辑任务" : "新建任务", project: "添加项目", relay: "连接远程机器" };
 
   async function run(action: () => Promise<unknown> | unknown) {
     setBusy(true);
@@ -172,11 +174,14 @@ export function BoardForm({ kind, fleet, machine: requested, project, close, pai
     : <Text style={style.hint}>连接机器后可以在这里配置项目、任务和 Provider。</Text>;
 
   async function save(start: boolean) {
-    if (!machine || !selectedProject || (start && !execution)) return;
+    if (!machine || !canSave || (start && !execution)) return;
     const client = fleet.clientFor(key);
     const supported = machine.snapshot?.capabilities?.taskSettings;
-    const task = await client.call("task.create", {
-      projectId: selectedProject.id, title: title.trim() || (supported ? undefined : Array.from(body.trim()).slice(0, 70).join("")),
+    const task = draft ? await client.call("task.update", {
+      taskId: draft.id, title, description: body, projectId: selectedProject?.id ?? null,
+      cwd: path.trim() || null, execution: configured ? execution : undefined,
+    }) : await client.call("task.create", {
+      projectId: selectedProject?.id, title: title.trim() || (supported ? undefined : Array.from(body.trim()).slice(0, 70).join("")),
       description: body, cwd: path.trim() || undefined, execution: supported ? execution : undefined,
     });
     if (start && execution) {
@@ -184,7 +189,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, close, pai
         openChat(key, await client.call("task.start", { taskId: task.id, ...execution }));
       } catch (failure) {
         setEdited(false);
-        setBody("");
+        if (!draft) setBody("");
         throw new Error(`任务已加入待办，请在看板查看。启动失败：${failure instanceof Error ? failure.message : failure}`);
       }
     }
@@ -203,7 +208,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, close, pai
       {kind === "task" && <>
         <View style={style.section}>
           <Text style={style.heading}>点子</Text>
-          <Field label="任务详情" value={body} onChange={(value) => { markEdited(); setBody(value); }} multiline autoFocus={!expanded} placeholder="想做什么？希望得到什么结果？" />
+          <Field label={draft ? "任务描述" : "任务详情"} value={body} onChange={(value) => { markEdited(); setBody(value); }} multiline autoFocus={!expanded} placeholder="想做什么？希望得到什么结果？" />
           <Field label="任务标记（可选）" value={title} onChange={(value) => { markEdited(); setTitle(value); }} placeholder="留空将在执行时根据详情生成" />
         </View>
         <View style={style.section}>
@@ -214,14 +219,15 @@ export function BoardForm({ kind, fleet, machine: requested, project, close, pai
           </Pressable>
           {expanded && <>
             <Text style={style.choiceLabel}>机器</Text>
-            {machines}
+            {draft ? <Text style={style.hint}>{machine?.name}</Text> : machines}
             <Text style={style.choiceLabel}>工程</Text>
             {machine && <ProjectRow label="选择项目" project={selectedProject} onPress={() => setPicking(true)} />}
+            {supportsWorkspace && selectedProject && <Button onPress={() => { markEdited(); setProjectId(""); setPath(""); }}>取消关联项目</Button>}
             {machine && fields}
-            <Field label="已有 Git worktree（可选）" value={path} onChange={(value) => { markEdited(); setPath(value); }} placeholder="默认使用项目目录" />
+            {selectedProject && <Field label="已有 Git worktree（可选）" value={path} onChange={(value) => { markEdited(); setPath(value); }} placeholder="默认使用项目目录" />}
           </>}
         </View>
-        {!selectedProject && <Text style={style.hint}>请在执行设置中选择或新建项目。</Text>}
+        {!selectedProject && <Text style={style.hint}>{unassigned ? "未关联项目，启动后使用主机的默认任务目录。" : "请在执行设置中选择或新建项目。"}</Text>}
       </>}
       {kind === "project" && machine && <>
         <Field label="项目目录" value={path} onChange={setPath} placeholder="输入所选机器上的目录路径" />
@@ -249,7 +255,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, close, pai
       <ErrorText error={error} />
     </ScrollView>
     {kind === "task" && <View style={style.actions}>
-      <Button kind={expanded ? "secondary" : "primary"} disabled={!canSave} onPress={() => void run(() => save(false))}>加入待办</Button>
+      <Button kind={expanded ? "secondary" : "primary"} disabled={!canSave} onPress={() => void run(() => save(false))}>{draft ? "保存修改" : "加入待办"}</Button>
       {expanded && <Button kind="primary" disabled={!canSave || !execution} onPress={() => void run(() => save(true))}>启动任务</Button>}
     </View>}
     {confirmExit && <Dialog confirmation title="放弃新建任务？" close={() => setConfirmExit(false)}>

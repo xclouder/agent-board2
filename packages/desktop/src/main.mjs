@@ -287,7 +287,7 @@ if (ownsInstance) void app.whenReady().then(() => {
     catch (error) { installingUpdate = false; throw error; }
   });
   const updateMethods = new Map([
-    ["status", updates.status], ["check", updates.check], ["download", updates.download], ["install", updates.install],
+    ["status", updates.status], ["check", updates.check], ["install", updates.install],
   ]);
   ipcMain.handle("agentboard2:update", (event, action) => {
     assertRenderer(event);

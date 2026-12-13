@@ -22,7 +22,7 @@ npm run cli -- project add /path/to/repo --name "My project"
 
 CLI 输出 JSON。用 `npm run cli -- --help` 查看任务、对话和 Provider 命令。运行 `npm run package:desktop` 构建 Windows x64 安装器，产物放在 `packages/desktop/release/<版本>/`。
 
-从左侧选择项目进入会话页签。独立对话保存在项目的会话历史中。在「会话历史 → 导入 CLI 会话」选取当前工作区的原生对话，客户端会打开已有记录并沿用该会话继续。由内置终端发起的对话可以在终端退出后选取原生会话并切回原页签。全局看板跟踪四个任务阶段，启动任务后可以从卡片回到该任务的会话。在 Windows 按 `Ctrl+Shift+I` 唤回应用并快速创建待办，当前项目会自动选中。
+从左侧选择项目进入会话页签。独立对话保存在项目的会话历史中。在「会话历史 → 导入 CLI 会话」选取当前工作区的原生对话，客户端会打开已有记录并沿用该会话继续。由内置终端发起的对话可以在终端退出后选取原生会话并切回原页签。全局看板跟踪四个任务阶段，启动任务后可以从卡片回到该任务的会话。在 Windows 按 `Ctrl+Shift+I` 唤回应用并快速创建待办，当前项目会自动选中。未关联项目的待办默认在主机数据目录下的 `task-workspace` 执行。启动前可以编辑项目、工作区和执行设置。
 
 ## Android
 
@@ -74,7 +74,7 @@ Windows 安装器包含本机 daemon。应用按内置 daemon 的构建校验连
 
 ## 应用更新
 
-「设置 → 应用更新」可手动检查。Windows 读取 GitHub 上 `v<版本>` 的正式发行记录，下载并验证安装包后重启安装。将安装器、同名 `.blockmap` 和 `latest.yml` 放在同一发行记录。Android 从 `android-v<版本>` 下载 APK，下载完成后打开 Android 系统安装界面。首次安装时，系统可能要求允许 AgentBoard2 安装应用。将 Android 发行记录标记为预发行可以让仓库首页继续显示常规桌面版本。
+「设置 → 应用更新」可手动检查。Windows 和 Android 检测到新版本后会在后台下载安装包，完成后提示用户确认安装。Windows 读取 GitHub 上 `v<版本>` 的正式发行记录，下载并验证安装包后重启安装。将安装器、同名 `.blockmap` 和 `latest.yml` 放在同一发行记录。Android 从 `android-v<版本>` 下载 APK，点击「安装更新」打开 Android 系统安装界面。首次安装时，系统可能要求允许 AgentBoard2 安装应用。将 Android 发行记录标记为预发行可以让仓库首页继续显示常规桌面版本。
 
 ## 验证
 

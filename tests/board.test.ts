@@ -69,6 +69,43 @@ test("generates the task mark from the latest brief and sends the saved model, e
   });
 });
 
+test("moves an unassigned draft between workspaces and starts with saved settings", async () => {
+  const home = scratch();
+  const daemon = await start({ home });
+  const client = await connect(daemon.connection.direct);
+  const providerId = "codex";
+  await client.call("provider.set", { providerId, config: {
+    command: process.execPath, args: [fixture, providerId], env: { FIXTURE_TASK_OPTIONS: "1" },
+  } });
+  const project = await client.call("project.add", { path: scratch() });
+  const draft = await client.call("task.create", { description: "Quick note" });
+  const taskId = draft.id;
+  expect(draft.cwd).toBe(join(home, "task-workspace"));
+  await expect(client.call("project.remove", { projectId: draft.projectId })).rejects.toThrow("项目不存在");
+  expect((await client.call("board.get", {})).projects).toEqual([project]);
+  await expect(client.call("task.start", { taskId })).rejects.toThrow("请先完成执行设置");
+  const details = { taskId, description: "Submit a configured task" };
+  const assigned = await client.call("task.update", { ...details, projectId: project.id });
+  expect(assigned.cwd).toBe(project.path);
+  await expect(client.call("task.update", { ...details, projectId: null, cwd: project.path })).rejects.toThrow("选择项目");
+  const catalog = await client.call("task.options", { providerId, model: "fixture-alternate" });
+  expect(catalog.effort?.choices).toEqual([{ id: "low", label: "low" }]);
+  await client.call("task.update", { ...details, execution: { providerId, model: "fixture-alternate", effort: "high" } });
+  await expect(client.call("task.start", { taskId })).rejects.toThrow("推理强度不可用");
+  const updated = await client.call("task.update", { ...details, projectId: null,
+    execution: { providerId, model: "fixture-alternate", effort: "low" } });
+  expect(updated.cwd).toBe(draft.cwd);
+  const started = await client.call("task.start", { taskId });
+  expect(started.title).toBe(details.description);
+  await waitTask(client, taskId, "review");
+  expect(JSON.parse(readFileSync(join(draft.cwd, ".task-options"), "utf8"))).toMatchObject({
+    model: "fixture-alternate", effort: "low",
+  });
+  await expect(client.call("task.update", { ...details, projectId: project.id })).rejects.toThrow("仅待办任务");
+  await client.call("task.delete", { taskId });
+  expect((await client.call("board.get", {})).tasks).toEqual([]);
+});
+
 test("edits and deletes board tasks while protecting live execution and standalone chats", async () => {
   const home = scratch();
   const daemon = await start({ home });

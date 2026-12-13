@@ -192,7 +192,7 @@ export class BoardClient {
       method === "chat.adopt" || method === "chat.history" || method === "chat.resume.workspaces" || method === "chat.resume.nativeSearch" ? 90_000 :
       method.startsWith("chat.resume.handoff") ? 45_000 :
       method === "chat.workspace.commit" || method === "chat.workspace.stage" || method === "chat.workspace.switchBranch" ? 90_000 :
-      method === "provider.detect" || method === "provider.models" || method === "chat.switchProvider" || method === "chat.history" ||
+      method === "provider.detect" || method === "provider.models" || method === "task.options" || method === "task.start" || method === "chat.switchProvider" || method === "chat.history" ||
         method.startsWith("chat.workspace.pr.") ? 60_000 : 20_000);
     this.pending.set(id, {
       resolve: (value) => {

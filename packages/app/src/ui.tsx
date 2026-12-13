@@ -1,6 +1,6 @@
-import type { ReactNode, Ref } from "react";
+import { useEffect, useRef, type ReactNode, type Ref } from "react";
 import {
-  ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type TextInputProps, type ViewStyle,
+  AccessibilityInfo, ActivityIndicator, Animated, Easing, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type TextInputProps, type ViewStyle,
 } from "react-native";
 import type { Stage, Task } from "@agentboard2/protocol";
 
@@ -108,13 +108,38 @@ export function ErrorText({ error }: { error?: string }) {
 }
 
 export function Pending({ label = "Agent 正在处理" }: { label?: string }) {
-  return <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
-    <ActivityIndicator size="small" color={palette.accent} />
-    <Text style={styles.label}>{label}</Text>
+  const opacity = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    let cancelled = false;
+    const timing = (toValue: number) => Animated.timing(opacity, {
+      toValue, duration: 800, easing: Easing.inOut(Easing.ease), useNativeDriver: Platform.OS !== "web", isInteraction: false,
+    });
+    const pulse = Animated.loop(Animated.sequence([timing(0.72), timing(1)]));
+    const update = (reduceMotion: boolean) => {
+      if (cancelled) return;
+      pulse.stop();
+      pulse.reset();
+      if (!reduceMotion) pulse.start();
+    };
+    void AccessibilityInfo.isReduceMotionEnabled().then(update, () => {});
+    const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", update);
+    return () => {
+      cancelled = true;
+      subscription?.remove();
+      pulse.stop();
+    };
+  }, [opacity]);
+
+  return <View style={styles.pending}>
+    <ActivityIndicator size="small" color={palette.accent} accessibilityLabel="处理中" />
+    <Animated.Text style={[styles.label, styles.pendingLabel, { opacity }]}>{label}</Animated.Text>
   </View>;
 }
 
 export const styles = StyleSheet.create({
+  pending: { flexDirection: "row", gap: 8, alignItems: "center" },
+  pendingLabel: { color: palette.ink },
   button: { borderWidth: 1, borderRadius: 8, minHeight: 36, paddingHorizontal: 12, alignItems: "center", justifyContent: "center" },
   primary: { backgroundColor: palette.accent, borderColor: palette.accent },
   secondary: { backgroundColor: palette.paper, borderColor: palette.edge },

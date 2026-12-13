@@ -3,7 +3,7 @@ import { copyChatText } from "./chatWorkspaceClipboard";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AppState, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import type { NativeConversation, Project, Task } from "@agentboard2/protocol";
+import { internalTaskProjectId, type NativeConversation, type Project, type Task } from "@agentboard2/protocol";
 import { reconcileChats, syncDesktopTabs, syncPhoneTabs, type ChatReceipts, type PhoneTabs as Tabs } from "./chatTabSync";
 import { ChatPane } from "./ChatPane";
 import { ChatSplitLanding } from "./ChatSplitLanding";
@@ -48,7 +48,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
   setHistoryBrowserOpen(open: boolean): void;
   openProjectChat(machineKey: string, projectId: string, taskId: string): void;
   openProjectWorkspace(machineKey: string, projectId: string): void;
-  mobileActions: { back(): void; createTask(): void };
+  mobileActions: { back(): void; createTask(): void; openTodo(task: Task): void };
 }) {
   const key = `agentboard2:tabs:${machine.key}:${project.id}`;
   const layoutKey = `agentboard2:chat-layout:${machine.key}:${project.id}`;
@@ -89,6 +89,11 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
   const [creating, setCreating] = useState(false);
   const [creatingIn, setCreatingIn] = useState<ChatGroup>();
   const [composerFocus, setComposerFocus] = useState<{ taskId: string; complete(): void }>();
+  const todo = machine.snapshot?.tasks.filter((task) => task.projectId === project.id && task.stage === "todo") ?? [];
+  const [showTodo, setShowTodo] = useState(false);
+  const todoButton = todo.length > 0 && <Button onPress={() => { setPhoneProjectActions(false); setShowTodo(true); }}>
+    待办 {todo.length}
+  </Button>;
   const [locationsOpen, setLocationsOpen] = useState(false);
   const [resumeHistory, setResumeHistory] = useState<ResumeHistoryRequest & { groupId?: string }>();
   const [phoneTabsOpen, setPhoneTabsOpen] = useState(false);
@@ -229,7 +234,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
     setTabs((current) => newTab(current, next.id));
   }
   const launchable = usable.filter(canChat);
-  const canManageLocations = fleet.machines.some(({ snapshot }) => snapshot?.capabilities?.projectAssociations);
+  const canManageLocations = project.id !== internalTaskProjectId && fleet.machines.some(({ snapshot }) => snapshot?.capabilities?.projectAssociations);
   const activeProviderId = (launchable.find(({ id }) => id === provider) ?? preferredProvider(machine))?.id;
 
   function workspaceOpener(path: string, groupId: string) {
@@ -530,6 +535,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
       resize={(id, ratio) => setLayout((current) => resizeChatSplit(current, id, ratio))}
       leading={compact && <ComposerIconButton compact icon="sidebar" label="机器与项目" onPress={mobileActions.back} />}
       actions={<>
+        {todoButton}
         {canManageLocations && <ComposerIconButton compact icon="computer" label="项目位置" onPress={() => setLocationsOpen(true)} />}
         {(!inlineHistory || !historyBrowserOpen) && historyIcon}
         <ComposerIconButton compact icon="taskAdd" label="新建任务" onPress={mobileActions.createTask} />
@@ -607,6 +613,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
           </View>
           {canManageLocations && <ComposerIconButton icon="computer" label="项目位置" onPress={() => setLocationsOpen(true)} />}
           {(!inlineHistory || !historyBrowserOpen) && historyIcon}
+          {todoButton}
           <Button kind="primary" onPress={() => setCreating(true)}>＋ 对话</Button>
         </View>
         <View style={styles.tabs}>
@@ -693,7 +700,16 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
       </SafeAreaView>
       </View>
     </Modal>}
+    {showTodo && <Dialog title="项目待办" close={() => setShowTodo(false)}>
+      <ScrollView style={{ maxHeight: 330 }}>
+        {todo.map((task) => <Pressable accessibilityRole="button" key={task.id} style={styles.historyRow}
+          onPress={() => { setShowTodo(false); mobileActions.openTodo(task); }}>
+          <Text style={styles.label} numberOfLines={2}>{task.title || task.description}</Text>
+        </Pressable>)}
+      </ScrollView>
+    </Dialog>}
     {phoneProjectActions && <AndroidChatSheet title="项目操作" close={() => setPhoneProjectActions(false)}>
+      {todoButton}
       <Button kind="ghost" onPress={() => { setPhoneProjectActions(false); setHistoryBrowserOpen(true); }}>会话历史</Button>
       {canManageLocations && <Button kind="ghost" onPress={() => { setPhoneProjectActions(false); setLocationsOpen(true); }}>项目位置</Button>}
       <Button kind="ghost" onPress={() => { setPhoneProjectActions(false); mobileActions.createTask(); }}>新建任务</Button>
