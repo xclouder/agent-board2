@@ -172,6 +172,7 @@ test("multiplexes large encrypted pages and isolates concurrent media reads", as
   try {
     expect((await client.connect()).rpc?.relayMux).toBeUndefined();
     const project = await client.call("project.add", { name: "Mux", path });
+    const card = await client.call("task.create", { projectId: project.id, description: "before" });
     const { id: taskId } = await client.call("chat.create", { projectId: project.id, providerId: "codex" });
     client.close();
     await daemon.close();
@@ -186,7 +187,13 @@ test("multiplexes large encrypted pages and isolates concurrent media reads", as
     daemon = await startDaemon({ home, port: 0, relay: process.env.AGENTBOARD2_TEST_RELAY! });
     const connection = daemon.connection.pairing!.connection;
     let sockets = 0;
-    client = new BoardClient(connection, {}, (url) => { sockets++; return makeSocket(url); });
+    const changes: string[] = [];
+    client = new BoardClient(connection, {
+      board: (snapshot) => {
+        const value = snapshot.tasks.find((task) => task.id === card.id)?.description ?? "deleted";
+        if (value !== changes.at(-1)) changes.push(value);
+      },
+    }, (url) => { sockets++; return makeSocket(url); });
     expect((await client.connect()).rpc?.relayMux).toBe(1);
     const start = Date.now();
     const order: string[] = [];
@@ -204,7 +211,18 @@ test("multiplexes large encrypted pages and isolates concurrent media reads", as
       order.push("workers");
       return Date.now() - sent;
     };
-    const [sizes, latency] = await Promise.all([Promise.all(pages), workers()]);
+    const editAndDelete = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const sent = Date.now();
+      await client.call("task.update", { taskId: card.id, description: "after" });
+      const edited = Date.now();
+      await client.call("task.delete", { taskId: card.id });
+      await expect.poll(() => changes.at(-1)).toBe("deleted");
+      console.log({ editMs: edited - sent, deleteAndRefreshMs: Date.now() - edited });
+      expect(changes.slice(-2)).toEqual(["after", "deleted"]);
+      expect(order).not.toContain("page");
+    };
+    const [sizes, latency] = await Promise.all([Promise.all(pages), workers(), editAndDelete()]);
     console.log({ sizes, latency, elapsed: Date.now() - start });
     expect(order[0]).toBe("workers");
     expect(Math.min(...sizes)).toBeGreaterThan(100000);

@@ -339,7 +339,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       const enqueue = (frame: ServerFrame, method?: string): void => {
         if (socket.readyState !== 1) return;
         const value = JSON.stringify(frame);
-        if (mux) return mux.send(value, "id" in frame ? frame.id : undefined, method);
+        if (mux) {
+          if ("id" in frame) return mux.send(value, frame.id, method);
+          return mux.send(value, undefined, frame.event);
+        }
         const bytes = Buffer.byteLength(value);
         if (queuedBytes + bytes > 64 * 1024 * 1024) {
           socket.terminate();

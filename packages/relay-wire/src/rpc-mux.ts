@@ -5,13 +5,39 @@ const chunk = 32 * 1024;
 const header = 12;
 const maxBytes = 64 * 1024 * 1024;
 const events = 0xffffffff;
-const controls = new Set(["task.message", "chat.send", "chat.send.status", "chat.queue.send", "task.cancel",
-  "task.permission", "chat.question", "chat.worker.respond", "chat.worker.stop"]);
+// Board deltas are ordered relative to other board deltas, not chat pages.
+// Older receivers already reassemble by id and dispatch by the JSON envelope.
+const boardEvents = events - 1;
+
+// Explicit user actions only. Polling, discovery, previews, audio chunks and
+// history reads must not consume the credits reserved for interactive traffic.
+const controls = new Set([
+  "task.create", "task.update", "task.delete", "task.start", "task.message", "task.cancel", "task.finish", "task.permission",
+  "project.create", "project.add", "project.remove", "project.associate", "project.setParent", "project.dictation.terms",
+  "chat.create", "chat.rename", "chat.archive", "chat.fork", "chat.rewind", "chat.continue", "chat.adopt",
+  "chat.handoff", "chat.resume.handoff", "chat.switchProvider", "chat.option", "chat.approval", "chat.goal",
+  "chat.send", "chat.send.status", "chat.question", "chat.worker.respond", "chat.worker.stop", "quick.ask",
+  "chat.queue.send", "chat.queue.resume", "chat.queue.edit", "chat.queue.editLease", "chat.queue.editStatus",
+  "chat.queue.move", "chat.queue.remove", "chat.quick.save", "chat.quick.remove", "chat.quick.run",
+  "chat.terminal.open", "chat.terminal.input", "chat.terminal.close", "chat.terminal.newChat",
+  "chat.resume.nativeSearch.cancel", "chat.resume.search.configure", "chat.workspace.search.cancel",
+  "chat.workspace.save", "chat.workspace.createEntry", "chat.workspace.stage", "chat.workspace.commit",
+  "chat.workspace.push", "chat.workspace.switchBranch", "chat.workspace.pr.ask", "chat.workspace.pr.fileViewed",
+  "chat.workspace.pr.discussion", "chat.workspace.pr.lineComment",
+  "chat.workspace.review.save", "chat.workspace.review.remove", "chat.workspace.review.send",
+  "speech.record.start", "speech.record.finish", "speech.record.cancel", "speech.cleanup.cancel",
+  "speech.configure", "speech.cleanup.configure", "provider.set", "provider.default", "provider.defaults",
+  "provider.environment", "provider.account.add", "provider.account.select", "provider.account.remove", "provider.account.rename",
+  "provider.antigravity.configure", "provider.antigravity.login", "provider.antigravity.answer", "provider.antigravity.cancel",
+  "relay.group.create", "relay.group.join", "relay.group.leave",
+]);
 
 type Stream = { id: number; bytes: Uint8Array; offset: number };
 
 export class RpcMux {
   private urgent: Stream[] = [];
+  private boards: Stream[] = [];
+  private interactiveBulk: Stream[] = [];
   private small: Stream[] = [];
   private bulk: Stream[] = [];
   private pushes: Stream[] = [];
@@ -34,13 +60,15 @@ export class RpcMux {
   send(text: string, id?: number, method?: string) {
     if (this.stopped) return;
     const bytes = new TextEncoder().encode(text);
-    if (!bytes.length || (id !== undefined && (!Number.isSafeInteger(id) || id < 0 || id >= events)) ||
+    if (!bytes.length || (id !== undefined && (!Number.isSafeInteger(id) || id < 0 || id >= boardEvents)) ||
         this.queued + bytes.length > maxBytes) return this.fail();
-    const stream = { id: id ?? events, bytes, offset: 0 };
+    const board = id === undefined && (method === "board.delta" || method === "board");
+    const stream = { id: id ?? (board ? boardEvents : events), bytes, offset: 0 };
     this.queued += bytes.length;
-    const queue = id === undefined ? this.pushes : bytes.length > chunk ? this.bulk :
-      method && controls.has(method) ? this.urgent : this.small;
-    queue.push(stream);
+    if (board) this.boards.push(stream);
+    else if (id === undefined) this.pushes.push(stream);
+    else if (method && controls.has(method)) (bytes.length > chunk ? this.interactiveBulk : this.urgent).push(stream);
+    else (bytes.length > chunk ? this.bulk : this.small).push(stream);
     this.pump();
   }
 
@@ -48,28 +76,36 @@ export class RpcMux {
   // Unlike bufferedAmount, these credits cover the hop beyond the Relay too.
   private next() {
     const count = this.pending.length;
-    if (count < 8 && this.urgent.length) return this.urgent.shift();
-    if (count < 6 && this.small.length) return this.small.shift();
+    if (count < 8 && this.urgent.length) return this.urgent;
+    const board = this.boards[0];
+    if (count < 7 && board && board.bytes.length <= chunk) return this.boards;
+    // Allow one extra fragment for long edits/attachments, never a whole
+    // upload. Leave room for short actions such as stop and permission.
+    if (count < this.window + 1 && (board || this.interactiveBulk.length)) {
+      return board ? this.boards : this.interactiveBulk;
+    }
+    if (count < 6 && this.small.length) return this.small;
     // Small event bursts can pipeline too, but must stay in publication order.
     const push = this.pushes[0];
     if (count < 3 && push && push.bytes.length <= chunk && (this.preferPush || !this.bulk.length)) {
       this.preferPush = false;
-      return push;
+      return this.pushes;
     }
     if (count >= this.window) return;
     // Deltas must remain in order. Independent requests can interleave.
     if (this.pushes.length && (this.preferPush || !this.bulk.length)) {
       this.preferPush = false;
-      return this.pushes[0];
+      return this.pushes;
     }
     this.preferPush = true;
-    return this.bulk.shift();
+    return this.bulk;
   }
 
   private pump() {
     if (this.writing || this.stopped) return;
-    const stream = this.next();
-    if (!stream) return;
+    const queue = this.next();
+    if (!queue?.length) return;
+    const stream = queue[0];
     const { id, bytes, offset } = stream;
     const part = bytes.subarray(offset, offset + chunk);
     const packet = new ArrayBuffer(header + part.length);
@@ -81,8 +117,11 @@ export class RpcMux {
     stream.offset += part.length;
     if (stream.offset === bytes.length) {
       this.queued -= bytes.length;
-      if (id === events) this.pushes.shift();
-    } else if (id !== events) this.bulk.push(stream);
+      queue.shift();
+    } else if (id < boardEvents) {
+      queue.shift();
+      queue.push(stream);
+    }
     this.pending.push({ id, sent: Date.now(), bulk: bytes.length > chunk });
     this.writing = true;
     void this.write(packet).then(() => {
@@ -100,7 +139,7 @@ export class RpcMux {
       if (sent?.id !== id) return this.fail();
       // Probe with one fragment. Grow on fast links, back off on a slow uplink.
       if (sent.bulk) this.window = Date.now() - sent.sent < 200 ? Math.min(3, this.window + 1) : 1;
-      if (id !== events) this.progress?.(id);
+      if (id < boardEvents) this.progress?.(id);
       this.pump();
       return;
     }
@@ -122,7 +161,7 @@ export class RpcMux {
     // Never put ACKs behind data waiting for credit in the other direction.
     void this.write(packet.slice(0, 4)).catch(() => this.fail());
     if (stream.offset < total) {
-      if (id !== events) this.progress?.(id);
+      if (id < boardEvents) this.progress?.(id);
       return;
     }
     this.incoming.delete(id);
@@ -133,6 +172,7 @@ export class RpcMux {
   close() {
     this.stopped = true;
     this.incoming.clear();
+    this.boards.length = this.interactiveBulk.length = 0;
     this.urgent.length = this.small.length = this.bulk.length = this.pushes.length = 0;
     this.pending.length = 0;
   }

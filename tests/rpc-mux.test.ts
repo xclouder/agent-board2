@@ -1,7 +1,64 @@
 import { expect, test, vi } from "vitest";
 import { RpcMux } from "@agentboard2/relay-wire/e2ee";
+import { requests, type Method } from "@agentboard2/protocol";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test("only interactive RPCs can use the last two credits, in both directions", async () => {
+  // Audit new methods explicitly: reads, polling and transfers keep normal priority.
+  const normal = new Set<string>([
+    "chat.browser", "chat.preview", "chat.linkPreview", "chat.githubReference", "chat.githubLinkPreview",
+    "relay.groups", "board.get", "provider.detect", "provider.models", "provider.accounts", "provider.antigravity.auth",
+    "project.files", "chat.terminal.history", "chat.file", "chat.image", "speech.setup", "speech.download",
+    "speech.record.append", "speech.cleanup.settings", "speech.cleanup.run",
+    "chat.workspace.entries", "chat.workspace.search", "chat.workspace.fileLinks", "chat.workspace.nativePath",
+    "chat.workspace.open", "chat.workspace.download", "chat.workspace.status", "chat.workspace.gitActions",
+    "chat.workspace.history", "chat.workspace.branchCompare", "chat.workspace.identity", "chat.workspace.branches",
+    "chat.workspace.pr.get", "chat.workspace.pr.section", "chat.workspace.pr.link", "chat.workspace.pr.fileViews",
+    "chat.workspace.pr.fileContext", "chat.workspace.branchDiff", "chat.workspace.review.get", "chat.workspace.diff",
+    "chat.workers", "chat.page", "chat.outline", "chat.find", "chat.find.occurrences", "chat.session.info",
+    "chat.context.copy", "chat.quick.list", "chat.quick.get", "chat.resume.workspaces", "chat.resume.history",
+    "chat.resume.search", "chat.resume.summaries", "chat.resume.preview", "chat.resume.handoff.info",
+    "chat.resume.log", "chat.resume.nativeSearch", "chat.history", "chat.controls", "task.get", "task.options",
+  ] satisfies Method[]);
+  for (const method of Object.keys(requests)) {
+    const sent: number[] = [];
+    const fail = vi.fn();
+    const mux = new RpcMux(async (packet) => { sent.push(new DataView(packet).getUint32(0)); }, fail, fail);
+    for (let i = 1; i <= 7; i++) mux.send("read", i, "chat.workers");
+    await tick();
+    mux.send(JSON.stringify({ id: 8, method }), 8, method);
+    mux.send(JSON.stringify({ id: 9, result: true }), 9, method);
+    await tick();
+    expect(sent.slice(6), method).toEqual(normal.has(method) ? [] : [8, 9]);
+    expect(fail).not.toHaveBeenCalled();
+    mux.close();
+  }
+});
+
+test("task edits, deletions and ordered board updates bypass a partially sent conversation", async () => {
+  const wire: ArrayBuffer[] = [];
+  const received: string[] = [];
+  const fail = vi.fn();
+  const sender = new RpcMux(async (packet) => { wire.push(packet); }, fail, fail);
+  const receiver = new RpcMux(async (ack) => sender.receive(ack), (text) => received.push(text), fail);
+  const history = "h".repeat(900000);
+  const edit = "改".repeat(30000);
+  sender.send(history, undefined, "chat.page");
+  await tick();
+  sender.send(edit, undefined, "board.delta");
+  sender.send("removed", undefined, "board.delta");
+  sender.send("updated", 10, "task.update");
+  sender.send("deleted", 11, "task.delete");
+  await tick();
+  expect(wire).toHaveLength(4);
+  for (let i = 0; wire.length && i < 60; i++) {
+    receiver.receive(wire.shift()!);
+    await tick();
+  }
+  expect(received).toEqual(["updated", "deleted", edit, "removed", history]);
+  expect(fail).not.toHaveBeenCalled();
+});
 
 test("reserves credits for interactive RPCs and interleaves pages without reordering deltas", async () => {
   const wire: ArrayBuffer[] = [];
