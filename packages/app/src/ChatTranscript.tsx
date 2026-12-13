@@ -15,7 +15,7 @@ import { ChatMediaContext, ChatMediaTile } from "./ChatMediaPreview";
 import { chatMedia, type ChatMedia } from "./chatMedia";
 import { DesktopChatMath } from "./DesktopChatMath";
 import { DesktopChatMermaid } from "./DesktopChatMermaid";
-import { attachedChatImage, chatMarkdown, desktopChatMarkdown, markdownChatImage, type ChatMarkdownToken as Token } from "./chatImageEntries";
+import { attachedChatImage, chatMarkdown, desktopChatMarkdown, markdownChatImage, paragraphImages, type ChatMarkdownToken as Token } from "./chatImageEntries";
 import { DesktopChatContext, isChatWebLink, openChatWebLink, type ChatContextAction } from "./DesktopChatContextMenu";
 import { chatFileRequestPath, chatFileTargetHref, parseChatFileLink } from "./desktopChatFileLink";
 import { DesktopChatToolOutput } from "./DesktopChatToolOutput";
@@ -201,12 +201,17 @@ export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageM
             ? chatMedia(String(image.attrGet("src") ?? ""), image.content.trim(), true)
             : link ? chatMedia(String(link.attrGet("href") ?? ""), children[1].content) : undefined);
           if (figure) nodes.push(<DesktopChatImageTile key={figure.id} entry={figure} prose />);
-          else if (media) nodes.push(<ChatMediaTile key={key} media={media} open={() => showMedia?.(media)} />);
+          else if (media && showMedia) nodes.push(<ChatMediaTile key={key} media={media} open={showMedia} />);
           else nodes.push(<ChatFindText key={key} enabled={nativeChat?.desktop}><Text selectable style={[styles.text, { fontSize: paragraphSize, lineHeight: paragraphSize + 8 },
             nativeChat && (nativeChat.desktop ? styles.desktopProse : styles.chatText), headingLevel !== undefined && styles.chatHeadingText,
             quoted && (nativeChat?.desktop ? styles.desktopQuote : styles.chatQuoteText)]}>
             {inline(children, openFile, nativeChat && paragraphSize, renderInlineImage(key - 1), nativeChat?.desktop, activateLink, paths, github, showMedia)}
           </Text></ChatFindText>);
+          if (showMedia && !figure && !media) {
+            for (const [path, image] of paragraphImages(children, !!imageMessageId)) {
+              nodes.push(<ChatMediaTile key={key + ":" + path} media={image} open={showMedia} />);
+            }
+          }
           break;
         }
         case "fence":

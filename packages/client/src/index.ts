@@ -186,6 +186,7 @@ export class BoardClient {
       this.pending.delete(id);
       promise.reject(new Error("Daemon request timed out"));
     }, method === "speech.record.finish" || method === "chat.workspace.push" ? 180_000 :
+      this.connection.kind !== "direct" && (method === "chat.workspace.download" || method === "chat.image") ? 40_000 :
       method === "chat.browser" ? 30_000 :
       method === "chat.resume.history" ? 135_000 :
       method === "chat.adopt" || method === "chat.history" || method === "chat.resume.workspaces" || method === "chat.resume.nativeSearch" ? 90_000 :

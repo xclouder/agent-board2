@@ -7,6 +7,9 @@ import { palette } from "./ui";
 
 const scopes = [{ id: "workspace", label: "工作区" }, { id: "project", label: "项目" }, { id: "all", label: "全部" }] as const;
 const groups = [{ id: "project", label: "项目" }, { id: "folder", label: "目录" }, { id: "agent", label: "Agent" }] as const;
+const browserScopes = [{ id: "project", label: "当前项目" }, { id: "all", label: "全部项目" },
+  { id: "cli", label: "CLI 会话" }, { id: "archived", label: "已归档" }] as const;
+export type HistoryScope = ResumeScope | typeof browserScopes[number]["id"];
 export type ResumeScope = typeof scopes[number]["id"];
 export type ResumeGroup = typeof groups[number]["id"];
 export type ResumeScanProgress = { checked: number; failed: number; total: number };
@@ -147,9 +150,9 @@ export function ResumeHeaderActions({ host, hosts, selectHost, busy, canRefresh,
   </>;
 }
 
-export function ResumeScopeBar({ scope, select, disabled }: { scope: ResumeScope; select(scope: ResumeScope): void; disabled: boolean }) {
+export function ResumeScopeBar({ scope, select, disabled, browsing }: { scope: HistoryScope; select(scope: HistoryScope): void; disabled: boolean; browsing: boolean }) {
   return <View accessibilityLabel="会话历史范围" style={styles.scopeBar}>
-    {scopes.map(({ id, label }) => <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: scope === id }}
+    {(browsing ? browserScopes : scopes).map(({ id, label }) => <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: scope === id }}
       disabled={disabled} onPress={() => select(id)} style={[styles.scopeOption, scope === id && styles.scopeSelected]}>
       <Text style={[styles.scopeLabel, scope === id && styles.scopeLabelSelected]}>{label}</Text>
     </Pressable>)}

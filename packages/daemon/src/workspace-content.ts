@@ -101,13 +101,13 @@ export async function openWorkspaceFile(cwd: string, path: string): Promise<Resu
     : textFile(selected, data);
 }
 
-export async function downloadWorkspaceFile(cwd: string, path: string, offset: number, expected?: string):
+export async function downloadWorkspaceFile(cwd: string, path: string, offset: number, expected?: string, stream = false):
 Promise<Results["chat.workspace.download"]> {
   const parts = nativeRelativePath(cwd, path);
   const selected = join(cwd, ...parts);
   const checkLink = (address: string) => inspectionPath(cwd, relative(cwd, address));
   if (process.platform === "win32") {
-    return withWindowsWorkspaceHandles(selected, (resolved) => readDownloadChunk(cwd, path, resolved, offset, expected), true, checkLink);
+    return withWindowsWorkspaceHandles(selected, (resolved) => readDownloadChunk(cwd, path, resolved, offset, expected, stream), true, checkLink);
   }
   let checked = cwd;
   for (const part of parts) {
@@ -115,10 +115,10 @@ Promise<Results["chat.workspace.download"]> {
     const info = await lstat(checked);
     if (info.isSymbolicLink()) throw new Error("下载路径不能经过符号链接");
   }
-  return readDownloadChunk(cwd, path, selected, offset, expected);
+  return readDownloadChunk(cwd, path, selected, offset, expected, stream);
 }
 
-async function readDownloadChunk(cwd: string, path: string, selected: string, offset: number, expected?: string):
+async function readDownloadChunk(cwd: string, path: string, selected: string, offset: number, expected?: string, stream = false):
 Promise<Results["chat.workspace.download"]> {
   const version = (info: BigIntStats) => createHash("sha256")
     .update([selected, info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join("\0")).digest("hex");
@@ -133,7 +133,7 @@ Promise<Results["chat.workspace.download"]> {
     const size = Number(info.size);
     if (!info.isFile() || !Number.isSafeInteger(size)) throw new Error("此文件无法下载");
     if ((expected && expected !== revision) || offset > size) throw changed();
-    const buffer = Buffer.alloc(Math.min(size - offset, 384 * 1024));
+    const buffer = Buffer.alloc(Math.min(size - offset, (stream ? 96 : 384) * 1024));
     for (let read = 0; read < buffer.length;) {
       const { bytesRead } = await fd.read(buffer, read, buffer.length - read, offset + read);
       if (!bytesRead) throw changed();

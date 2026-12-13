@@ -34,7 +34,7 @@ export function preferredProvider(machine: Machine) {
     available.find((provider) => provider.detection?.installed) ?? available[0];
 }
 
-export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task) {
+export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, onEdit?: () => void) {
   const providers = machine?.snapshot?.providers.filter(canChat) ?? [];
   const [provider, setProvider] = useState(task?.providerId);
   const providerId = providers.find(({ id }) => id === provider)?.id ?? (machine && preferredProvider(machine)?.id);
@@ -79,6 +79,7 @@ export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task) {
     <ChoiceList options={providers.map(({ id, name }) => ({ id, label: name }))} selected={providerId ?? ""}
       onChange={(id) => {
         if (id === providerId) return;
+        onEdit?.();
         setCatalog(undefined);
         setProvider(id);
         changeModel();
@@ -93,14 +94,14 @@ export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task) {
       : !catalog ? <Text style={style.hint}>正在加载模型…</Text>
       : !selected ? <Text style={style.hint}>使用 Provider 默认模型</Text> : <>
         <Text style={style.choiceLabel}>模型</Text>
-        <ChoiceList options={choices} selected={selected} onChange={(id) => { if (id !== selected) changeModel(id); }} />
+        <ChoiceList options={choices} selected={selected} onChange={(id) => { if (id !== selected) { onEdit?.(); changeModel(id); } }} />
         {!!intensity && <>
           <Text style={style.choiceLabel}>推理强度</Text>
-          <ChoiceList options={efforts.map((id) => ({ id, label: id }))} selected={intensity} onChange={setEffort} />
+          <ChoiceList options={efforts.map((id) => ({ id, label: id }))} selected={intensity} onChange={(id) => { if (id !== intensity) { onEdit?.(); setEffort(id); } }} />
         </>}
         {settings?.fast && <View style={style.row}>
           <Text style={style.choiceLabel}>Fast</Text>
-          <Switch accessibilityLabel="Fast" value={fast} onValueChange={setFast} />
+          <Switch accessibilityLabel="Fast" value={fast} onValueChange={(value) => { onEdit?.(); setFast(value); }} />
         </View>}
       </>}
   </>;
@@ -129,7 +130,17 @@ export function BoardForm({ kind, fleet, machine: requested, project, close, pai
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [configured, setConfigured] = useState(false);
-  const { fields, execution, reset } = useTaskExecution(fleet, configured ? machine : undefined);
+  const [edited, setEdited] = useState(false);
+  const [confirmExit, setConfirmExit] = useState(false);
+  const markEdited = () => setEdited(true);
+  const { fields, execution, reset } = useTaskExecution(fleet, configured ? machine : undefined, undefined, markEdited);
+
+  function requestClose() {
+    if (busy) return;
+    if (kind === "task" && edited) setConfirmExit(true);
+    else close();
+  }
+
   const canSave = !busy && !!selectedProject && !!body.trim();
   const labels = { task: "新建任务", project: "添加项目", relay: "连接远程机器" };
 
@@ -152,6 +163,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, close, pai
 
   const machines = online.length ? <ChoiceList selected={key} onChange={(next) => {
     if (key === next) return;
+    markEdited();
     reset();
     setKey(next);
     setProjectId("");
@@ -171,6 +183,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, close, pai
       try {
         openChat(key, await client.call("task.start", { taskId: task.id, ...execution }));
       } catch (failure) {
+        setEdited(false);
         setBody("");
         throw new Error(`任务已加入待办，请在看板查看。启动失败：${failure instanceof Error ? failure.message : failure}`);
       }
@@ -179,19 +192,19 @@ export function BoardForm({ kind, fleet, machine: requested, project, close, pai
 
   if (picking && machine) return <ProjectPicker machine={machine} client={fleet.connectedClient(key)}
     selected={selectedProject?.id} close={() => setPicking(false)} choose={(next) => {
-      if (selectedProject?.id !== next.id) setPath("");
+      if (selectedProject?.id !== next.id) { markEdited(); setPath(""); }
       setProjectId(next.id);
       setPicking(false);
     }} />;
 
-  return <Dialog title={labels[kind]} close={() => { if (!busy) close(); }}>
+  return <Dialog title={labels[kind]} close={requestClose}>
     <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 470, flexGrow: 0, flexShrink: 1 }} contentContainerStyle={{ gap: 12 }}>
       {kind === "project" && machines}
       {kind === "task" && <>
         <View style={style.section}>
           <Text style={style.heading}>点子</Text>
-          <Field label="任务详情" value={body} onChange={setBody} multiline autoFocus={!expanded} placeholder="想做什么？希望得到什么结果？" />
-          <Field label="任务标记（可选）" value={title} onChange={setTitle} placeholder="留空将在执行时根据详情生成" />
+          <Field label="任务详情" value={body} onChange={(value) => { markEdited(); setBody(value); }} multiline autoFocus={!expanded} placeholder="想做什么？希望得到什么结果？" />
+          <Field label="任务标记（可选）" value={title} onChange={(value) => { markEdited(); setTitle(value); }} placeholder="留空将在执行时根据详情生成" />
         </View>
         <View style={style.section}>
           <Pressable accessibilityRole="button" accessibilityLabel="执行设置" accessibilityState={{ expanded }}
@@ -205,7 +218,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, close, pai
             <Text style={style.choiceLabel}>工程</Text>
             {machine && <ProjectRow label="选择项目" project={selectedProject} onPress={() => setPicking(true)} />}
             {machine && fields}
-            <Field label="已有 Git worktree（可选）" value={path} onChange={setPath} placeholder="默认使用项目目录" />
+            <Field label="已有 Git worktree（可选）" value={path} onChange={(value) => { markEdited(); setPath(value); }} placeholder="默认使用项目目录" />
           </>}
         </View>
         {!selectedProject && <Text style={style.hint}>请在执行设置中选择或新建项目。</Text>}
@@ -239,10 +252,18 @@ export function BoardForm({ kind, fleet, machine: requested, project, close, pai
       <Button kind={expanded ? "secondary" : "primary"} disabled={!canSave} onPress={() => void run(() => save(false))}>加入待办</Button>
       {expanded && <Button kind="primary" disabled={!canSave || !execution} onPress={() => void run(() => save(true))}>启动任务</Button>}
     </View>}
+    {confirmExit && <Dialog confirmation title="放弃新建任务？" close={() => setConfirmExit(false)}>
+      <Text style={style.confirmText}>退出后，已填写的任务内容和执行设置将丢失。</Text>
+      <View style={style.actions}>
+        <Button kind="primary" onPress={() => setConfirmExit(false)}>继续编辑</Button>
+        <Button onPress={close}>放弃并退出</Button>
+      </View>
+    </Dialog>}
   </Dialog>;
 }
 
 const style = StyleSheet.create({
+  confirmText: { color: palette.secondary, fontSize: 14, lineHeight: 21, marginBottom: 12 },
   section: { gap: 10, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: palette.edge },
   heading: { color: palette.ink, fontSize: 16, fontWeight: "700" },
   row: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },

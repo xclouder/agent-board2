@@ -17,7 +17,7 @@ const videoBridge = Platform.OS === "android"
 export const ChatThumbnailContext = createContext<((path: string) => Promise<string>) | undefined>(undefined);
 export const ChatMediaContext = createContext<((media: ChatMedia) => void) | undefined>(undefined);
 
-export function ChatMediaTile({ media, open }: { media: ChatMedia; open(): void }) {
+export function ChatMediaTile({ media, open }: { media: ChatMedia; open(media: ChatMedia): void }) {
   const [broken, setBroken] = useState<string>();
   const load = useContext(ChatThumbnailContext);
   const path = media.kind === "image" && "path" in media.source ? media.source.path : undefined;
@@ -30,10 +30,13 @@ export function ChatMediaTile({ media, open }: { media: ChatMedia; open(): void 
   }, [load, path]);
   const image = media.kind === "image" && "uri" in media.source ? media.source.uri : loaded?.path === path ? loaded?.uri : undefined;
   const label = media.kind === "video" ? "预览视频" : "预览图片";
-  return <Pressable accessibilityRole="button" accessibilityLabel={`${label} ${media.name}`} onPress={open} style={styles.tile}>
+  return <Pressable accessibilityRole="button" accessibilityLabel={`${label} ${media.name}`} style={styles.tile}
+    onPress={() => open(media.kind === "image" && image && image !== broken ? { ...media, source: { uri: image } } : media)}>
     {image && image !== broken ?
       <Image source={{ uri: image }} resizeMode="contain" style={styles.thumbnail} onError={() => setBroken(image)} /> :
-      <ComposerIcon name={media.kind === "video" ? "play" : "photo"} size={20} color={palette.accent} />}
+      media.kind === "image" ? <View style={[styles.thumbnail, styles.placeholder]}>
+        <ComposerIcon name="photo" size={20} color={palette.accent} />
+      </View> : <ComposerIcon name="play" size={20} color={palette.accent} />}
     <Text numberOfLines={1} style={styles.label}>{media.name}</Text>
   </Pressable>;
 }
@@ -94,6 +97,7 @@ const styles = StyleSheet.create({
   player: { width: "100%", height: "100%" },
   tile: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", maxWidth: "100%", gap: 10,
     borderWidth: 1, borderColor: palette.edge, backgroundColor: palette.paper, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 9 },
-  thumbnail: { width: 84, height: 58 },
+  thumbnail: { width: 120, height: 90 },
+  placeholder: { alignItems: "center", justifyContent: "center", backgroundColor: palette.canvas, borderRadius: 5 },
   label: { flexShrink: 1, color: palette.accent, fontSize: 13, fontWeight: "600" },
 });

@@ -529,8 +529,8 @@ export class Board {
     this.chatWorkspace(taskId);
   }
 
-  downloadWorkspaceFile({ taskId, path, offset, revision }: Params<"chat.workspace.download">) {
-    return downloadWorkspaceFile(this.chatWorkspace(taskId), path, offset, revision);
+  downloadWorkspaceFile({ taskId, path, offset, revision, stream }: Params<"chat.workspace.download">) {
+    return downloadWorkspaceFile(this.chatWorkspace(taskId), path, offset, revision, stream);
   }
 
   saveWorkspaceFile({ taskId, path, revision, text }: Params<"chat.workspace.save">) {

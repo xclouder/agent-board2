@@ -89,7 +89,6 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
   const [creating, setCreating] = useState(false);
   const [creatingIn, setCreatingIn] = useState<ChatGroup>();
   const [composerFocus, setComposerFocus] = useState<{ taskId: string; complete(): void }>();
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [locationsOpen, setLocationsOpen] = useState(false);
   const [resumeHistory, setResumeHistory] = useState<ResumeHistoryRequest & { groupId?: string }>();
   const [phoneTabsOpen, setPhoneTabsOpen] = useState(false);
@@ -97,8 +96,6 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
   const [workspacePanel, setWorkspacePanel] = useState<WorkspacePanelKind>();
   const { width } = useWindowDimensions();
   const [cliHistory, setCliHistory] = useState<{ task?: Task; groupId?: string }>();
-  const [showArchived, setShowArchived] = useState(false);
-  const [search, setSearch] = useState("");
   const [provider, setProvider] = useState("");
   const [error, setError] = useState<string>();
   const [tabNotice, setTabNotice] = useState<string>();
@@ -395,13 +392,6 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
     finally { setBusy(false); }
   }
 
-  async function archive(task: Task) {
-    try {
-      await client().call("chat.archive", { taskId: task.id, archived: !task.archived });
-      if (!task.archived) closeTab(task.id);
-    } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
-  }
-
   function openFromHistoryBrowser({ taskId, projectId, machineKey }: ResumeDestination) {
     if (!inlineHistory) setHistoryBrowserOpen(false);
     if (machineKey !== machine.key || projectId !== project.id) openProjectChat(machineKey, projectId, taskId);
@@ -487,17 +477,18 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
   const historyBrowser = historyBrowserOpen && <ChatResumeHistory sidebar={inlineHistory}
     request={{ project, cwd: selected?.cwd ?? project.path, query: "" }} machine={machine}
     machines={fleet.machines} clientFor={fleet.clientFor} connectedClient={fleet.connectedClient} open={openFromHistoryBrowser}
+    importCli={usable.some((item) => item.nativeHistory) ? () => {
+      setHistoryBrowserOpen(false);
+      setCliHistory({});
+    } : undefined}
     openLog={Platform.OS === "web" ? openHistoryLog : undefined} close={() => setHistoryBrowserOpen(false)} />;
-  const historyIcon = <Pressable accessibilityRole="button" accessibilityLabel="代理会话历史"
+  const historyIcon = <Pressable accessibilityRole="button" accessibilityLabel="会话历史"
     accessibilityState={{ expanded: historyBrowserOpen }}
     style={[styles.activityButton, historyBrowserOpen && styles.activitySelected]}
     onPress={() => setHistoryBrowserOpen(!historyBrowserOpen)}>
     <ComposerIcon name="history" size={16} color={historyBrowserOpen ? palette.accent : undefined} />
   </Pressable>;
 
-  const history = chats.filter((task) => Boolean(task.archived) === showArchived &&
-    `${task.title} ${task.providerId ?? ""}`.toLowerCase().includes(search.trim().toLowerCase()))
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return <View style={[styles.workspace, !visible && { display: "none" }]}>
     <View style={styles.workspaceBody} nativeID={desktopLayout ? workspaceBodyId : undefined}>
     <View style={styles.chatSurface}>
@@ -540,7 +531,6 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
       leading={compact && <ComposerIconButton compact icon="sidebar" label="机器与项目" onPress={mobileActions.back} />}
       actions={<>
         {canManageLocations && <ComposerIconButton compact icon="computer" label="项目位置" onPress={() => setLocationsOpen(true)} />}
-        <ComposerIconButton compact icon="history" label="会话历史" onPress={() => setHistoryOpen(true)} />
         {(!inlineHistory || !historyBrowserOpen) && historyIcon}
         <ComposerIconButton compact icon="taskAdd" label="新建任务" onPress={mobileActions.createTask} />
       </>}
@@ -617,7 +607,6 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
           </View>
           {canManageLocations && <ComposerIconButton icon="computer" label="项目位置" onPress={() => setLocationsOpen(true)} />}
           {(!inlineHistory || !historyBrowserOpen) && historyIcon}
-          <Button onPress={() => setHistoryOpen(true)}>会话历史</Button>
           <Button kind="primary" onPress={() => setCreating(true)}>＋ 对话</Button>
         </View>
         <View style={styles.tabs}>
@@ -705,8 +694,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
       </View>
     </Modal>}
     {phoneProjectActions && <AndroidChatSheet title="项目操作" close={() => setPhoneProjectActions(false)}>
-      <Button kind="ghost" onPress={() => { setPhoneProjectActions(false); setHistoryBrowserOpen(true); }}>代理会话历史</Button>
-      <Button kind="ghost" onPress={() => { setPhoneProjectActions(false); setHistoryOpen(true); }}>会话历史</Button>
+      <Button kind="ghost" onPress={() => { setPhoneProjectActions(false); setHistoryBrowserOpen(true); }}>会话历史</Button>
       {canManageLocations && <Button kind="ghost" onPress={() => { setPhoneProjectActions(false); setLocationsOpen(true); }}>项目位置</Button>}
       <Button kind="ghost" onPress={() => { setPhoneProjectActions(false); mobileActions.createTask(); }}>新建任务</Button>
     </AndroidChatSheet>}
@@ -753,27 +741,6 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
       <ErrorText error={error} />
       <Button kind="primary" disabled={!activeProviderId || busy || machine.status !== "online"}
         onPress={() => void create(activeProviderId, creatingIn)}>打开会话</Button>
-    </Dialog>}
-    {historyOpen && <Dialog title="会话历史" close={() => setHistoryOpen(false)}>
-      <Field label="搜索会话" value={search} onChange={setSearch} placeholder="标题或 Provider" />
-      <ChoiceList options={[{ id: "open", label: "会话" }, { id: "archived", label: "已归档" }]}
-        selected={showArchived ? "archived" : "open"} onChange={(value) => setShowArchived(value === "archived")} />
-      {usable.some((item) => item.nativeHistory) && <Button disabled={machine.status !== "online"}
-        onPress={() => { setHistoryOpen(false); setCliHistory({}); }}>导入 CLI 会话</Button>}
-      <ScrollView style={{ maxHeight: 330 }} keyboardShouldPersistTaps="handled">
-        {history.map((task) => <View key={task.id} style={[styles.historyRow, { flexDirection: "row", alignItems: "center" }]}>
-          <Pressable accessibilityRole="button" style={{ flex: 1 }}
-            onPress={() => { openChat(task.id, undefined, undefined, true); setHistoryOpen(false); }}>
-            <Text style={styles.label}>{task.title}</Text>
-            <Text style={styles.hint}>{task.providerId} · {new Date(task.updatedAt).toLocaleString()}</Text>
-          </Pressable>
-          {task.kind === "chat" && <Button disabled={task.active || machine.status !== "online"} onPress={() => void archive(task)}>
-            {task.archived ? "恢复" : "归档"}
-          </Button>}
-        </View>)}
-        {!history.length && <Text style={styles.hint}>暂无符合条件的会话</Text>}
-      </ScrollView>
-      <ErrorText error={error} />
     </Dialog>}
     {cliHistory && <CliHistoryDialog machine={machine} project={project} task={cliHistory.task} client={client}
       close={() => setCliHistory(undefined)} open={(id) => {

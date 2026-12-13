@@ -80,6 +80,9 @@ it("downloads stable binary ranges from the workspace and rejects reparse escape
     await writeFile(path, source);
     const first = await downloadWorkspaceFile(cwd, "notes.bin", 0);
     expect(first.bytes).toBe(393_216);
+    const video = await downloadWorkspaceFile(cwd, "notes.bin", 10, first.revision, true);
+    expect(video.bytes).toBe(96 * 1024);
+    expect(Buffer.from(video.data, "base64").equals(source.subarray(10, 10 + video.bytes))).toBe(true);
     const rest = await downloadWorkspaceFile(cwd, "notes.bin", first.bytes, first.revision);
     expect(Buffer.concat([Buffer.from(first.data, "base64"), Buffer.from(rest.data, "base64")])).toEqual(source);
     await appendFile(path, "changed");

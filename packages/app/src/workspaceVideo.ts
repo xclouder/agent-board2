@@ -11,7 +11,9 @@ export interface VideoBridge {
 // Pin a single revision and keep only the initial probe and a few recent reads for seeks.
 export async function openWorkspaceVideo(client: BoardClient, file: { taskId: string; path: string },
   mime: string, bridge: VideoBridge, id: string, signal: AbortSignal, fail: (error: unknown) => void) {
-  const first = await client.call("chat.workspace.download", { ...file, offset: 0 });
+  // Older daemons ignore this hint and still return their default chunk size.
+  const request = { ...file, stream: true };
+  const first = await client.call("chat.workspace.download", { ...request, offset: 0 });
   if (signal.aborted) return;
   const { size, revision } = first;
   if (!size) throw new Error("视频文件为空");
@@ -20,7 +22,7 @@ export async function openWorkspaceVideo(client: BoardClient, file: { taskId: st
     if (!offset) return Promise.resolve(first);
     const existing = cache.get(offset);
     if (existing) return existing;
-    const next = client.call("chat.workspace.download", { ...file, offset, revision });
+    const next = client.call("chat.workspace.download", { ...request, offset, revision });
     if (cache.size >= 3) cache.delete(cache.keys().next().value!);
     cache.set(offset, next);
     return next;

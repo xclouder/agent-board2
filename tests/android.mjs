@@ -262,7 +262,7 @@ try {
   ]));
   await tap("项目操作");
   await tap("会话历史");
-  await tap("导入 CLI 会话");
+  await tap("CLI 会话");
   await tap("Android native conversation");
   await find("Imported terminal response");
   assert.ok(!(await elements()).some((node) => matches(node, "对话设置")), "The idle composer is collapsed");

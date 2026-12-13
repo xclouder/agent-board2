@@ -12,7 +12,7 @@ import { HistoryHandoff } from "./ChatHistoryActions";
 import type { HistoryLogTab } from "./ChatHistoryLog";
 import {
   ResumeHeaderActions, ResumeMenu, ResumeMenuRow, ResumeScanStatus, ResumeScopeBar, ResumeSearchField,
-  type ResumeGroup, type ResumeScope,
+  type ResumeGroup, type HistoryScope, type ResumeScope,
 } from "./ResumeHistoryControls";
 import { Button, Dialog, ErrorText, Pending, palette } from "./ui";
 import type { Machine } from "./useFleet";
@@ -161,7 +161,7 @@ function SortMenu({ options, selected, onSelect }: {
   </ResumeMenu>;
 }
 
-export function ChatResumeHistory({ request, machine, machines, clientFor, connectedClient, open, openLog, close, sidebar = false }: {
+export function ChatResumeHistory({ request, machine, machines, clientFor, connectedClient, open, openLog, importCli, close, sidebar = false }: {
   request: ResumeHistoryRequest | ProjectHistoryRequest;
   machine: Machine;
   machines: readonly Machine[];
@@ -170,6 +170,7 @@ export function ChatResumeHistory({ request, machine, machines, clientFor, conne
   open(destination: ResumeDestination): void;
   openLog?(tab: HistoryLogTab): void;
   close(): void;
+  importCli?(): void;
   sidebar?: boolean;
 }) {
   const task = "task" in request ? request.task : undefined;
@@ -205,7 +206,9 @@ export function ChatResumeHistory({ request, machine, machines, clientFor, conne
   const opening = useRef(false);
   const list = useRef<FlatList<HistoryItem>>(null);
   const viewport = useRef({ offset: 0, height: 0 });
-  const [scope, setScope] = useState<ResumeScope>("workspace");
+  const [filter, setFilter] = useState<HistoryScope>(browsing ? "project" : "workspace");
+  const scope: ResumeScope = filter === "cli" || filter === "archived" ? "all" : filter;
+  const sourceFilter = !browsing ? undefined : filter === "cli" ? "cli" : "saved";
   const rowHeight = scope === "workspace" ? 71 : 92;
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -275,7 +278,7 @@ export function ChatResumeHistory({ request, machine, machines, clientFor, conne
   const { providers: nativeProviders, scopedTasks, catalogue, visibleCatalogue, saved, native,
     loading, searchingContent, searchingNative, limitedHosts, legacyDepthHosts } = useResumeHistorySources({
     hosts: scopedHosts, originKey: machine.key, originProject, origin: anchor, clientFor, scope, agents, query: trimmed,
-    indexedQuery, refresh: refreshVersion, depth,
+    indexedQuery, refresh: refreshVersion, depth, sourceFilter,
   });
 
   useEffect(() => {
@@ -342,7 +345,8 @@ export function ChatResumeHistory({ request, machine, machines, clientFor, conne
   const searchExcerpt = (row: Result) => "taskId" in row ? saved?.hits.get(row.key)
     : row.resumeKey ? native?.hits.get(nativeHistoryKey(row.machineKey, row.resumeKey)) : undefined;
   const results: Result[] = [
-    ...scopedTasks.map(({ id, title, createdAt, updatedAt, providerId, archived, cwd, projectId, machineKey }) =>
+    ...scopedTasks.filter((row) => !browsing || (filter !== "cli" && Boolean(row.archived) === (filter === "archived")))
+      .map(({ id, title, createdAt, updatedAt, providerId, archived, cwd, projectId, machineKey }) =>
       ({ key: savedHistoryKey(machineKey, id), taskId: id, title, createdAt, updatedAt, providerId, archived, cwd, projectId, machineKey })),
     ...(visibleCatalogue?.rows.map(({ id, ...row }) =>
       ({ ...row, key: JSON.stringify(["native", row.machineKey, row.projectId, row.cwd, row.providerId, id]), sessionId: id })) ?? []),
@@ -553,6 +557,18 @@ export function ChatResumeHistory({ request, machine, machines, clientFor, conne
     setApproval({ result, turnId: current.activeChatTurn, targetId });
   }
 
+  async function toggleArchive(machineKey: string, chat: Task) {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await access.current(machineKey).call("chat.archive", { taskId: chat.id, archived: !chat.archived });
+    } catch (err) {
+      if (mounted.current) setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
+
   async function choose(result: Result, approved?: ResumeApproval) {
     if (opening.current) return;
     if (task && result.machineKey === machine.key && "taskId" in result && result.taskId === task.id) { close(); return; }
@@ -628,10 +644,7 @@ export function ChatResumeHistory({ request, machine, machines, clientFor, conne
     } else if (key === "Enter" && selected) {
       event.preventDefault();
       event.stopPropagation();
-      if (!repeat) {
-        if (browsing) toggleDetails(selected);
-        else void choose(selected);
-      }
+      if (!repeat) void choose(selected);
     }
   };
 
@@ -660,7 +673,7 @@ export function ChatResumeHistory({ request, machine, machines, clientFor, conne
 
   const browseEmpty = hostKey === null && selectedHosts.length === 0 ? "暂无已连接的主机" :
     scopedHosts.length === 0 ? (scope === "workspace" ? "当前工作区在另一台主机。请选择「项目」或「全部」查看所选主机的历史。" :
-      "所选主机尚未设置此项目的位置。请选择「全部」查看其他项目。") :
+      "所选主机尚未设置此项目的位置。请切换范围查看其他项目。") :
     !hasAgents ? "未选择 Agent" : "暂无符合条件的会话";
   const resultCount = indexedQuery ? `${visible.length} 个结果` : visible.length === browseResults.length
     ? `${visible.length} 个会话` : `${visible.length} / ${browseResults.length} 个会话`;
@@ -674,13 +687,16 @@ export function ChatResumeHistory({ request, machine, machines, clientFor, conne
   const subtitle = indexedQuery ? "已索引的历史记录" : "恢复过往会话";
   const content = <>
     <View testID="resume-active">
-      <ResumeScopeBar scope={scope} disabled={busy} select={(id) => {
-        if (id === scope) return;
-        setScope(id);
+      <ResumeScopeBar browsing={browsing} scope={filter} disabled={busy} select={(id) => {
+        if (id === filter) return;
+        setFilter(id);
+        setExpanded(new Set());
         resetResults();
         setError(undefined);
       }} />
     </View>
+    {filter === "cli" && importCli && hostKey === machine.key && !capabilities?.chatResumeHistory &&
+      <Button disabled={busy || !sourceOnline} onPress={importCli}>导入 CLI 会话</Button>}
     <ResumeSearchField inputRef={searchInput} query={query} autoFocus={!sidebar}
       onChange={(text) => { setQuery(text.slice(0, resumeSearchQueryLimit)); resetResults(); }} onKeyPress={keys} />
     {!indexedQuery && nativeProviders.length > 0 && <ResumeScanStatus scanning={loading} finishedAt={catalogue?.finishedAt}
@@ -718,6 +734,7 @@ export function ChatResumeHistory({ request, machine, machines, clientFor, conne
         const row = item.row;
         const input = previewInput(row);
         const host = machinesByKey.get(row.machineKey);
+        const chat = browsing && "taskId" in row ? host?.snapshot?.chats?.find(({ id }) => id === row.taskId) : undefined;
         const actionsAllowed = browsing && host?.status === "online" && host.snapshot?.capabilities?.chatResumeActions;
         const canHandoff = actionsAllowed && input && host.snapshot?.providers.some(({ enabled, detection }) => enabled && detection?.chat !== false);
         const canOpenLog = actionsAllowed && openLog && row.machineKey === "local" && input?.source === "native";
@@ -729,11 +746,10 @@ export function ChatResumeHistory({ request, machine, machines, clientFor, conne
         const highlight = sidebar ? activeKey === row.key || openDetails : selected?.key === row.key;
         return <View style={highlight && styles.selected}>
           <View style={[styles.resultLine, { height: rowHeight }]}>
-            <Pressable accessibilityRole="button" disabled={busy} style={styles.result}
-              accessibilityState={browsing ? { expanded: openDetails } : undefined}
+            <Pressable accessibilityRole="button" accessibilityLabel={row.title} disabled={busy} style={styles.result}
               onHoverIn={() => setActiveKey(row.key)}
               onHoverOut={sidebar ? () => setActiveKey((current) => current === row.key ? undefined : current) : undefined}
-              onPress={() => browsing ? toggleDetails(row) : void choose(row)}>
+              onPress={() => void choose(row)}>
               <Text numberOfLines={1} style={styles.title}>{row.title}</Text>
               {renderExcerpt(row)}
               <View style={styles.resultMeta}>
@@ -764,6 +780,8 @@ export function ChatResumeHistory({ request, machine, machines, clientFor, conne
             actions={browsing && <View style={styles.rowActions}>
               <Button kind="primary" disabled={busy || host?.status !== "online"}
                 onPress={() => void choose(row)}>{branch ? "在工作树中接续" : "打开对话"}</Button>
+              {chat?.kind === "chat" && <Button kind="ghost" disabled={busy || chat.active || host?.status !== "online"}
+                onPress={() => void toggleArchive(row.machineKey, chat)}>{chat.archived ? "恢复" : "归档"}</Button>}
               {canHandoff && <Button kind="ghost" disabled={busy} onPress={() => setHandoff({ row, session: input })}>交接给智能体</Button>}
               {canOpenLog && <Button kind="ghost" disabled={busy}
                 onPress={() => openLog({ key: row.key, title: row.title, session: input })}>查看日志</Button>}
@@ -791,7 +809,7 @@ export function ChatResumeHistory({ request, machine, machines, clientFor, conne
     {!!catalogue && [...catalogue.progress.values()].some(({ failed }) => failed > 0) &&
       <Text style={styles.detail}>部分 CLI 会话未能读取</Text>}
     <ErrorText error={[...new Set([...(catalogue?.issues ?? []), ...(saved?.issues ?? []), ...(native?.issues ?? [])])].join(" · ")} />
-    {sourceOnline && scopedHosts.some(({ key }) => key === machine.key) && scope !== "workspace" &&
+    {sourceFilter !== "saved" && sourceOnline && scopedHosts.some(({ key }) => key === machine.key) && scope !== "workspace" &&
       capabilities?.chatResumeHistory && !capabilities.chatResumeScopes &&
       <Text style={styles.detail}>当前主机版本只能搜索本工作区的 CLI 会话</Text>}
     {limitedHosts.length > 0 && <Text style={styles.detail}>
@@ -819,7 +837,7 @@ export function ChatResumeHistory({ request, machine, machines, clientFor, conne
   if (sidebar) return <View testID="agent-history-sidebar" style={styles.sidebar}>
     <View style={styles.sidebarHeader}>
       <View style={styles.sidebarTitle}>
-        <Text accessibilityRole="header" style={styles.title}>代理会话历史</Text>
+        <Text accessibilityRole="header" style={styles.title}>会话历史</Text>
         <Text numberOfLines={1} style={styles.detail}>{subtitle}</Text>
       </View>
       {header}
@@ -829,7 +847,7 @@ export function ChatResumeHistory({ request, machine, machines, clientFor, conne
     {handoffDialog}
   </View>;
   if (handoffDialog) return handoffDialog;
-  return <Dialog title="代理会话历史" subtitle={subtitle} close={busy ? () => {} : close} keyboardClose={keyboardClose} compact
+  return <Dialog title="会话历史" subtitle={subtitle} close={busy ? () => {} : close} keyboardClose={keyboardClose} compact
     maxWidth={560} height={Math.min(640, Math.max(0, height - 64))} headerActions={header}>{content}</Dialog>;
 }
 

@@ -755,7 +755,7 @@ export const requests = {
   "chat.workspace.fileLinks": z.object({ taskId: id, paths: z.array(z.string().min(1).max(4096)).min(1).max(96), fresh: z.boolean().optional() }),
   "chat.workspace.nativePath": z.object({ taskId: id, path: z.string().max(4096) }),
   "chat.workspace.open": z.object({ taskId: id, path: z.string().min(1).max(4096) }),
-  "chat.workspace.download": z.object({ taskId: id, path: z.string().min(1).max(4096),
+  "chat.workspace.download": z.object({ taskId: id, path: z.string().min(1).max(4096), stream: z.boolean().optional(),
     offset: z.number().int().nonnegative(), revision: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   }).refine(({ offset, revision }) => offset === 0 || revision !== undefined),
   "chat.workspace.save": z.object({ taskId: id, path: z.string().min(1).max(4096), revision: z.string().regex(/^[a-f0-9]{64}$/u), text: z.string().max(100_000) }),

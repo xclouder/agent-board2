@@ -26,7 +26,8 @@ export function chatMedia(href: string, label?: string, image = false, literal =
   } else {
     const target = parseChatFileLink(destination, literal);
     if (!target || /^[/\\]{2}/u.test(target.path)) return;
-    path = target.path;
+    // Markdown links to Windows files often use URL pathname syntax (/J:/...).
+    path = target.path.replace(/^\/(?=[a-z]:[/\\])/iu, "");
     source = { path };
   }
   const name = label || path.split(/[/\\]/u).at(-1) || (image ? "图片" : "媒体");

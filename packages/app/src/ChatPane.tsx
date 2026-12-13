@@ -2125,15 +2125,13 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
             <Button kind="ghost" onPress={() => setTerminalShown(true)}>显示终端</Button>
           </View>
           : !terminalChatShown && pageStart ? (desktopLayout ? <div ref={setHistorySentinel} data-chat-older-history=""
-            style={{ position: "relative", minHeight: 1, textAlign: "center" }}>
-            {failedToLoadHistory ? <View style={[styles.olderHistoryStatus, styles.desktopHistoryStatus]}>
+            style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: canObserveHistory ? 24 : 36 }}>
+            {failedToLoadHistory ? <View style={styles.olderHistoryStatus}>
               <Text accessibilityRole="alert" style={styles.hint}>无法加载更早的消息</Text>
               <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true)}>重试</Button>
-            </View> : !canObserveHistory ? <Button kind="ghost" disabled={loadingHistory || !online} onPress={() => loadOlder(true)}>
-              {loadingHistory ? "正在加载…" : "加载更早的消息"}
-            </Button> : loadingHistory && showHistoryLoading ? <span role="status" style={{ color: palette.muted, fontSize: 12, position: "absolute", insetInline: 0, pointerEvents: "none" }}>
-              正在加载更早的消息…
-            </span> : null}
+            </View> : loadingHistory ? (showHistoryLoading &&
+              <ActivityIndicator size={16} color={palette.muted} accessibilityLabel="正在加载更早的消息" />)
+              : !canObserveHistory && <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true)}>加载更早的消息</Button>}
           </div> : <View style={styles.olderHistoryStatus}>
             {failedToLoadHistory ? <>
               <Text accessibilityRole="alert" style={styles.hint}>无法加载更早的消息</Text>
@@ -2661,7 +2659,6 @@ function AddRow({ icon, title, disabled, onPress }: {
 const styles = StyleSheet.create({
   olderHistoryStatus: { minHeight: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6 },
   desktopHistoryHeader: { zIndex: 1 },
-  desktopHistoryStatus: { position: "absolute", left: 0, right: 0 },
   forkMarker: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10, minHeight: 40 },
   forkLine: { flex: 1, minWidth: 12, height: StyleSheet.hairlineWidth, backgroundColor: palette.edge },
   forkLabel: { flexShrink: 1, color: palette.muted, fontSize: 12, textAlign: "center" },

@@ -124,8 +124,9 @@ function useNativeHistoryContent(plans: NativeSearchPlan[], access: { current(ma
   };
 }
 
-export function useResumeHistorySources({ hosts, originKey, originProject, origin, clientFor, scope, agents, query, indexedQuery, refresh, depth }: {
+export function useResumeHistorySources({ hosts, originKey, originProject, origin, clientFor, scope, agents, query, indexedQuery, refresh, depth, sourceFilter }: {
   hosts: readonly ResumeSourceHost[]; originKey: string; originProject: string; origin: ResumeOrigin; clientFor(machineKey: string): BoardClient;
+  sourceFilter?: "saved" | "cli";
   scope: ResumeScope; agents: ReadonlySet<string> | undefined; query: string; indexedQuery: boolean; refresh: number; depth: ResumeHistoryDepth;
 }) {
   const access = useRef(clientFor);
@@ -149,7 +150,7 @@ export function useResumeHistorySources({ hosts, originKey, originProject, origi
     const source = host.key === originKey;
     const previews = historyPreviewsAllowed(host);
     const projectIds = scope === "project" && capabilities?.projectAssociations ? host.linkedProjectIds : undefined;
-    if (capabilities?.chatResumeHistory) {
+    if (sourceFilter !== "saved" && capabilities?.chatResumeHistory) {
       const providers = (host.snapshot?.providers ?? []).filter(({ id, enabled, nativeHistory }) =>
         enabled && nativeHistory && allows(id)).map(({ id }) => id);
       if (providers.length || (scope !== "workspace" && scopedTasks.some(({ machineKey }) => machineKey === host.key))) {
@@ -174,7 +175,7 @@ export function useResumeHistorySources({ hosts, originKey, originProject, origi
       }
     }
     const policy = host.snapshot?.resumeSearch;
-    if (!query || !policy || !previews) continue;
+    if (sourceFilter === "cli" || !query || !policy || !previews) continue;
     const rows = scopedTasks.filter(({ machineKey }) => machineKey === host.key);
     if (!rows.length) continue;
     const taskId = projectIds ? undefined : source && origin.taskId ? origin.taskId :

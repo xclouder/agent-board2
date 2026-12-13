@@ -21,10 +21,10 @@ test("opens after one chunk, seeks without reading the gap and refuses a changed
   expect(call).toHaveBeenCalledTimes(1);
   await read({ id: "id", request: "a", offset: 0 });
   expect(call).toHaveBeenCalledTimes(2);
-  expect(call).toHaveBeenLastCalledWith("chat.workspace.download", { ...file, offset: 3, revision: "initial" });
+  expect(call).toHaveBeenLastCalledWith("chat.workspace.download", { ...file, stream: true, offset: 3, revision: "initial" });
   await read({ id: "id", request: "b", offset: size - 3 });
   expect(call).toHaveBeenCalledTimes(3);
-  expect(call).toHaveBeenLastCalledWith("chat.workspace.download", { ...file, revision: "initial", offset: size - 3 });
+  expect(call).toHaveBeenLastCalledWith("chat.workspace.download", { ...file, stream: true, revision: "initial", offset: size - 3 });
   expect(bridge.reply).toHaveBeenLastCalledWith("id", "b", "YWJj");
   await read({ id: "id", request: "c", offset: 42 });
   expect(fail).toHaveBeenCalledOnce();

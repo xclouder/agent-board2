@@ -235,12 +235,36 @@ try {
     { windowsHide: true });
   } else await page.getByRole("button", { name: "新建任务", exact: true }).click();
   await wait(page.getByLabel("任务标记（可选）", { exact: true }));
+  const draft = page.getByLabel("任务详情", { exact: true });
+  const closeDraft = page.getByRole("button", { name: "关闭弹窗", exact: true });
+  const discard = page.getByRole("button", { name: "放弃并退出", exact: true });
+  const newTask = page.getByRole("button", { name: "新建任务", exact: true });
+  await closeDraft.click();
+  await draft.waitFor({ state: "hidden" });
+  await newTask.click();
+  await wait(page.getByRole("dialog").filter({ has: draft }));
+  await draft.fill("Unsaved idea");
+  await page.keyboard.press("Escape");
+  await wait(page.getByRole("dialog").filter({ has: discard }));
+  await page.keyboard.press("Escape");
+  await discard.waitFor({ state: "hidden" });
+  assert.equal(await draft.inputValue(), "Unsaved idea");
+  await closeDraft.click();
+  await discard.click();
+  await draft.waitFor({ state: "hidden" });
+  await newTask.click();
+  await wait(draft);
+  assert.equal(await draft.inputValue(), "");
   await page.getByLabel("任务标记（可选）", { exact: true }).fill("Desktop workflow");
   await page.getByLabel("任务详情", { exact: true }).fill("Submit the first result");
   await page.getByRole("button", { name: "执行设置", exact: true }).click();
   await page.getByText("Fixture alternate", { exact: true }).click();
   await wait(page.getByText("low", { exact: true }));
   await page.getByRole("switch", { name: "Fast", exact: true }).click();
+  await closeDraft.click();
+  await page.getByRole("button", { name: "继续编辑", exact: true }).click();
+  assert.equal(await draft.inputValue(), "Submit the first result");
+  assert.equal(await page.getByRole("switch", { name: "Fast", exact: true }).isChecked(), true);
   const picker = page.getByRole("button", { name: "选择项目", exact: true });
   await picker.click();
   await page.getByRole("tab", { name: "新建项目" }).click();
@@ -270,7 +294,7 @@ try {
   await wait(page.getByText("Submit the edited briefing", { exact: true }));
   const disposable = await client.call("task.create", {
     projectId: queued.projects.find(({ name }) => name === "UI Checkout").id,
-    title: "Disposable task", description: "Wait forever",
+    title: "Disposable task", description: "Wait forever " + "long-path".repeat(40),
   });
   const disposableCard = page.getByRole("button", { name: disposable.title, exact: true });
   const runningTasks = page.getByTestId("task-column-running");
@@ -279,6 +303,25 @@ try {
   await wait(runningTasks.getByRole("button", { name: disposable.title, exact: true }));
   await client.call("task.cancel", { taskId: disposable.id });
   await wait(waitingTasks.getByRole("button", { name: disposable.title, exact: true }));
+  // A long unbroken description must not push the last column off screen.
+  for (const width of [860, 1200, 1440]) {
+    await app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, 800), width);
+    await page.waitForFunction((width) => Math.abs(window.innerWidth - width) < 32, width);
+    await page.waitForFunction(() => {
+      const columns = [...document.querySelectorAll('[data-testid^="task-column-"]')];
+      const board = columns[0]?.parentElement;
+      if (!board || columns.length !== 5 || board.scrollWidth > board.clientWidth) return false;
+      const first = columns[0].getBoundingClientRect();
+      return columns.every((column) => {
+        const box = column.getBoundingClientRect();
+        return box.top === first.top && box.width > 0 && Math.abs(box.width - first.width) < 1 &&
+          box.left >= 0 && box.right <= window.innerWidth && column.scrollWidth <= column.clientWidth;
+      });
+    }, undefined, { timeout: 5000 });
+    if (process.env.AGENTBOARD2_TEST_BOARD_SCREENSHOTS) {
+      await page.screenshot({ path: join(process.env.AGENTBOARD2_TEST_BOARD_SCREENSHOTS, "board-" + width + ".png") });
+    }
+  }
   assert.equal(await runningTasks.getByRole("button", { name: disposable.title, exact: true }).count(), 0);
   await disposableCard.click({ button: "right" });
   await page.getByRole("menuitem", { name: "删除", exact: true }).click();
@@ -445,9 +488,23 @@ try {
     { id: nativeId, name: "Desktop native conversation", cwd: projectPath, updatedAt: 1_778_000_000,
       prompt: "Previously asked from the CLI", reply: "Previously answered in the CLI" },
   ]));
-  await page.getByRole("button", { name: "会话历史", exact: true }).click();
-  await page.getByRole("button", { name: "导入 CLI 会话", exact: true }).click();
-  await page.getByRole("button", { name: /Desktop native conversation/u }).click();
+  const historyButton = (name) => page.getByRole("button", { name, exact: true });
+  assert.equal(await historyButton("代理会话历史").count(), 0);
+  await historyButton("会话历史").click();
+  await wait(historyButton("当前项目"));
+  await wait(historyButton("展开会话预览 Keep closed"));
+  const archivedPreview = historyButton("展开会话预览 Other device renamed");
+  assert.equal(await archivedPreview.count(), 0);
+  await historyButton("已归档").click();
+  await archivedPreview.click();
+  await historyButton("恢复").click();
+  await historyButton("收起会话预览 Other device renamed").waitFor({ state: "hidden" });
+  await historyButton("全部项目").click();
+  await archivedPreview.click();
+  await historyButton("归档").click();
+  await historyButton("收起会话预览 Other device renamed").waitFor({ state: "hidden" });
+  await historyButton("CLI 会话").click();
+  await page.getByText("Desktop native conversation", { exact: true }).click();
   await wait(page.getByText("Previously answered in the CLI", { exact: true }));
   if (process.env.AGENTBOARD2_TEST_DESKTOP_HISTORY_SCREENSHOT) {
     await page.screenshot({ path: process.env.AGENTBOARD2_TEST_DESKTOP_HISTORY_SCREENSHOT });

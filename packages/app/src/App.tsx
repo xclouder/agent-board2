@@ -54,6 +54,7 @@ function Workspace() {
   const fleet = useFleet();
   const { width } = useWindowDimensions();
   const compact = width < 760;
+  const denseBoard = !compact && width < 1240;
   const [showProjects, setShowProjects] = useState(false);
   const [historyBrowserOpen, setHistoryBrowserOpen] = useState(false);
   const [column, setColumn] = useState<TaskDisplayStage>("todo");
@@ -298,20 +299,20 @@ function Workspace() {
           <Text style={[styles.tabCount, stage === column && { color: stageStyle[stage].color }]}>{cardsByColumn[stage].length}</Text>
         </Pressable>)}
       </View>}
-      <ScrollView horizontal={!compact} style={{ flex: 1 }} contentContainerStyle={[styles.columns, compact && styles.compactColumns]} accessibilityLabel="全局任务看板">
+      <View style={[styles.columns, denseBoard && styles.denseColumns, compact && styles.compactColumns]} accessibilityLabel="全局任务看板">
         {(compact ? [column] : boardColumns).map((stage) => {
           const theme = stageStyle[stage];
           const items = cardsByColumn[stage];
           return <View style={styles.column} key={stage} testID={`task-column-${stage}`}>
-            <View style={styles.columnHeader}>
+            <View style={[styles.columnHeader, denseBoard && styles.denseColumnHeader]}>
               <View style={[styles.dot, { backgroundColor: theme.color }]} />
-              <Text accessibilityRole="header" style={styles.columnTitle}>{theme.title}</Text>
+              <Text accessibilityRole="header" style={[styles.columnTitle, denseBoard && { fontSize: 13 }]}>{theme.title}</Text>
               <View style={[styles.count, { backgroundColor: theme.soft }]}>
                 <Text style={[styles.countText, { color: theme.color }]}>{items.length}</Text>
               </View>
             </View>
-            <ScrollView nestedScrollEnabled={compact} contentContainerStyle={styles.columnBody}>
-              {items.length ? items.map((item) => <TaskCard key={`${item.machine.key}/${item.task.id}`} item={item}
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.columnBody, denseBoard && { paddingHorizontal: 4 }]}>
+              {items.length ? items.map((item) => <TaskCard dense={denseBoard} key={`${item.machine.key}/${item.task.id}`} item={item}
                 act={(kind) => setTaskAction({ kind, item })}
                 open={() => item.task.stage === "todo"
                   ? setSelection({ machine: item.machine.key, task: item.task.id })
@@ -320,7 +321,7 @@ function Workspace() {
             </ScrollView>
           </View>;
         })}
-      </ScrollView>
+      </View>
       </>}
     </View>
     {compact && <ProjectDrawer open={showProjects} width={Math.min(336, width - 48)} close={() => setShowProjects(false)}>
@@ -449,7 +450,8 @@ function TaskActionDialog({ action, fleet, close }: {
   </Dialog>;
 }
 
-function TaskCard({ item: { task, machine, project }, open, act }: {
+function TaskCard({ item: { task, machine, project }, dense, open, act }: {
+  dense: boolean;
   item: Card; open(): void; act(kind: "edit" | "delete"): void;
 }) {
   const provider = machine.snapshot?.providers.find((value) => value.id === task.providerId);
@@ -458,7 +460,7 @@ function TaskCard({ item: { task, machine, project }, open, act }: {
     { label: "删除", run: () => act("delete"), destructive: true },
   ] : undefined;
   return <ContextMenuButton options={options} accessibilityLabel={task.title || task.description} onPress={open}
-    style={({ pressed }) => [styles.card, pressed && { backgroundColor: palette.accentSoft }]}>
+    style={({ pressed }) => [styles.card, dense && { padding: 7 }, pressed && { backgroundColor: palette.accentSoft }]}>
     <Text style={styles.cardScope} numberOfLines={1}>{[machine.name, project?.name].filter(Boolean).join(" / ")}</Text>
     <Text style={styles.cardTitle} numberOfLines={2}>{task.title || "未标记任务"}</Text>
     <Text style={styles.cardDescription} numberOfLines={2}>{task.description}</Text>
@@ -548,14 +550,16 @@ const styles = StyleSheet.create({
   summary: { fontSize: 13, marginTop: 4, color: palette.secondary },
   search: { width: 190 },
   toolbarControl: { height: 42 },
-  columns: { gap: 12, paddingHorizontal: 24, paddingBottom: 22, flexGrow: 1 },
+  columns: { flex: 1, flexDirection: "row", minHeight: 0, gap: 12, paddingHorizontal: 24, paddingBottom: 22 },
+  denseColumns: { gap: 6, paddingHorizontal: 12, paddingBottom: 12 },
   compactColumns: { paddingHorizontal: 13, paddingBottom: 13 },
   tabs: { flexDirection: "row", gap: 4, paddingHorizontal: 13, marginBottom: 11 },
   tab: { flex: 1, minHeight: 43, justifyContent: "center", alignItems: "center", backgroundColor: palette.paper, borderRadius: 8 },
   tabLabel: { fontSize: 12, fontWeight: "700", color: palette.secondary },
   tabCount: { fontSize: 11, color: palette.muted },
-  column: { backgroundColor: "#eef0f6", flex: 1, minWidth: 216, borderRadius: 12, borderWidth: 1, borderColor: "#e5e8f2" },
+  column: { backgroundColor: "#eef0f6", flex: 1, minWidth: 0, borderRadius: 12, borderWidth: 1, borderColor: "#e5e8f2" },
   columnHeader: { flexDirection: "row", marginHorizontal: 13, height: 50, alignItems: "center", gap: 8 },
+  denseColumnHeader: { marginHorizontal: 6, gap: 4, height: 42 },
   columnTitle: { fontSize: 15, fontWeight: "700", color: palette.ink, flex: 1 },
   count: { borderRadius: 6, paddingHorizontal: 6, paddingVertical: 3, minWidth: 21, alignItems: "center" },
   countText: { fontSize: 12, fontWeight: "700" },
@@ -566,8 +570,8 @@ const styles = StyleSheet.create({
   cardScope: { color: palette.muted, fontSize: 12 },
   cardTitle: { color: palette.ink, fontWeight: "700", fontSize: 15, lineHeight: 20 },
   cardDescription: { color: palette.secondary, fontSize: 13, lineHeight: 19 },
-  cardFooter: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 3 },
-  providerTag: { backgroundColor: palette.accentSoft, color: palette.accent, paddingVertical: 4, paddingHorizontal: 7, borderRadius: 5, fontWeight: "600", fontSize: 11 },
+  cardFooter: { flexDirection: "row", flexWrap: "wrap", gap: 4, alignItems: "center", justifyContent: "space-between", marginTop: 3 },
+  providerTag: { maxWidth: "100%", backgroundColor: palette.accentSoft, color: palette.accent, paddingVertical: 4, paddingHorizontal: 7, borderRadius: 5, fontWeight: "600", fontSize: 11 },
   cardDate: { color: palette.muted, fontSize: 11 },
   cardAttention: { color: "#905219", fontSize: 11, fontWeight: "600" },
 });
