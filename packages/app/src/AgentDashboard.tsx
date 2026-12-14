@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { AgentSurface } from "@agentboard2/protocol";
 import { palette } from "./ui";
+import { ShareChart, TrendChart } from "./AgentCharts";
+import { SequenceDiagram } from "./SequenceDiagram";
 
 type Widget = AgentSurface["components"][number];
 
@@ -37,6 +39,10 @@ function WidgetView({ item }: { item: Widget }) {
       {!!item.detail && <Text style={styles.muted}>{item.detail}</Text>}
     </View>;
     case "Table": return <DataTable {...item} />;
+    case "PieChart":
+    case "DonutChart": return <ShareChart {...item} />;
+    case "LineChart": return <TrendChart {...item} />;
+    case "SequenceDiagram": return <SequenceDiagram {...item} />;
     case "Diff": return <View>
       <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)}>
         <Text style={styles.label}>{expanded ? "▾ " : "▸ "}{item.label}</Text>

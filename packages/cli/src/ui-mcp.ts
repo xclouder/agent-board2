@@ -31,7 +31,11 @@ server.registerTool("request_ui_input", {
 for (const tool of ["show_ui", "update_ui"] as const) {
   server.registerTool(tool, {
     description: (tool === "show_ui" ? "Display" : "Replace") +
-      " a dashboard in this turn. Reuse surfaceId for live updates. Always provide the full snapshot. Use request_ui_input for decisions.",
+      " a dashboard in this turn. Use PieChart or DonutChart for nonnegative shares, LineChart for ordered trends, " +
+      "and BarChart for comparisons. Charts take label, optional unit and 1–24 points with label and numeric value. " +
+      "Use SequenceDiagram for interactions over time: label, participants (unique names in column order), " +
+      "messages (ordered objects with from, to, label, optional kind request or response). Use participant names as endpoints. " +
+      "Reuse surfaceId for live updates. Always provide the full snapshot. Use request_ui_input for decisions.",
     inputSchema: agentSurface,
   }, ({ surfaceId }) => ({ content: [{ type: "text", text: tool + " " + surfaceId }] }));
 }

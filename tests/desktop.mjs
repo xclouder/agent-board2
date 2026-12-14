@@ -413,6 +413,19 @@ try {
   await wait(page.getByText(/fixture session.*Android.*release.*是/u));
   await wait(page.getByText("100%", { exact: true }));
   await page.getByRole("button", { name: "按Time排序" }).click();
+  for (const name of ["Core 3 60%", "Hits 9 90%", "Mon -2ms"]) {
+    const point = page.getByRole("button", { name, exact: true });
+    await point.click();
+    await wait(page.getByRole("button", { name, exact: true, pressed: true }));
+  }
+  await wait(page.getByText("Mon · -2ms", { exact: true }));
+  await page.getByRole("button", { name: "放大查看 消息发送流程" }).click();
+  await wait(page.getByText(/同步执行状态/u));
+  await page.getByRole("button", { name: "放大时序图" }).click();
+  await wait(page.getByText("125%", { exact: true }));
+  await page.getByRole("button", { name: "重置缩放" }).click();
+  await page.getByRole("button", { name: "关闭弹窗" }).click();
+  await page.getByText(/同步执行状态/u).waitFor({ state: "hidden" });
   await wait(page.getByText("Time ↑", { exact: true }));
   await page.getByText("Preview changes", { exact: true }).or(page.getByText("▸ Preview changes", { exact: true })).first().click();
   await wait(page.getByText(/-old.*\+new/su).last());

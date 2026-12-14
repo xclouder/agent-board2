@@ -32,7 +32,18 @@ function dashboard(tool, surfaceId, percent, server = "agentboard2_ui") {
   const args = tool === "close_ui" ? { surfaceId } : { surfaceId, title: "Build monitor", components: [
     { component: "Progress", label: "Build progress", percent },
     { component: "Table", columns: ["Module", "Time"], rows: [["Engine", "12"], ["App", "3"]] },
+    { component: "SequenceDiagram", label: "消息发送流程", participants: ["手机端", "Relay", "主机"], messages: [
+      { from: "手机端", to: "Relay", label: "发送消息" },
+      { from: "Relay", to: "主机", label: "转发加密请求" },
+      { from: "主机", to: "主机", label: "处理任务" },
+      { from: "主机", to: "Relay", label: "返回回执", kind: "response" },
+      { from: "Relay", to: "手机端", label: "确认送达", kind: "response" },
+      { from: "主机", to: "手机端", label: "同步执行状态", kind: "response" },
+    ] },
     { component: "BarChart", label: "Frame time", unit: "ms", points: [{ label: "GPU", value: 12 }] },
+    { component: "PieChart", label: "Modules", points: [{ label: "Core", value: 3 }, { label: "App", value: 2 }] },
+    { component: "DonutChart", label: "Cache", points: [{ label: "Hits", value: 9 }, { label: "Misses", value: 1 }] },
+    { component: "LineChart", label: "Delta", unit: "ms", points: [{ label: "Mon", value: -2 }, { label: "Tue", value: 4 }, { label: "Wed", value: 3 }] },
     { component: "Diff", label: "Preview changes", patch: "-old\n+new" },
   ] };
   notify("item/completed", { threadId: sessionId, turnId, item: { type: "mcpToolCall", id: randomUUID(),

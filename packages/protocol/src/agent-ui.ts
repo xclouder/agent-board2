@@ -17,11 +17,29 @@ export function formComponents(questions: AgentQuestion[]) {
 const label = z.string().trim().min(1).max(128);
 const cell = z.string().max(256);
 const point = z.object({ label, value: z.number().min(-1e12).max(1e12) }).strict();
+const chart = { label, unit: z.string().max(20).optional(), points: z.array(point).min(1).max(24) };
+const shares = z.array(point.extend({ value: point.shape.value.nonnegative() })).min(1).max(24);
+const participant = z.string().trim().min(1).max(48);
+const sequence = z.object({
+  component: z.literal("SequenceDiagram"), label,
+  participants: z.array(participant).min(1).max(12),
+  messages: z.array(z.object({
+    from: participant, to: participant, label: z.string().trim().min(1).max(256),
+    kind: z.enum(["request", "response"]).optional(),
+  }).strict()).min(1).max(80),
+}).strict().refine(({ participants, messages }) => {
+  const names = new Set(participants);
+  return names.size === participants.length && messages.every(m => names.has(m.from) && names.has(m.to));
+}, "Use unique participants and reference their names in from and to");
 const widget = z.discriminatedUnion("component", [
   z.object({ component: z.literal("Text"), text: z.string().max(4096) }).strict(),
   z.object({ component: z.literal("Metric"), label, value: cell, detail: cell.optional() }).strict(),
   z.object({ component: z.literal("Progress"), label, percent: z.number().min(0).max(100) }).strict(),
-  z.object({ component: z.literal("BarChart"), label, unit: z.string().max(20).optional(), points: z.array(point).min(1).max(24) }).strict(),
+  z.object({ component: z.literal("BarChart"), ...chart }).strict(),
+  z.object({ component: z.literal("PieChart"), ...chart, points: shares }).strict(),
+  z.object({ component: z.literal("DonutChart"), ...chart, points: shares }).strict(),
+  z.object({ component: z.literal("LineChart"), ...chart }).strict(),
+  sequence,
   z.object({ component: z.literal("Table"), columns: z.array(label).min(1).max(8),
     rows: z.array(z.array(cell).max(8)).max(60) }).strict(),
   z.object({ component: z.literal("Diff"), label, patch: z.string().max(8192) }).strict(),
@@ -43,6 +61,11 @@ export function surfaceText(surface: AgentSurface) {
       case "Text": return c.text;
       case "Metric": return [c.label, c.value, c.detail].filter(Boolean).join(" · ");
       case "Progress": return c.label + " " + c.percent + "%";
+      case "SequenceDiagram": return [c.label, ...c.messages.map((m, i) =>
+        `${i + 1}. ${m.from} ${m.kind === "response" ? "-->" : "→"} ${m.to} · ${m.label}`)].join("\n");
+      case "PieChart":
+      case "DonutChart":
+      case "LineChart":
       case "BarChart": return [c.label, ...c.points.map(p => p.label + " " + p.value + (c.unit ?? ""))].join("\n");
       case "Table": return [c.columns, ...c.rows].map(row => row.join(" | ")).join("\n");
       case "Diff": return c.label + "\n" + c.patch;

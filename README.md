@@ -60,9 +60,31 @@ AgentBoard2 通过 Codex 的应用上下文传递偏好，原始消息保持不�
     {"component":"Progress","label":"准备进度","percent":20},
     {"component":"Metric","label":"缓存命中率","value":"78%"},
     {"component":"BarChart","label":"耗时","unit":"s","points":[{"label":"引擎","value":12},{"label":"资源","value":5}]},
+    {"component":"PieChart","label":"模块分布","points":[{"label":"核心","value":3},{"label":"应用","value":2}]},
+    {"component":"DonutChart","label":"缓存命中","points":[{"label":"命中","value":78},{"label":"未命中","value":22}]},
+    {"component":"LineChart","label":"耗时趋势","unit":"s","points":[{"label":"周一","value":12},{"label":"周二","value":8},{"label":"周三","value":10}]},
     {"component":"Table","columns":["模块","耗时"],"rows":[["引擎","12"],["资源","5"]]},
     {"component":"Diff","label":"查看配置变更","patch":"-cache=false\n+cache=true"}
   ]
+}
+```
+
+每张图表接受 1–24 个数据点，可选填单位 `unit`。饼图和环形图使用非负数自动计算占比，点击扇区或图例高亮分类。折线图按输入顺序连线，支持负数，点击对应列查看精确值，窄屏可横向滑动。选中状态仅在本地显示。
+
+时序图 `SequenceDiagram` 按 `participants` 顺序从左到右排列 1–12 个参与方，名称不可重复。`messages` 按时间顺序包含 1–80 步，`from` 和 `to` 使用参与方名称，可以相同。请求默认画实线，响应设置 `kind: "response"` 画虚线。点击卡片的「放大查看」可单独打开完整时序图，支持缩放和滚动。
+
+```json
+{
+  "surfaceId": "sync", "title": "同步流程",
+  "components": [{
+    "component": "SequenceDiagram", "label": "状态查询",
+    "participants": ["客户端", "主机"],
+    "messages": [
+      {"from":"客户端", "to":"主机", "label":"请求最新状态"},
+      {"from":"主机", "to":"主机", "label":"读取缓存"},
+      {"from":"主机", "to":"客户端", "label":"返回状态", "kind":"response"}
+    ]
+  }]
 }
 ```
 
