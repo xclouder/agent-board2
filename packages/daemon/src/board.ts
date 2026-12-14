@@ -5,7 +5,7 @@ import { mkdtemp, open as openFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { surfaceText } from "@agentboard2/protocol";
+import { effortChoice, surfaceText } from "@agentboard2/protocol";
 import { setImmediate as yieldToDaemon } from "node:timers/promises";
 import type {
   AgentControls, AgentOption, AgentQuestion, ApprovalContext, ChatAttachment, Conversation, ConversationPage, DictationCleanupProvider, Message, Params, PermissionRequest, ProviderInfo, QueuedMessage, Results, ResumeHistoryDepth, ResumeSessionSource, ServerFrame, Snapshot, Task, TimelineItem,
@@ -2219,7 +2219,7 @@ export class Board {
       const settings = catalog.settings?.[id];
       const effort = settings?.efforts.length ? {
         id: "effort", label: "推理强度", current: settings.defaultEffort,
-        choices: settings.efforts.map((value) => ({ id: value, label: value })),
+        choices: settings.efforts.map((value) => effortChoice(providerId, value)),
       } : undefined;
       return { model: id, effort };
     });
@@ -2880,6 +2880,10 @@ export class Board {
       const selectedModel = entry.task.selectedOptions?.model;
       if (!compact && selectedModel && session.controls?.().options.find(({ id, category }) => id === "model" || category === "model")?.current !== selectedModel) {
         throw new Error("当前会话无法使用已选模型，请重新选择模型后发送");
+      }
+      if (!compact && plugin.id === "codex" && entry.task.selectedOptions?.effort === "persistent" &&
+          session.controls?.().options.find(({ id }) => id === "effort")?.current !== "persistent") {
+        throw new Error("当前 Codex 模型不支持持续模式，请重新选择推理强度");
       }
       const text = await session.run(firstPrompt, {
         command,

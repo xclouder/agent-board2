@@ -155,6 +155,10 @@ export interface QueuedMessage {
   heldByClear?: true;
 }
 
+export function effortChoice(providerId: string | undefined, id: string) {
+  return { id, label: providerId === "codex" && id === "persistent" ? "∞ 持续" : id };
+}
+
 export interface AgentOption {
   id: string;
   category?: "model";

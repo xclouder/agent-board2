@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
-import { internalTaskProjectId, type Params, type Project, type Results, type Task } from "@agentboard2/protocol";
+import { effortChoice, internalTaskProjectId, type Params, type Project, type Results, type Task } from "@agentboard2/protocol";
 import type { Machine } from "./useFleet";
 import { desktopBridge } from "./connectionStorage";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
@@ -97,7 +97,8 @@ export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, o
         <ChoiceList options={choices} selected={selected} onChange={(id) => { if (id !== selected) { onEdit?.(); changeModel(id); } }} />
         {!!intensity && <>
           <Text style={style.choiceLabel}>推理强度</Text>
-          <ChoiceList options={efforts.map((id) => ({ id, label: id }))} selected={intensity} onChange={(id) => { if (id !== intensity) { onEdit?.(); setEffort(id); } }} />
+          <ChoiceList options={efforts.map((id) => effortChoice(providerId, id))} selected={intensity} onChange={(id) => { if (id !== intensity) { onEdit?.(); setEffort(id); } }} />
+          {providerId === "codex" && intensity === "persistent" && <Text style={style.hint}>Codex 将持续处理长任务，可随时停止。</Text>}
         </>}
         {settings?.fast && <View style={style.row}>
           <Text style={style.choiceLabel}>Fast</Text>

@@ -81,6 +81,38 @@ test("generates the task mark from the latest brief and sends the saved model, e
   });
 });
 
+test("Codex persistent effort uses native turn settings and resets on model change", async () => {
+  const daemon = await start();
+  const client = await connect(daemon.connection.direct);
+  const project = await client.call("project.add", { path: scratch() });
+  const providerId = "codex";
+  await client.call("provider.set", { providerId, config: {
+    command: process.execPath, args: [fixture, providerId], env: { FIXTURE_TASK_OPTIONS: "1", FIXTURE_PERSISTENT: "1" },
+  } });
+  const model = "fixture-alternate";
+  const choice = { id: "persistent", label: "∞ 持续" };
+  const catalog = await client.call("task.options", { providerId, model });
+  expect(catalog.effort?.choices).toContainEqual(choice);
+  const { id: taskId } = await client.call("task.create", { projectId: project.id, description: "Long task",
+    execution: { providerId, options: { model, effort: "persistent" } } });
+  await client.call("task.start", { taskId });
+  const result = await waitTask(client, taskId, "running");
+  expect(result.task.error).toBeUndefined();
+  const params = () => JSON.parse(readFileSync(join(project.path, ".task-options"), "utf8"));
+  expect(params()).toMatchObject({ model, effort: "persistent", collaborationMode: { settings: { reasoning_effort: "persistent" } } });
+  const controls = await client.call("chat.controls", { taskId });
+  expect(controls.goal).toBeNull();
+  expect(controls.options.find(o => o.id === "effort")?.choices).toContainEqual(choice);
+  await client.call("chat.option", { taskId, option: "effort", value: "low" });
+  await client.call("task.message", { taskId, text: "Normal task" });
+  await waitTask(client, taskId, "running");
+  expect(params().effort).toBe("low");
+  await client.call("chat.option", { taskId, option: "effort", value: "persistent" });
+  const changed = await client.call("chat.option", { taskId, option: "model", value: "fixture-model" });
+  expect(changed.options.find(o => o.id === "effort")?.choices).not.toContainEqual(choice);
+  await expect(client.call("chat.option", { taskId, option: "effort", value: "persistent" })).rejects.toThrow();
+});
+
 test("moves an unassigned draft between workspaces and starts with saved settings", async () => {
   const home = scratch();
   const daemon = await start({ home });

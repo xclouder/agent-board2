@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { JsonRpcProcess, launchEnvironment, record, type Launch } from "./rpc.js";
-import { expandedAgentForm, agentSurface, surfaceKey } from "@agentboard2/protocol";
+import { expandedAgentForm, agentSurface, effortChoice, surfaceKey } from "@agentboard2/protocol";
 import { historyTimestamp, initializeCodex, sameWorkspace, type NativeMessage, type NativeSearchLine } from "./history.js";
 import { codexFileChanges } from "./file-edits.js";
 import { CodexWorkers } from "./codex-workers.js";
@@ -333,7 +333,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         choices: codexModelChoices(models),
       }, {
         id: "effort", label: "推理强度", current: selectedEffort,
-        choices: efforts.map((id) => ({ id, label: id })),
+        choices: efforts.map((id) => effortChoice("codex", id)),
       }, {
         id: "speed", label: "Fast", current: selectedSpeed,
         choices: fast ? [{ id: "default", label: "关闭" }, { id: "priority", label: "开启" }] : [],
@@ -658,7 +658,10 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
           return respondToCodexPrompt(method, params, hooks, runItemDetails.get(String(params.itemId)));
         };
         rpc.onClose = (error) => { closeWorkers(error); completion.reject(error); };
-        const timer = setTimeout(() => completion.reject(new Error("Codex turn timed out")), 60 * 60_000);
+        // Persistent effort is a native long-running turn. Keep manual cancellation
+        // and RPC disconnect handling, without cutting it off after an hour.
+        const timer = !compact && selectedEffort === "persistent" ? undefined
+          : setTimeout(() => completion.reject(new Error("Codex turn timed out")), 60 * 60_000);
         try {
           if (compact) {
             await rpc.request("thread/compact/start", { threadId: id });

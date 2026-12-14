@@ -31,7 +31,8 @@ interface PickerProps {
 export function ModelPicker(props: PickerProps) {
   const model = props.options.find(isModel);
   const selected = model?.current ?? props.selectedModel;
-  const label = model?.choices.find(({ id }) => id === selected)?.label ?? selected ?? "选择模型";
+  const persistent = props.provider.id === "codex" && props.options.some(o => o.id === "effort" && o.current === "persistent");
+  const label = (persistent ? "∞ " : "") + (model?.choices.find(({ id }) => id === selected)?.label ?? selected ?? "选择模型");
   if (Platform.OS === "android") return <AndroidModelPicker {...props} modelLabel={label} />;
   return <ComposerPopover label="选择模型" width={416} height={360} disabled={props.disabled}
     triggerStyle={styles.trigger} trigger={<>
