@@ -1,5 +1,7 @@
 # Third-party code
 
+- The standalone macOS daemon includes the Node.js runtime and its LICENSE, node-pty, ripgrep, Koffi and transcribe.cpp with their native libraries and notices. The licenses directory includes notices for QRCode, the Model Context Protocol SDK, Agent Board and relay-wire.
+
 - Interactive forms use the Apache-2.0 licensed A2UI React renderer, web core and Markdown integration, and the MIT-licensed Model Context Protocol TypeScript SDK. Their licenses are included in the Windows desktop package.
 
 - Agent settings interactions, CLI permission mappings, Provider icons, the pinned local dictation model catalog, Android diff review interactions and note formatting, chat math parsing and selection, linked-file launch classification, and Cursor and Antigravity transcript layout mappings are adapted from the Agent Board reference checkout at `626f1ec2`, Copyright (c) 2026 Lovecast Inc., under the MIT license included in `packages/app/AGENT-BOARD-LICENSE`.

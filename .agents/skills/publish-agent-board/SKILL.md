@@ -1,6 +1,6 @@
 ---
 name: publish-agent-board
-description: Compile, publish and push AgentBoard2 releases. Include local work, sync origin/main, build Windows and signed Android packages, deploy changed Relay builds to Tencent Cloud when needed, then push main with verified version tags.
+description: Compile, publish and push AgentBoard2 releases. Include local work, sync origin/main, build Windows, standalone macOS daemon and signed Android packages, deploy changed Relay builds to Tencent Cloud when needed, then push main with verified version tags.
 ---
 
 # Publish AgentBoard2
@@ -21,6 +21,7 @@ Use this sequence for a full release. Honor narrower user requests such as build
 ## 3. Build and verify
 
 - Run `npm ci`, `npm run typecheck`, `npm test` and `npm run package:desktop`. Build the signed APK on Windows with Android SDK and JDK using `& .agents/skills/publish-agent-board/scripts/build-android-signed.ps1`. Reuse the protected signing identity in `%LOCALAPPDATA%/AgentBoard2/signing` or the existing `AGENTBOARD2_ANDROID_KEYSTORE` and password/alias environment variables.
+- Run `npm run package:daemon:mac` on every full release, including app-only releases. It uses curl and tar, verifies pinned downloads, tests the bundled CLI against a temporary local daemon and checks both Mach-O architectures. Keep `artifacts/AgentBoard2-daemon-macos-{arm64,x64}-<app-version>.tgz` and `artifacts/install-agentboard2-daemon.sh` together. The installer embeds both SHA-256 hashes. On an available clean Mac, test the matching archive with the installer, status, pairing and restart. Report any untested platforms. The distribution is not Apple notarized.
 - Verify the NSIS EXE, matching blockmap and `latest.yml` version and SHA-512 in `packages/desktop/release/<app-version>`. Verify `artifacts/AgentBoard2-android-<app-version>.apk` version, increasing versionCode, ABIs and certificate against the previous published APK.
 - Only if `includeRelay` is true, build Linux x64 with the build stage of `relay/Dockerfile`, extract `/app/_build/prod/rel/agentboard2_relay`, and run `sh relay/npm/pack.sh <extracted-release> artifacts`. Check the tarball version and readiness endpoint. Keep npm registry publication disabled unless requested.
 - Review and commit the generated version changes in a **separate release commit**. The publisher compares this commit with its parent to determine whether to upload Relay. Verify a clean tree and record the release SHA. Fetch main again before publishing. If it advanced beyond the integrated history, integrate it and rebuild from the updated source before making anything public.
@@ -28,7 +29,7 @@ Use this sequence for a full release. Honor narrower user requests such as build
 ## 4. Publish GitHub releases
 
 - Run `node .agents/skills/publish-agent-board/scripts/push-release.mjs tags <full-release-sha>`. The publisher requires both remote tags before upload. The script reads the committed app version, creates or reuses `v<app-version>` and `android-v<app-version>` on the release commit, and pushes only those tags. Stop on conflicts and never move an existing tag.
-- With `GH_TOKEN` or `GITHUB_TOKEN` set, run `node .agents/skills/publish-agent-board/scripts/publish-github.mjs`. Verify the Windows latest release, Android prerelease, asset lists and SHA-256 digests. An app-only release has three Windows files and one APK. A Relay release adds its tarball to the Windows release.
+- With `GH_TOKEN` or `GITHUB_TOKEN` set, run `node .agents/skills/publish-agent-board/scripts/publish-github.mjs`. Verify asset lists and SHA-256 digests. The latest stable release contains three Windows files, both macOS daemon archives and the installer script under the same app tag. A Relay release adds its tarball. The Android prerelease contains one APK. Check the stable installer URL in README against the generated script.
 
 ## 5. Deploy Relay when needed
 
@@ -36,6 +37,8 @@ Use this sequence for a full release. Honor narrower user requests such as build
 - For a required deployment use the configured Tencent Cloud Relay target and existing service manager. Verify the uploaded artifact checksum. Preserve the service configuration, group credentials and persistent data. Back up the current build and group file, replace the service using its existing deployment method, and never run two processes against the same group file. Verify the installed version, `/health`, `/ready`, host reconnection and a client round trip. On failure restore the previous working build, check recovery and report the partial release.
 
 ## 6. Push main with the version tags
+
+- Include the macOS installer and both architecture download links in the final report, with the Mac validation status.
 
 - After publication and successful or skipped deployment, run `node .agents/skills/publish-agent-board/scripts/push-release.mjs final <full-release-sha>`. This atomic push includes main and both version tags, even on retries. Only report success after the script verifies all three remote refs resolve to the release SHA. Report the tag names and SHA alongside versions, download links, artifact checks and Relay deployment status.
 - On retry resume at the failed step. Reuse the original version inputs, verified files, commit and tags. For a rejected final push, fetch main and reconcile without forcing or moving published tags. If integration changes published content, rebuild under a fresh version. Report outstanding steps explicitly.

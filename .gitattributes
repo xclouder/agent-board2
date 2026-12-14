@@ -1,1 +1,2 @@
 relay/** text eol=lf
+scripts/macos/*.sh text eol=lf

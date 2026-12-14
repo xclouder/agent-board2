@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
+import { verifiedMacAssets } from "../../../../scripts/macos/assets.mjs";
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const remote = git("remote", "get-url", "origin");
@@ -25,8 +26,9 @@ const releases = [
     tag: `v${appVersion}`,
     name: `AgentBoard2 ${appVersion}`,
     prerelease: false,
-    body: `Windows x64 installer and update metadata.${relayNote}\n\nAndroid installers are published under android-v${appVersion}.`,
+    body: `Windows x64 installer and update metadata.${relayNote}\n\nStandalone macOS daemon (Apple Silicon and Intel). [Installation and Relay pairing](https://github.com/${repository}/blob/v${appVersion}/README.md#macos-daemon).\n\nAndroid installers are published under android-v${appVersion}.`,
     paths: [join(desktopDir, installer), join(desktopDir, `${installer}.blockmap`), join(desktopDir, "latest.yml"),
+      ...verifiedMacAssets(),
       ...(includeRelay ? [join("artifacts", `agentboard2-relay-${relayVersion}.tgz`)] : [])],
   },
   {

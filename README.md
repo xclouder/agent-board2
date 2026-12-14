@@ -96,6 +96,42 @@ AgentBoard2 通过 Codex 的应用上下文传递偏好，原始消息保持不�
 
 安装后在 Android 点「连接远程机器」，扫描主机的配对二维码或粘贴配对链接。也可以直接打开 `agentboard2://pair` 配对链接，再确认连接。Android 将连接凭据存入系统安全存储。
 
+## macOS daemon
+
+Mac 可以只安装主机服务，无需桌面端、源码或系统 Node.js。安装器按架构选择 Apple Silicon 或 Intel 包，校验 SHA-256 后注册当前用户的 LaunchAgent。用登录桌面的普通用户运行，勿用 sudo。先把示例地址换成实际 Relay 地址。
+
+```sh
+(set -e
+  script=$(mktemp)
+  trap 'rm -f "$script"' EXIT
+  curl -fsSL https://github.com/xclouder/agent-board2/releases/latest/download/install-agentboard2-daemon.sh -o "$script"
+  /bin/sh "$script" --relay wss://relay.example.com --name "Mac"
+)
+```
+
+服务安装后立即启动，之后随用户登录启动。可用 `--public-relay` 指定客户端使用的地址。省略 `--relay` 时沿用已保存配置，首次未配置时仅在本机运行。要更换地址，重新运行安装命令即可。需要使用的 Provider CLI 仍需在 Mac 上安装和登录，服务会保留安装时的 PATH。
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+agentboard2-daemon status
+agentboard2-daemon pair --qr         # 用手机扫码，或用 pair --link 获取配对链接
+agentboard2-daemon group join ~/host-invite.txt
+agentboard2-daemon cli provider detect
+agentboard2-daemon logs -f
+agentboard2-daemon restart           # 也支持 stop 和 start
+agentboard2-daemon update            # 更新到最新正式版，会重启服务
+```
+
+二维码和链接包含访问凭据，请勿公开。服务使用 `~/.agentboard2` 保存身份、配对、项目和任务，日志位于 `~/.agentboard2/daemon.log`。升级前请先等待运行中的任务完成。不要与其他 daemon 共用正在使用的数据目录。
+
+离线安装时，将同一版本的安装脚本和对应架构的压缩包放在一起，在该目录运行以下命令（替换文件名中的架构和版本号）。安装包未经 Apple 公证。
+
+```sh
+/bin/sh install-agentboard2-daemon.sh --archive "AgentBoard2-daemon-macos-arm64-<版本号>.tgz" --relay wss://relay.example.com
+```
+
+开发者在仓库根目录执行 `npm run package:daemon:mac` 即可生成两种架构的压缩包与安装脚本，输出位于 `artifacts/`。
+
 ## 连接远程机器
 
 1. 用 [Relay npm 包](relay/README.md) 安装独立服务，或用 Docker 部署。公网使用 `wss://`。
