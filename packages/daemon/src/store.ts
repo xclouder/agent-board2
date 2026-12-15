@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import lockfile from "proper-lockfile";
 import { exportPublicKey, exportSecretKey, generateKeyPair } from "@agentboard2/relay-wire/e2ee";
-import type { AntigravityChatAuth, ChatQuickCommand, Message, Project, ProviderAccount, ProviderConfig, ProviderDefaults, QueuedMessage, ResumeSearchHit, Task, WorkspacePullRequestTarget, WorkspaceReviewNote } from "@agentboard2/protocol";
+import type { AntigravityChatAuth, ChatAttachment, ChatQuickCommand, Message, Project, ProviderAccount, ProviderConfig, ProviderDefaults, QueuedMessage, ResumeSearchHit, Task, WorkspacePullRequestTarget, WorkspaceReviewNote } from "@agentboard2/protocol";
 
 export interface StoredTask {
   task: Task;
@@ -111,7 +111,7 @@ export function loadIdentity(home: string, name?: string): Identity {
   return next;
 }
 
-type HistoryUpdate = { taskId: string; from: number };
+type TaskWrite = { taskId: string; from: number } | { taskId: string; attachments: ChatAttachment[] };
 
 export class Store {
   state: State;
@@ -136,6 +136,10 @@ export class Store {
           sequence INTEGER NOT NULL,
           data TEXT NOT NULL,
           PRIMARY KEY (task_id, sequence)
+        );
+        CREATE TABLE IF NOT EXISTS task_attachments (
+          task_id TEXT PRIMARY KEY,
+          data TEXT NOT NULL
         );
       `);
       const saved = this.db.prepare("SELECT data FROM board WHERE id = 1").get();
@@ -174,10 +178,18 @@ export class Store {
     }
   }
 
-  update<T>(mutate: (draft: State) => T, history?: HistoryUpdate): T {
+  draftAttachments(task: Task): ChatAttachment[] {
+    if (!task.draftAttachmentCount) return [];
+    const row = this.db.prepare("SELECT data FROM task_attachments WHERE task_id = ?").get(task.id);
+    const items = row && JSON.parse(String(row.data));
+    if (!Array.isArray(items) || items.length !== task.draftAttachmentCount) throw new Error("任务附件读取失败，请重新添加");
+    return items;
+  }
+
+  update<T>(mutate: (draft: State) => T, write?: TaskWrite): T {
     const draft = structuredClone(this.state);
     const result = mutate(draft);
-    this.save(draft, this.state.tasks, history);
+    this.save(draft, this.state.tasks, write);
     this.state = draft;
     return result;
   }
@@ -255,7 +267,7 @@ export class Store {
     `);
   }
 
-  private save(state: State, previous: StoredTask[], history?: HistoryUpdate): void {
+  private save(state: State, previous: StoredTask[], write?: TaskWrite): void {
     const oldTasks = new Map(previous.map((entry) => [entry.task.id, entry]));
     const removeMessages = this.db.prepare("DELETE FROM messages WHERE task_id = ? AND sequence >= ?");
     const insertMessage = this.db.prepare(`
@@ -269,9 +281,17 @@ export class Store {
         ...state,
         tasks: state.tasks.map(({ messages: _messages, ...entry }) => entry),
       }));
+      // Keep uploaded bytes out of board snapshots and unrelated board writes.
+      const history = write && "from" in write ? write : undefined;
+      if (write && "attachments" in write && write.attachments.length) {
+        this.db.prepare("INSERT OR REPLACE INTO task_attachments (task_id, data) VALUES (?, ?)")
+          .run(write.taskId, JSON.stringify(write.attachments));
+      }
+      const removeAttachments = this.db.prepare("DELETE FROM task_attachments WHERE task_id = ?");
       // Conversation messages are appended in the same transaction as stage and session changes.
       for (const { task, messages, epoch, messageOffset = 0 } of state.tasks) {
         const prior = oldTasks.get(task.id);
+        if (prior?.task.draftAttachmentCount && !task.draftAttachmentCount) removeAttachments.run(task.id);
         oldTasks.delete(task.id);
         const changedHistory = prior && (epoch !== prior.epoch || messageOffset !== (prior.messageOffset ?? 0) || messages.length < prior.messages.length);
         const rewriteFrom = history?.taskId === task.id ? history.from : undefined;
@@ -287,7 +307,10 @@ export class Store {
           if (index >= 0) insertMessage.run(task.id, messageOffset + index, JSON.stringify(messages[index]));
         }
       }
-      for (const id of oldTasks.keys()) removeMessages.run(id, 0);
+      for (const id of oldTasks.keys()) {
+        removeMessages.run(id, 0);
+        removeAttachments.run(id);
+      }
       if (this.resumeIndexAvailable && Boolean(state.resumeSearchEnabled) !== Boolean(this.state.resumeSearchEnabled)) {
         this.configureResumeIndex(Boolean(state.resumeSearchEnabled));
       }

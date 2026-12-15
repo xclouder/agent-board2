@@ -3,6 +3,7 @@ import * as ImagePicker from "expo-image-picker";
 import { Directory, File, Paths } from "expo-file-system";
 import { Buffer } from "buffer";
 import { Platform } from "react-native";
+import { requireOptionalNativeModule } from "expo";
 import type { ChatAttachment, Message } from "@agentboard2/protocol";
 
 export type Draft = { text: string; attachments: ChatAttachment[] };
@@ -136,9 +137,21 @@ export async function choosePhotos(limit: number): Promise<ChatAttachment[]> {
   }));
 }
 
-export async function chooseAttachments(): Promise<ChatAttachment[]> {
+export async function pasteAndroidFiles(limit: number): Promise<ChatAttachment[]> {
+  const media = requireOptionalNativeModule<{
+    clipboardFiles(): Promise<Array<{ uri: string; name: string; type: string }>>;
+  }>("AgentBoardAndroidImageActions");
+  if (!media?.clipboardFiles) throw new Error("请更新 Android 客户端后粘贴附件");
+  const files = await media.clipboardFiles();
+  if (!files.length) throw new Error("剪贴板中没有可读取的图片或文件，请使用添加附件");
+  if (files.length > limit) throw new Error("每个任务最多添加 3 个附件");
+  return Promise.all(files.map(({ uri, name, type }) => readAttachment(new File(uri), name, type)));
+}
+
+export async function chooseAttachments(limit?: number): Promise<ChatAttachment[]> {
   const result = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true });
   if (result.canceled) return [];
+  if (limit !== undefined && result.assets.length > limit) throw new Error("每个任务最多添加 3 个附件");
   return Promise.all(result.assets.slice(0, 3).map(async (asset): Promise<ChatAttachment> => {
     const input = Platform.OS === "web" ? asset.file : new File(asset.uri);
     if (!input) throw new Error("无法读取附件");

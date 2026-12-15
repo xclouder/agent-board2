@@ -133,6 +133,7 @@ export interface Task {
   chatApproval?: ProviderApproval;
   selectedOptions?: Record<string, string>;
   execution?: TaskExecution | null;
+  draftAttachmentCount?: number;
   terminal?: { active: boolean; transcript: string };
   nativeConversationPending?: boolean;
   forkedFrom?: { taskId: string; title: string; throughMessageId?: string; inheritedMessages?: number };
@@ -145,6 +146,7 @@ export const chatAttachment = z.discriminatedUnion("kind", [
 ]);
 export type ChatAttachment = z.infer<typeof chatAttachment>;
 const attachments = z.array(chatAttachment).max(3);
+const taskAttachments = attachments.refine(items => items.every(item => item.kind !== "reference"), "任务附件仅支持图片和文本文件");
 const chatDraft = z.object({ text: z.string().trim().max(100_000), attachments: attachments.optional() })
   .refine((draft) => Boolean(draft.text || draft.attachments?.length), "请输入消息或添加附件");
 export interface QueuedMessage {
@@ -612,7 +614,7 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskWorkspace?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
+  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskAttachments?: boolean; taskWorkspace?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
   projectParent?: string;
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
@@ -951,11 +953,12 @@ export const requests = {
   "chat.terminal.newChat": z.object({ taskId: id }),
   "task.create": z.object({
     projectId: id.optional(), title: z.string().trim().max(180).optional(), description: text, cwd: text.optional(),
-    execution: taskExecution.nullish(),
+    execution: taskExecution.nullish(), attachments: taskAttachments.optional(),
   }),
   "task.update": z.object({
     taskId: id, title: z.string().trim().max(180).optional(), description: text,
     projectId: id.nullish(), cwd: text.nullish(), execution: taskExecution.nullish(),
+    attachments: taskAttachments.optional(),
   }),
   "task.delete": z.object({ taskId: id }),
   "task.get": z.object({ taskId: id }),
@@ -1111,7 +1114,7 @@ export interface Results {
   "task.create": Task;
   "task.update": Task;
   "task.delete": boolean;
-  "task.get": Conversation;
+  "task.get": Conversation & { draftAttachments?: ChatAttachment[] };
   "task.options": TaskOptions;
   "task.start": Task;
   "task.message": Task;

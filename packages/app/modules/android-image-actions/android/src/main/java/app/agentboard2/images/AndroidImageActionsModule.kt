@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -16,6 +17,22 @@ import expo.modules.kotlin.modules.ModuleDefinition
 class AndroidImageActionsModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("AgentBoardAndroidImageActions")
+
+    AsyncFunction("clipboardFiles") {
+      val context = appContext.reactContext ?: error("Android context is unavailable")
+      val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+      val resolver = context.contentResolver
+      if (clip == null) emptyList() else (0 until clip.itemCount).mapNotNull { index ->
+        val uri = clip.getItemAt(index).uri?.takeIf { it.scheme == "content" } ?: return@mapNotNull null
+        val type = resolver.getType(uri).orEmpty()
+        val name = runCatching {
+          resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+          }
+        }.getOrNull()
+        mapOf("uri" to uri.toString(), "type" to type, "name" to (name ?: "clipboard.${imageExtensions[type] ?: "txt"}"))
+      }
+    }
 
     AsyncFunction("copy") { source: String, mime: String, name: String ->
       val activity = appContext.currentActivity ?: error("Android activity is unavailable")

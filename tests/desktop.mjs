@@ -304,6 +304,17 @@ try {
   assert.equal(await draft.inputValue(), "");
   await page.getByLabel("任务标记（可选）", { exact: true }).fill("Desktop workflow");
   await page.getByLabel("任务详情", { exact: true }).fill("Submit the first result");
+  await draft.evaluate(input => {
+    const clipboardData = new DataTransfer();
+    const canvas = document.createElement("canvas");
+    const png = Uint8Array.from(atob(canvas.toDataURL().split(",")[1]), c => c.charCodeAt(0));
+    clipboardData.items.add(new File([png], "capture.png", { type: "image/png" }));
+    clipboardData.items.add(new File(["brief"], "brief.txt", { type: "text/plain" }));
+    input.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  const capture = page.getByRole("button", { name: "预览图片 capture.png", exact: true });
+  await wait(capture);
+  await wait(page.getByRole("button", { name: "预览附件 brief.txt" }));
   await page.getByRole("button", { name: "执行设置", exact: true }).click();
   await page.getByText("Fixture alternate", { exact: true }).click();
   await wait(page.getByText("low", { exact: true }));
@@ -337,6 +348,8 @@ try {
   await wait(page.getByRole("menuitem", { name: "删除", exact: true }));
   await page.getByRole("menuitem", { name: "编辑", exact: true }).click();
   await page.getByLabel("任务描述", { exact: true }).fill("Submit the edited briefing");
+  await wait(capture);
+  await page.getByRole("button", { name: "移除附件 brief.txt" }).click();
   await page.getByRole("button", { name: "保存修改", exact: true }).click();
   await wait(page.getByText("Submit the edited briefing", { exact: true }));
   const disposable = await client.call("task.create", {
@@ -379,6 +392,8 @@ try {
   await page.getByRole("button", { name: "确认删除", exact: true }).click();
   await disposableCard.waitFor({ state: "hidden" });
   await workflowCard.click();
+  await wait(capture);
+  assert.equal(await page.getByRole("button", { name: "预览附件 brief.txt" }).count(), 0);
   await page.getByRole("button", { name: "启动任务", exact: true }).click();
   await wait(page.getByText("fixture session", { exact: false }));
   await page.getByLabel("审核反馈", { exact: true }).fill("Submit the revised result");

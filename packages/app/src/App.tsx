@@ -7,6 +7,7 @@ import { ComposerIcon } from "./ComposerIcons";
 import { desktopBridge } from "./connectionStorage";
 import { BackgroundDictationStatus } from "./DesktopDictation";
 import { BoardForm, useTaskExecution, type FormName } from "./forms";
+import { TaskAttachments, useTaskAttachments } from "./TaskAttachments";
 import { ProjectDrawer } from "./ProjectDrawer";
 import { SettingsPanel, useReleaseUpdates } from "./SettingsPanel";
 import { useAndroidAsk } from "./QuickAskTriggers";
@@ -520,6 +521,7 @@ function TaskCard({ item: { task, machine, project }, dense, open, act }: {
     <Text style={styles.cardScope} numberOfLines={1}>{[machine.name, project?.name].filter(Boolean).join(" / ")}</Text>
     <Text style={styles.cardTitle} numberOfLines={2}>{task.title || "未标记任务"}</Text>
     <Text style={styles.cardDescription} numberOfLines={2}>{task.description}</Text>
+    {!!task.draftAttachmentCount && <Text style={styles.cardScope}>{task.draftAttachmentCount} 个附件</Text>}
     <View style={styles.cardFooter}>
       {provider ? <Text style={styles.providerTag}>{provider.name}</Text> : <View />}
       <Text style={styles.cardDate}>{date.format(new Date(task.updatedAt))}</Text>
@@ -534,6 +536,7 @@ function TodoDetail({ selection, close, fleet, openChat, edit }: {
   const machine = fleet.machines.find(({ key }) => key === selection.machine);
   const task = machine?.snapshot?.tasks.find(({ id }) => id === selection.task);
   const { fields, execution } = useTaskExecution(fleet, machine, task);
+  const files = useTaskAttachments(fleet.connectedClient(selection.machine), task);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   if (!task || !machine) return null;
@@ -555,6 +558,7 @@ function TodoDetail({ selection, close, fleet, openChat, edit }: {
     <ScrollView style={{ flexShrink: 1, maxHeight: 470 }} contentContainerStyle={{ gap: 10 }}>
       <Text style={styles.cardScope}>{[machine.name, project?.name].filter(Boolean).join(" / ")}</Text>
       <Text selectable style={styles.cardDescription}>{task.description}</Text>
+      <TaskAttachments files={files} />
       <Text selectable style={styles.cardScope}>{task.cwd}</Text>
       {fields}
     </ScrollView>

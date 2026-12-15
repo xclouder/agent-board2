@@ -58,6 +58,51 @@ test("creates projects only inside the selected host parent and persists it acro
   expect((await restored.call("board.get", {})).projects).toEqual([project]);
 });
 
+test("todo attachments survive restart and edits, stay off snapshots and reach the first turn once", async () => {
+  const home = scratch();
+  const daemon = await start({ home });
+  const client = await connect(daemon.connection.direct);
+  const project = await client.call("project.add", { path: scratch() });
+  await client.call("provider.set", { providerId: "codex", config: {
+    command: process.execPath, args: [fixture, "codex"], env: { FIXTURE_TASK_OPTIONS: "1" },
+  } });
+  const image = { kind: "image", name: "paste.png", mimeType: "image/png", data: "aW1hZ2U=" } as const;
+  const file = { kind: "text", name: "notes.txt", text: "attachment contents" } as const;
+  const params = { description: "Check files", projectId: project.id };
+  await expect(client.call("task.create", { ...params, attachments: [image, file, file, file] })).rejects.toThrow();
+  const { id: taskId } = await client.call("task.create", { ...params, attachments: [image, file] });
+  const snapshot = await client.call("board.get", {});
+  expect(snapshot.tasks[0].draftAttachmentCount).toBe(2);
+  expect(JSON.stringify(snapshot)).not.toContain(image.data);
+  client.close();
+  await daemon.close();
+  const next = await connect((await start({ home })).connection.direct);
+  const draft = () => next.call("task.get", { taskId });
+  await next.call("task.update", { taskId, description: "Updated" });
+  expect((await draft()).draftAttachments).toEqual([image, file]);
+  await next.call("task.update", { taskId, description: "Updated", attachments: [] });
+  expect((await draft()).draftAttachments).toBeUndefined();
+  await next.call("task.update", { taskId, description: "Updated", attachments: [file, image] });
+  await next.call("task.start", { taskId, providerId: "codex" });
+  const first = await waitTask(next, taskId, "running");
+  expect(first.messages[0].attachments).toEqual([file, image]);
+  expect(first.task.draftAttachmentCount).toBeUndefined();
+  const inputs = () => JSON.parse(readFileSync(join(project.path, ".task-options"), "utf8")).input;
+  expect(inputs().slice(1)).toEqual([
+    { type: "text", text: "Attachment: notes.txt\nattachment contents", text_elements: [] },
+    { type: "image", url: "data:image/png;base64,aW1hZ2U=" },
+  ]);
+  await next.call("task.message", { taskId, text: "Continue" });
+  await waitTask(next, taskId, "running");
+  expect(inputs()).toHaveLength(1);
+  await expect(next.call("task.update", { taskId, description: "Updated", attachments: [file] })).rejects.toThrow("仅待办");
+  const disposable = await next.call("task.create", { ...params, attachments: [file] });
+  await next.call("task.delete", { taskId: disposable.id });
+  const db = new DatabaseSync(join(home, "board.db"), { readOnly: true });
+  try { expect(db.prepare("SELECT * FROM task_attachments").all()).toEqual([]); }
+  finally { db.close(); }
+});
+
 test("generates the task mark from the latest brief and sends the saved model, effort and speed", async () => {
   const daemon = await start();
   const client = await connect(daemon.connection.direct);

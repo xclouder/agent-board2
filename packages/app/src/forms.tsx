@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
-import { effortChoice, internalTaskProjectId, type Params, type Project, type Results, type Task } from "@agentboard2/protocol";
+import { effortChoice, internalTaskProjectId, type ChatAttachment, type Params, type Project, type Results, type Task } from "@agentboard2/protocol";
+import { TaskAttachments, TaskInput, useTaskAttachments } from "./TaskAttachments";
 import type { Machine } from "./useFleet";
 import { desktopBridge } from "./connectionStorage";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
@@ -137,14 +138,36 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
   const [confirmExit, setConfirmExit] = useState(false);
   const markEdited = () => setEdited(true);
   const { fields, execution, reset } = useTaskExecution(fleet, configured ? machine : undefined, draft, markEdited);
+  const files = useTaskAttachments(fleet.connectedClient(key), draft);
+  const [reading, setReading] = useState(false);
+  const [fileError, setFileError] = useState<string>();
+  const unsupported = files.items.length > 0 && machine && !machine.snapshot?.capabilities?.taskAttachments;
+  function editFiles(items: ChatAttachment[]) {
+    markEdited();
+    setFileError(undefined);
+    files.setChanges(items);
+  }
+  async function addFiles(read: () => Promise<ChatAttachment[]>) {
+    if (busy || reading || files.pending) return;
+    setReading(true);
+    setFileError(undefined);
+    try {
+      const next = await read();
+      if (files.items.length + next.length > 3) throw new Error("每个任务最多添加 3 个附件");
+      if (next.length) editFiles([...files.items, ...next]);
+    } catch (failure) {
+      setFileError(failure instanceof Error ? failure.message : String(failure));
+    } finally { setReading(false); }
+  }
 
   function requestClose() {
-    if (busy) return;
+    if (busy || reading) return;
     if (kind === "task" && !draft && edited) setConfirmExit(true);
     else close();
   }
 
-  const canSave = !busy && !!machine && (!!selectedProject || unassigned) && !!body.trim();
+  const canSave = !busy && !reading && !files.pending && !unsupported && !!machine && (!!selectedProject || unassigned) &&
+    (!!body.trim() || !!files.items.length);
   const labels = { task: draft ? "编辑任务" : "新建任务", project: "添加项目", relay: "连接远程机器" };
 
   async function run(action: () => Promise<unknown> | unknown) {
@@ -178,19 +201,20 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
     if (!machine || !canSave || (start && !execution)) return;
     const client = fleet.clientFor(key);
     const supported = machine.snapshot?.capabilities?.taskSettings;
+    const description = body.trim() || "请查看附件";
     const task = draft ? await client.call("task.update", {
-      taskId: draft.id, title, description: body, projectId: selectedProject?.id ?? null,
+      taskId: draft.id, title, description, attachments: files.changes, projectId: selectedProject?.id ?? null,
       cwd: path.trim() || null, execution: configured ? execution : undefined,
     }) : await client.call("task.create", {
-      projectId: selectedProject?.id, title: title.trim() || (supported ? undefined : Array.from(body.trim()).slice(0, 70).join("")),
-      description: body, cwd: path.trim() || undefined, execution: supported ? execution : undefined,
+      projectId: selectedProject?.id, title: title.trim() || (supported ? undefined : Array.from(description).slice(0, 70).join("")),
+      description, attachments: files.changes, cwd: path.trim() || undefined, execution: supported ? execution : undefined,
     });
     if (start && execution) {
       try {
         openChat(key, await client.call("task.start", { taskId: task.id, ...execution }));
       } catch (failure) {
         setEdited(false);
-        if (!draft) setBody("");
+        if (!draft) { setBody(""); files.setChanges([]); }
         throw new Error(`任务已加入待办，请在看板查看。启动失败：${failure instanceof Error ? failure.message : failure}`);
       }
     }
@@ -209,7 +233,11 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
       {kind === "task" && <>
         <View style={style.section}>
           <Text style={style.heading}>点子</Text>
-          <Field label={draft ? "任务描述" : "任务详情"} value={body} onChange={(value) => { markEdited(); setBody(value); }} multiline autoFocus={!expanded} placeholder="想做什么？希望得到什么结果？" />
+          <TaskInput add={addFiles} disabled={busy || reading || files.pending} remaining={3 - files.items.length}
+            error={unsupported ? "请更新主机 Daemon 后再保存带附件的任务" : fileError}>
+            <Field label={draft ? "任务描述" : "任务详情"} value={body} onChange={(value) => { markEdited(); setBody(value); }} multiline autoFocus={!expanded} placeholder="想做什么？希望得到什么结果？" />
+          </TaskInput>
+          <TaskAttachments files={files} edit={editFiles} disabled={busy || reading} />
           <Field label="任务标记（可选）" value={title} onChange={(value) => { markEdited(); setTitle(value); }} placeholder="留空将在执行时根据详情生成" />
         </View>
         <View style={style.section}>

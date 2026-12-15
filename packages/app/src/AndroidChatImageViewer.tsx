@@ -32,15 +32,15 @@ export function AndroidChatImageThumbnail({ image, open }: { image: ChatImage; o
   </Pressable>;
 }
 
-export function ChatDraftImageThumbnail({ image, open, remove }: { image: ChatImage; open(): void; remove(): void }) {
+export function ChatDraftImageThumbnail({ image, open, remove }: { image: ChatImage; open(): void; remove?(): void }) {
   const source = useMemo(() => chatImageSource(image), [image]);
   return <View style={styles.draftThumbnail}>
     <Pressable accessibilityRole="button" accessibilityLabel={`预览图片 ${image.name}`} onPress={open} style={StyleSheet.absoluteFill}>
       <Image accessible={false} source={source} style={[StyleSheet.absoluteFill, styles.draftImage]} resizeMode="cover" />
     </Pressable>
-    <Pressable accessibilityRole="button" accessibilityLabel={`移除 ${image.name}`} onPress={remove} style={styles.remove}>
+    {remove && <Pressable accessibilityRole="button" accessibilityLabel={`移除 ${image.name}`} onPress={remove} style={styles.remove}>
       <ComposerIcon name="close" size={13} color="#171717" />
-    </Pressable>
+    </Pressable>}
   </View>;
 }
 

@@ -182,7 +182,7 @@ export class Board {
         chatResumeHistory: true, chatResumeScopes: true, chatResumeHostWide: true, chatResumePreview: true, chatResumeSummaries: true, chatResumeDepth: true, chatResumeActions: true, chatMessageOutline: true, chatFindOccurrences: true, chatFindOrdered: true, chatFindProse: true, chatFindFileEdits: true,
         projectAssociations: true, projectRemoval: true, taskEditing: true, taskSettings: true, taskWorkspace: true, quickAsk: true, dictationVocabulary: true,
         hostDictation: supportsHostDictation, workspaceDocuments: true, workspaceFileLinks: true, workspaceNativePaths: true, workspaceDownload: true,
-        chatImages: true, chatWorkers: true, chatLinkPreview: true, chatGitHubLinkPreview: true,
+        chatImages: true, taskAttachments: true, chatWorkers: true, chatLinkPreview: true, chatGitHubLinkPreview: true,
         remoteChatBrowser: this.remoteChatBrowser, remotePortPreview: this.remotePortPreview,
         workspaceGitActions: true, workspaceBranchCompare: true, workspaceBranchSwitch: true, workspaceComposer: true, workspaceReview: true,
         workspacePullRequest: true, workspacePullRequestDiscussion: true, workspacePullRequestFiles: true, workspacePullRequestLines: true },
@@ -2235,15 +2235,22 @@ export class Board {
     return { projectId, cwd: workDirectory(project.path, cwd) };
   }
 
-  create({ projectId, title = "", description, cwd, execution }: Params<"task.create">): Task {
+  getTask(taskId: string): Results["task.get"] {
+    const conversation = this.conversation(taskId);
+    if (!conversation.task.draftAttachmentCount) return conversation;
+    return { ...conversation, draftAttachments: this.store.draftAttachments(conversation.task) };
+  }
+
+  create({ projectId, title = "", description, cwd, execution, attachments }: Params<"task.create">): Task {
     const workspace = this.taskWorkspace(projectId, cwd);
     const task: Task = {
       id: randomUUID(), ...workspace, title, description,
+      ...(attachments?.length && { draftAttachmentCount: attachments.length }),
       execution: execution ?? (projectId ? undefined : null),
       ...(execution && { providerId: execution.providerId, selectedOptions: execution.options }),
       stage: "todo", active: false, createdAt: now(), updatedAt: now(),
     };
-    this.store.update((state) => state.tasks.push({ task, messages: [] }));
+    this.store.update((state) => state.tasks.push({ task, messages: [] }), attachments && { taskId: task.id, attachments });
     this.publishBoard();
     return task;
   }
@@ -2266,15 +2273,16 @@ export class Board {
       if (effort && !catalog.effort?.choices.some(({ id }) => id === effort)) throw new Error("推理强度不可用，请重新选择");
       input = { ...input, options: model ? { model, effort: effort ?? undefined } : null };
     }
-    return this.queue(taskId, { ...input, providerId }, task.description);
+    return this.queue(taskId, { ...input, providerId }, task.description, this.store.draftAttachments(task));
   }
 
-  updateTask({ taskId, title, description, projectId, cwd, execution }: Params<"task.update">): Task {
+  updateTask({ taskId, title, description, projectId, cwd, execution, attachments }: Params<"task.update">): Task {
     const { task } = this.entry(taskId);
     if (task.kind === "chat") throw new Error("此操作仅支持看板任务");
     if (this.taskWorking(task)) throw new Error("请先结束当前执行");
     if (title === "" && task.stage !== "todo") throw new Error("请输入任务标记");
     const moving = projectId !== undefined || cwd !== undefined;
+    if (task.stage !== "todo" && attachments) throw new Error("仅待办任务可修改附件");
     if (task.stage !== "todo" && (moving || execution !== undefined)) throw new Error("仅待办任务可修改执行设置");
     const nextProject = projectId === undefined ? task.projectId : projectId ?? internalTaskProjectId;
     const keepPath = nextProject === task.projectId && nextProject !== internalTaskProjectId && cwd === undefined;
@@ -2282,13 +2290,14 @@ export class Board {
     const changed = this.change(taskId, ({ task }) => {
       task.title = title ?? task.title;
       task.description = description;
+      if (attachments) task.draftAttachmentCount = attachments.length || undefined;
       if (workspace) Object.assign(task, workspace);
       if (execution !== undefined) {
         task.execution = execution;
         task.providerId = execution?.providerId;
         task.selectedOptions = execution?.options;
       }
-    });
+    }, attachments);
     this.publishTask(taskId);
     return this.visibleTask(changed);
   }
@@ -2767,6 +2776,7 @@ export class Board {
       }
       if (typeof target !== "string") {
         delete task.execution;
+        delete task.draftAttachmentCount;
         if (target.options !== undefined || task.providerId !== providerId) task.selectedOptions = target.options ?? undefined;
         if (!task.title) task.title = Array.from(task.description.trim().split(/\r?\n/)[0]).slice(0, 70).join("");
       }
@@ -3243,14 +3253,14 @@ export class Board {
     }).finally(() => this.jobs.delete(job));
   }
 
-  private change(taskId: string, change: (entry: StoredTask) => void): StoredTask {
+  private change(taskId: string, change: (entry: StoredTask) => void, attachments?: ChatAttachment[]): StoredTask {
     return this.store.update((state) => {
       const entry = state.tasks.find(({ task }) => task.id === taskId);
       if (!entry) throw new Error("任务不存在");
       change(entry);
       entry.task.updatedAt = now();
       return entry;
-    });
+    }, attachments && { taskId, attachments });
   }
 
   private entry(taskId: string): StoredTask {

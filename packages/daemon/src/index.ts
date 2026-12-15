@@ -294,7 +294,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "task.create": (input: unknown) => board.create(requests["task.create"].parse(input)),
       "task.update": (input: unknown) => board.updateTask(requests["task.update"].parse(input)),
       "task.delete": (input: unknown) => board.deleteTask(requests["task.delete"].parse(input).taskId),
-      "task.get": (input: unknown) => board.conversation(requests["task.get"].parse(input).taskId),
+      "task.get": (input: unknown) => board.getTask(requests["task.get"].parse(input).taskId),
       "task.options": (input: unknown, _owner: string, signal: AbortSignal) =>
         board.taskOptions(requests["task.options"].parse(input), signal),
       "task.start": (input: unknown, _owner: string, signal: AbortSignal) => board.start(requests["task.start"].parse(input), signal),
