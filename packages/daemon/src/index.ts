@@ -16,6 +16,7 @@ import { builtInProviders, type ProviderPlugin } from "@agentboard2/providers";
 import { startRelayTransport, type RelaySocketLike } from "./relay-transport.js";
 import { RelayGroupHosts } from "./relay-groups.js";
 import { Board } from "./board.js";
+import { Diagnostics } from "./diagnostics.js";
 import { boardUpdates } from "./board-delta.js";
 import { ChatBrowserHost, managedBrowserRuntime, type BrowserRuntime } from "./chat-browser-host.js";
 import { PortPreviewHost } from "./port-preview.js";
@@ -147,7 +148,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
     const cleanup = new DictationCleanup(home, (id) => board.textTaskTarget(id), () => board.dictationCleanupProviders());
     const searches = new WeakMap<AbortSignal, { id?: string; controller: AbortController }>();
 
+    const diagnostics = new Diagnostics(home);
     const methods = {
+      "diagnostics.upload": (input: unknown) => diagnostics.upload(input),
+      "diagnostics.ping": () => ({ relayMs: relay?.latency() }),
       "chat.linkPreview": (input: unknown) => getLinkPreview(requests["chat.linkPreview"].parse(input).url),
       "chat.githubReference": (input: unknown) => board.getGitHubReference(requests["chat.githubReference"].parse(input)),
       "chat.githubLinkPreview": (input: unknown) => board.getGitHubLinkPreview(requests["chat.githubLinkPreview"].parse(input)),
@@ -404,7 +408,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         try { parsed = requestEnvelope.safeParse(JSON.parse(data)); } catch { return; }
         if (!parsed.success) return;
         const { id, method, params } = parsed.data;
-        const send = (frame: ServerFrame) => enqueue(frame, method);
+        const finish = version !== undefined && parsed.data.trace
+          ? diagnostics.begin(parsed.data.trace, method, protectedRelay ? relay?.latency() : undefined) : undefined;
+        const send = (frame: ServerFrame) => {
+          if (finish && "id" in frame) frame.daemonMs = finish("error" in frame);
+          enqueue(frame, method);
+        };
         if (version === undefined) {
           if (authenticating) return;
           authenticating = true;
@@ -470,7 +479,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           };
           if (scope === "media") {
             mediaOnly = true;
-            send({ id, result: { host: { id: identity.id, name: identity.name }, rpc } });
+            send({ id, result: { host: { id: identity.id, name: identity.name }, capabilities: { diagnostics: true }, rpc } });
             enableMux();
             return;
           }

@@ -13,6 +13,7 @@ export interface RelayTransportOptions {
 }
 
 export interface RelayTransportController {
+  latency: () => number | undefined;
   stop: () => Promise<void>;
   connected: () => boolean;
 }
@@ -120,6 +121,7 @@ export function startRelayTransport({
   let controlKeepaliveInterval: ReturnType<typeof setInterval> | null = null;
   let controlReadyTimeout: ReturnType<typeof setTimeout> | null = null;
   let controlLastSeenAt = 0;
+  let sample: { at: number; ms: number } | undefined;
   let controlConnectionSeq = 0;
   let controlReady = false;
 
@@ -163,6 +165,8 @@ export function startRelayTransport({
     const url = relayUrl(relayEndpoint, serverId, "server");
     const socket = createWebSocket(url);
     controlWs = socket;
+    sample = undefined;
+    let pingAt: number | undefined;
     let controlConnected = false;
 
     const markControlReady = () => {
@@ -229,6 +233,7 @@ export function startRelayTransport({
         }
 
         try {
+          pingAt = Date.now();
           socket.ping();
         } catch (error) {
           relayLogger.warn({ err: error, connectionId }, "relay_control_ping_send_failed");
@@ -240,6 +245,7 @@ export function startRelayTransport({
         }
       }, CONTROL_PING_INTERVAL_MS);
       try {
+        pingAt = Date.now();
         socket.ping();
       } catch (error) {
         relayLogger.warn({ err: error, connectionId }, "relay_control_ping_send_failed");
@@ -280,6 +286,10 @@ export function startRelayTransport({
     socket.on("pong", () => {
       if (controlWs !== socket) return;
       controlLastSeenAt = Date.now();
+      if (pingAt !== undefined) {
+        sample = { at: controlLastSeenAt, ms: Math.max(0, controlLastSeenAt - pingAt) };
+        pingAt = undefined;
+      }
       relayLogger.debug({ connectionId }, "relay_control_pong_received");
     });
 
@@ -383,5 +393,6 @@ export function startRelayTransport({
 
   connectControl();
 
-  return { stop, connected: () => controlReady };
+  return { stop, connected: () => controlReady,
+    latency: () => controlReady && sample && Date.now() - sample.at < 2 * CONTROL_PING_INTERVAL_MS ? sample.ms : undefined };
 }

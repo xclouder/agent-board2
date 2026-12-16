@@ -10,6 +10,7 @@ import { setChatDiffVisible, setChatLinkPreviews, setChatLinksInApp, setChatMark
 import { chatWidths, setChatWidth, useChatWidth } from "./chatWidthPreference";
 import { DictationSettings } from "./DictationSetup";
 import { RelaySettings } from "./RelaySettings";
+import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { openProviderLink, ProviderCatalog, SettingMenu, SettingsGroup, ui } from "./ProviderSettings";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
 import { checkAndroidUpdate, releasePage, type UpdateState } from "./updates";
@@ -114,8 +115,9 @@ const pages = [
   { id: "chat", label: "聊天" },
   { id: "ask", label: "快速问答" },
   { id: "voice", label: "语音输入" },
-  { id: "updates", label: "应用更新" },
   { id: "relay", label: "Relay" },
+  { id: "diagnostics", label: "调试与诊断" },
+  { id: "updates", label: "应用更新" },
 ] as const;
 
 export function SettingsPanel({ fleet, close, primaryMachine, project, updates, connect, initial = "providers" }: {
@@ -142,7 +144,8 @@ export function SettingsPanel({ fleet, close, primaryMachine, project, updates, 
   return <Dialog title="设置" close={close} maxWidth={1020}>
     <View style={[styles.layout, compact && { flexDirection: "column" }]}>
       <View style={[styles.navigation, compact && styles.mobileNavigation]}>
-        {pages.filter(({ id }) => id !== "voice" || Platform.OS === "web").map(({ id, label }) => <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: section === id }}
+        {pages.filter(({ id }) => (id !== "voice" || Platform.OS === "web") && (id !== "diagnostics" || Platform.OS === "android"))
+          .map(({ id, label }) => <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: section === id }}
           onPress={() => setSection(id)} style={[styles.navItem, section === id && styles.navSelected]}>
           <Text style={[styles.title, section === id && { color: palette.accent }]}>{label}</Text>
         </Pressable>)}
@@ -151,10 +154,11 @@ export function SettingsPanel({ fleet, close, primaryMachine, project, updates, 
         style={{ flex: 1 }} contentContainerStyle={{ gap: 14, paddingBottom: 6 }}>
         <View style={styles.row}>
           <Text accessibilityRole="header" style={styles.pageTitle}>{pages.find(({ id }) => id === section)?.label}</Text>
-          {(section === "providers" || section === "accounts" || section === "projects") && machine && <SettingMenu label="Agent 主机" value={machine.name}
+          {(section === "providers" || section === "accounts" || section === "projects" || section === "diagnostics") && machine && <SettingMenu label="Agent 主机" value={machine.name}
             options={fleet.machines.map(({ key, name }) => ({ id: key, label: name }))} onSelect={setKey} />}
         </View>
-        {section === "relay" ? <RelaySettings connect={connect} groups={fleet.relayGroups} /> : section === "updates" ? <UpdateSettings updates={updates} /> :
+        {section === "diagnostics" ? <DiagnosticsPanel key={machine?.key} machine={machine} client={machine && fleet.connectedClient(machine.key)} version={installed} /> :
+          section === "relay" ? <RelaySettings connect={connect} groups={fleet.relayGroups} /> : section === "updates" ? <UpdateSettings updates={updates} /> :
           section === "ask" ? <QuickAskSettings fleet={fleet} /> :
           section === "chat" ? <ChatSettings fleet={fleet} /> :
           section === "voice" ? <DictationSettings client={fleet.connectedClient("local")} scope={vocabularyProject} /> : !machine

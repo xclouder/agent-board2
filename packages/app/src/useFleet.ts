@@ -6,6 +6,7 @@ import {
 } from "@agentboard2/protocol";
 import { desktopBridge, readStoredPairs, writeStoredPairs } from "./connectionStorage";
 import { useRelayGroups } from "./useRelayGroups";
+import { diagnosticRecorder } from "./diagnostics";
 
 export interface Machine {
   key: string;
@@ -18,6 +19,7 @@ export interface Machine {
   connectionEpoch?: number;
   updateRequired?: UpgradeSide;
   group?: boolean;
+  relayEndpoint?: string;
 }
 
 // Seed all projects at first connection, even when the user is looking at the board.
@@ -89,6 +91,7 @@ export function useFleet() {
     const desktop = desktopBridge;
     const sources: {
       key: string; name: string; signature: string; offline?: boolean; group?: boolean;
+      relayEndpoint?: string;
       connection: (signal: AbortSignal) => Promise<Connection>;
     }[] = [
       ...(desktop ? [{
@@ -99,6 +102,7 @@ export function useFleet() {
       }] : []),
       ...pairs.map(({ name, connection }) => ({
         key: connection.serverId, name, signature: JSON.stringify(connection),
+        relayEndpoint: connection.url,
         connection: async () => connection,
       })),
     ];
@@ -119,6 +123,7 @@ export function useFleet() {
       known.add(identity);
       sources.push({
         key: "group:" + encodeURIComponent(identity), name, group: true,
+        relayEndpoint: endpoint,
         offline: !online, signature: JSON.stringify([endpoint, groupId, token, publicKey]),
         connection: async (signal) => {
           const { ticket } = await requestRelayGroup(endpoint, "ticket", { groupId, token, serverId }, signal);
@@ -140,7 +145,7 @@ export function useFleet() {
         current?.stop();
         agents.current.delete(source.key);
         setMachines((previous) => previous.map((machine) => machine.key === source.key
-          ? { key: source.key, name: source.name, group: source.group, status: "offline" } : machine));
+          ? { key: source.key, name: source.name, group: source.group, relayEndpoint: source.relayEndpoint, status: "offline" } : machine));
         continue;
       }
       if (current?.signature === source.signature) continue;
@@ -148,13 +153,15 @@ export function useFleet() {
       let stopped = false;
       const abort = new AbortController();
       let attempt = 0;
-      let timer: ReturnType<typeof setTimeout>;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       let client: BoardClient | undefined;
       const update = (patch: Partial<Machine>) => {
         if (!stopped) setMachines((previous) => previous.map((machine) =>
           machine.key === source.key ? { ...machine, ...patch } : machine));
       };
+      const diagnostic = diagnosticRecorder(source.key);
       const connect = async () => {
+        timer = undefined;
         try {
           const connection = await source.connection(abort.signal);
           if (stopped) return;
@@ -164,6 +171,7 @@ export function useFleet() {
             return key;
           };
           const next = new BoardClient(connection, {
+            diagnostic,
             board: (snapshot) => update({ snapshot, name: snapshot.host.name }),
             conversation: (conversation) => {
               if (stopped || client !== next) return;
@@ -196,14 +204,17 @@ export function useFleet() {
         }
       };
       const retry = (error: string, updateRequired?: UpgradeSide) => {
-        if (stopped) return;
+        // Opening can both reject and emit a socket close for the same attempt.
+        if (stopped || timer !== undefined) return;
         clients.current.delete(source.key);
         const disconnected = client;
         client = undefined;
         disconnected?.close();
         update({ status: "offline", error, ...(updateRequired && { updateRequired }) });
-        clearTimeout(timer);
-        timer = setTimeout(() => void connect(), Math.min(15_000, 1000 * 2 ** attempt++));
+        const delay = Math.min(15_000, 1000 * 2 ** attempt++);
+        diagnostic?.({ at: Date.now(), kind: "retry", attempt, ms: delay,
+          route: source.group ? "relayGroup" : source.relayEndpoint ? "relay" : "direct" });
+        timer = setTimeout(() => void connect(), delay);
       };
       agents.current.set(source.key, {
         signature: source.signature,
@@ -215,7 +226,7 @@ export function useFleet() {
           clients.current.delete(source.key);
         },
       });
-      update({ status: "connecting", error: undefined, ...(current && { snapshot: undefined }) });
+      update({ status: "connecting", relayEndpoint: source.relayEndpoint, error: undefined, ...(current && { snapshot: undefined }) });
       void connect();
     }
   }, [groups, pairs]);

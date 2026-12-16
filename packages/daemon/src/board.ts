@@ -182,7 +182,7 @@ export class Board {
         chatResumeHistory: true, chatResumeScopes: true, chatResumeHostWide: true, chatResumePreview: true, chatResumeSummaries: true, chatResumeDepth: true, chatResumeActions: true, chatMessageOutline: true, chatFindOccurrences: true, chatFindOrdered: true, chatFindProse: true, chatFindFileEdits: true,
         projectAssociations: true, projectRemoval: true, taskEditing: true, taskSettings: true, taskWorkspace: true, quickAsk: true, dictationVocabulary: true,
         hostDictation: supportsHostDictation, workspaceDocuments: true, workspaceFileLinks: true, workspaceNativePaths: true, workspaceDownload: true,
-        chatImages: true, taskAttachments: true, chatWorkers: true, chatLinkPreview: true, chatGitHubLinkPreview: true,
+        chatImages: true, taskAttachments: true, diagnostics: true, chatWorkers: true, chatLinkPreview: true, chatGitHubLinkPreview: true,
         remoteChatBrowser: this.remoteChatBrowser, remotePortPreview: this.remotePortPreview,
         workspaceGitActions: true, workspaceBranchCompare: true, workspaceBranchSwitch: true, workspaceComposer: true, workspaceReview: true,
         workspacePullRequest: true, workspacePullRequestDiscussion: true, workspacePullRequestFiles: true, workspacePullRequestLines: true },

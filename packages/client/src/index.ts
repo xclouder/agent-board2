@@ -3,6 +3,7 @@ import {
   type RpcVersionRange, type UpgradeSide,
   type BoardCollectionDelta, type BoardDelta,
   type Connection,
+  type DiagnosticEvent,
   type Conversation, type ConversationPage,
   type Method,
   type Params,
@@ -18,6 +19,7 @@ import {
 export type { Connection, Conversation, Snapshot } from "@agentboard2/protocol";
 
 export interface ClientEvents {
+  diagnostic?(event: DiagnosticEvent): void;
   board?(snapshot: Snapshot): void;
   conversation?(conversation: Conversation): void;
   chatPage?(page: ConversationPage): void;
@@ -25,6 +27,7 @@ export interface ClientEvents {
 }
 
 interface PendingRequest {
+  finish(outcome: DiagnosticEvent["outcome"], daemonMs?: number, result?: unknown): void;
   resolve(value: unknown): void;
   reject(error: Error): void;
   refresh(): void;
@@ -95,15 +98,25 @@ export class BoardClient {
     private readonly scope?: "preview" | "media",
   ) {}
 
+  private diagnostic(event: Omit<DiagnosticEvent, "at">) {
+    try {
+      this.events.diagnostic?.({ at: Date.now(), route: this.connection.kind, channel: this.scope ?? "main", ...event });
+    } catch { /* Diagnostics must never interrupt RPC delivery. */ }
+  }
+
   async connect(): Promise<Snapshot> {
     if (this.socket) throw new Error("Client already connected");
     const config = this.connection;
+    const started = performance.now();
+    const elapsed = () => Math.round(performance.now() - started);
+    this.diagnostic({ kind: "connect" });
     const url = config.kind === "direct" ? config.url : relayUrl(config.url, config.serverId, "client");
     const socket = this.createSocket(url);
     this.socket = socket;
     socket.binaryType = "arraybuffer";
     const opening = deferred<Snapshot>();
     const timer = setTimeout(() => {
+      this.diagnostic({ kind: "connectTimeout", ms: elapsed() });
       opening.reject(new Error("Daemon connection timed out"));
       this.close();
     }, 15_000);
@@ -115,6 +128,7 @@ export class BoardClient {
       onerror: null,
     };
     socket.onclose = (event) => {
+      this.diagnostic({ kind: "disconnect", code: event.code, pending: this.pending.size, ms: elapsed() });
       const error = new Error(event.reason || "Daemon connection closed");
       transport.onclose?.(event.code, event.reason);
       opening.reject(error);
@@ -123,6 +137,7 @@ export class BoardClient {
       this.protocol = undefined;
       this.board = undefined;
       for (const request of this.pending.values()) {
+        request.finish("disconnected");
         clearTimeout(request.timer);
         request.reject(error);
       }
@@ -130,6 +145,7 @@ export class BoardClient {
       this.events.disconnected?.();
     };
     socket.onerror = () => {
+      this.diagnostic({ kind: "socketError" });
       const error = new Error("Cannot connect to daemon");
       transport.onerror?.(error);
       opening.reject(error);
@@ -143,8 +159,10 @@ export class BoardClient {
       }
     };
     socket.onopen = () => void (async () => {
+      this.diagnostic({ kind: "open", ms: elapsed() });
       try {
         if (config.kind !== "direct") {
+          const handshake = performance.now();
           const channel = await openClientSecureChannel(transport, {
             daemonPublicKeyB64: config.publicKey,
             minimumMode: "protected",
@@ -154,6 +172,7 @@ export class BoardClient {
               else this.close();
             } },
           });
+          this.diagnostic({ kind: "secure", ms: Math.round(performance.now() - handshake) });
           if (this.scope !== "preview") this.activateMux = () => {
             this.mux = new RpcMux((packet) => channel.send(packet), (text) => this.handle(text),
               () => this.close(), (id) => this.pending.get(id)?.refresh());
@@ -172,6 +191,7 @@ export class BoardClient {
         if (typeof version !== "number") throw new ProtocolUpgradeError(version);
         if (snapshot.rpc && snapshot.rpc.version !== version) throw new Error("业务协议协商失败");
         this.protocol = version;
+        this.diagnostic({ kind: "online", ms: elapsed() });
         opening.resolve(this.board ?? snapshot);
       } catch (error) {
         opening.reject(error);
@@ -191,6 +211,7 @@ export class BoardClient {
   private async mediaCall<M extends Method>(method: M, params: Params<M>): Promise<Results[M]> {
     if (!this.media) {
       const client = new BoardClient(this.connection, {
+        diagnostic: this.events.diagnostic,
         disconnected: () => { if (this.media?.client === client) this.media = undefined; },
       }, this.createSocket, this.versions, "media");
       this.media = { client, ready: client.connect() };
@@ -227,9 +248,17 @@ export class BoardClient {
     const send = this.send;
     if (!send) throw new Error("Daemon is disconnected");
     const id = this.sequence++;
+    const started = performance.now();
+    let trace: string | undefined;
+    if (this.events.diagnostic && method !== "auth" && this.board?.capabilities?.diagnostics) {
+      try {
+        trace = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+      } catch { /* Continue with local timing only. */ }
+    }
     const promise = deferred<unknown>();
     const expire = () => {
-      this.pending.delete(id);
+      if (!this.pending.delete(id)) return;
+      pending.finish("timeout");
       promise.reject(new Error("Daemon request timed out"));
     };
     const timeout = method === "quick.ask" || method === "speech.record.finish" || method === "chat.workspace.push" ? 180_000 :
@@ -242,6 +271,9 @@ export class BoardClient {
       method === "provider.detect" || method === "provider.models" || method === "task.options" || method === "task.start" || method === "chat.switchProvider" || method === "chat.history" ||
         method.startsWith("chat.workspace.pr.") ? 60_000 : 20_000;
     const pending: PendingRequest = {
+      finish: (outcome, daemonMs, result) => this.diagnostic({ kind: "rpc", method, trace, outcome, daemonMs,
+        relayMs: method === "diagnostics.ping" ? (result as Results["diagnostics.ping"] | undefined)?.relayMs : undefined,
+        ms: Math.round(performance.now() - started), pending: this.pending.size }),
       resolve: (value) => {
         if (method === "auth") {
           this.board = value as Snapshot;
@@ -259,11 +291,12 @@ export class BoardClient {
     this.pending.set(id, pending);
     const reject = (error: unknown) => {
       clearTimeout(pending.timer);
-      this.pending.delete(id);
+      if (!this.pending.delete(id)) return;
+      pending.finish("sendError");
       promise.reject(error);
     };
     try {
-      const text = JSON.stringify({ id, method, params });
+      const text = JSON.stringify({ id, method, params, trace });
       if (this.mux) this.mux.send(text, id, method);
       else void Promise.resolve(send(text)).catch(reject);
     } catch (error) {
@@ -290,6 +323,7 @@ export class BoardClient {
     if (!request) return;
     this.pending.delete(frame.id);
     clearTimeout(request.timer);
+    request.finish("error" in frame ? "error" : "ok", frame.daemonMs, "result" in frame ? frame.result : undefined);
     if ("error" in frame) request.reject(frame.upgrade ? new ProtocolUpgradeError(frame.upgrade) : new DaemonResponseError(frame.error));
     else request.resolve(frame.result);
   }

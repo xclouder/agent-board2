@@ -614,7 +614,7 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskAttachments?: boolean; taskWorkspace?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
+  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
   projectParent?: string;
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
@@ -733,7 +733,37 @@ export interface TaskOptions {
   modelEfforts?: Array<{ model: string; effort?: AgentOption }>;
 }
 
+const diagnosticNumber = z.number().int().nonnegative().max(2_147_483_647);
+const diagnosticTrace = z.string().regex(/^[a-f0-9]{32}$/);
+export const diagnosticEvent = z.object({
+  at: z.number().int().nonnegative().max(8_640_000_000_000_000),
+  kind: z.enum(["rpc", "connect", "open", "secure", "online", "disconnect", "retry", "socketError", "connectTimeout",
+    "relayProbe", "jsError", "jsFatal", "rejection", "crash", "nativeCrash", "anr", "lowMemory", "launch", "background", "active"]),
+  route: z.enum(["direct", "relay", "relayGroup"]).optional(),
+  channel: z.enum(["main", "media", "preview"]).optional(),
+  method: z.string().max(80).refine((value): boolean => value === "auth" || Object.hasOwn(requests, value)).optional(),
+  outcome: z.enum(["ok", "timeout", "error", "disconnected", "sendError"]).optional(),
+  trace: diagnosticTrace.optional(),
+  ms: diagnosticNumber.optional(),
+  daemonMs: diagnosticNumber.optional(),
+  relayMs: diagnosticNumber.optional(),
+  pending: diagnosticNumber.optional(),
+  attempt: diagnosticNumber.optional(),
+  code: diagnosticNumber.optional(),
+  errorType: z.enum(["Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError", "Other"]).optional(),
+  frames: z.array(z.string().regex(/^\d{1,9}:\d{1,9}$/)).max(8).optional(),
+});
+export type DiagnosticEvent = z.infer<typeof diagnosticEvent>;
+export const diagnosticReport = z.object({
+  version: z.string().regex(/^\d+\.\d+\.\d+$/),
+  androidApi: diagnosticNumber,
+  events: z.array(diagnosticEvent).max(1500),
+});
+export type DiagnosticReport = z.infer<typeof diagnosticReport>;
+
 export const requests = {
+  "diagnostics.upload": diagnosticReport,
+  "diagnostics.ping": z.object({}),
   "chat.browser": chatBrowserRequest,
   "chat.preview": previewRequest,
   "chat.linkPreview": z.object({ url: z.string().min(1).max(8192) }),
@@ -973,6 +1003,8 @@ export const requests = {
 export type Method = keyof typeof requests;
 export type Params<M extends Method> = z.input<(typeof requests)[M]>;
 export interface Results {
+  "diagnostics.upload": { file: string };
+  "diagnostics.ping": { relayMs?: number };
   "chat.browser": ChatBrowserResult;
   "chat.preview": PreviewReply;
   "chat.linkPreview": LinkPreviewResult;
@@ -1128,14 +1160,15 @@ export function isMediaRequest(method: string) {
 }
 
 export const requestEnvelope = z.object({
+  trace: diagnosticTrace.optional(),
   id: z.number().int().nonnegative(),
   method: z.string(),
   params: z.unknown(),
 });
 
 export type ServerFrame =
-  | { id: number; result: unknown }
-  | { id: number; error: string; upgrade?: UpgradeSide }
+  | { id: number; result: unknown; daemonMs?: number }
+  | { id: number; error: string; upgrade?: UpgradeSide; daemonMs?: number }
   | { event: "board"; data: Snapshot }
   | { event: "board.delta"; data: BoardDelta }
   | { event: "conversation"; data: Conversation; dirtyIndex?: number }
