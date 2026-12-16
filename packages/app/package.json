@@ -12,6 +12,7 @@
     "@a2ui/web_core": "^0.18.0",
     "@agentboard2/client": "0.0.15",
     "@agentboard2/protocol": "0.0.15",
+    "@dagrejs/dagre": "1.1.5",
     "@expo/metro-runtime": "~57.0.0",
     "@react-native-async-storage/async-storage": "^2.2.0",
     "buffer": "^6.0.3",

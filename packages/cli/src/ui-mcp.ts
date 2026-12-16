@@ -35,6 +35,8 @@ for (const tool of ["show_ui", "update_ui"] as const) {
       "and BarChart for comparisons. Charts take label, optional unit and 1–24 points with label and numeric value. " +
       "Use SequenceDiagram for interactions over time: label, participants (unique names in column order), " +
       "messages (ordered objects with from, to, label, optional kind request or response). Use participant names as endpoints. " +
+      "Use FlowChart for workflows, decisions and loops. Provide label, optional direction TB (default) or LR, " +
+      "nodes (unique id, label, optional kind start/process/decision/end) and edges (from and to node IDs, optional branch label). " +
       "Reuse surfaceId for live updates. Always provide the full snapshot. Use request_ui_input for decisions.",
     inputSchema: agentSurface,
   }, ({ surfaceId }) => ({ content: [{ type: "text", text: tool + " " + surfaceId }] }));

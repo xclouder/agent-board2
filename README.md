@@ -71,6 +71,29 @@ AgentBoard2 通过 Codex 的应用上下文传递偏好，原始消息保持不�
 
 每张图表接受 1–24 个数据点，可选填单位 `unit`。饼图和环形图使用非负数自动计算占比，点击扇区或图例高亮分类。折线图按输入顺序连线，支持负数，点击对应列查看精确值，窄屏可横向滑动。选中状态仅在本地显示。
 
+流程图 `FlowChart` 默认从上到下排列（`TB`），设置 `direction: "LR"` 可从左到右排列。`nodes` 包含 1–40 个节点，`id` 唯一，`label` 最多 64 个字符，`kind` 可选 `start`、`process`（默认）、`decision` 或 `end`。`edges` 最多 80 条，`from` 和 `to` 引用节点 ID，分支标签 `label` 最多 32 个字符。可使用分支、汇合和循环。点击预览打开完整流程图，支持 50%–200% 缩放、滚动和点选节点高亮相连路径。
+
+```json
+{
+  "surfaceId": "release", "title": "发布检查",
+  "components": [{
+    "component": "FlowChart", "label": "构建与发布",
+    "nodes": [
+      {"id":"start", "label":"提交代码", "kind":"start"},
+      {"id":"check", "label":"测试通过？", "kind":"decision"},
+      {"id":"deploy", "label":"发布新版本", "kind":"end"},
+      {"id":"fix", "label":"修复问题"}
+    ],
+    "edges": [
+      {"from":"start", "to":"check"},
+      {"from":"check", "to":"deploy", "label":"是"},
+      {"from":"check", "to":"fix", "label":"否"},
+      {"from":"fix", "to":"check", "label":"重试"}
+    ]
+  }]
+}
+```
+
 时序图 `SequenceDiagram` 按 `participants` 顺序从左到右排列 1–12 个参与方，名称不可重复。`messages` 按时间顺序包含 1–80 步，`from` 和 `to` 使用参与方名称，可以相同。请求默认画实线，响应设置 `kind: "response"` 画虚线。点击卡片的「放大查看」可单独打开完整时序图，支持缩放和滚动。
 
 ```json

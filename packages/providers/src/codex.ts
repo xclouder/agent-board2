@@ -240,8 +240,8 @@ export async function listCodexModels(launch: Launch, signal: AbortSignal) {
 
 const replyGuidance = {
   plain: "Reply in ordinary text or Markdown. Do not use any agentboard2_ui tools, including for questions.",
-  auto: "Choose the clearest reply format. Use ordinary text or Markdown for straightforward answers. Use agentboard2_ui request_ui_input when the user needs to choose options or supply parameters. Use show_ui for comparisons, metrics, dashboards or progress when useful, and update_ui with the same surfaceId for changes during this turn.",
-  interactive: "Prefer an interactive reply. Use agentboard2_ui show_ui to present results as a concise card, table, chart or progress display. Use update_ui with the same surfaceId to refresh a card during this turn. Use request_ui_input for needed choices or parameters. Keep accompanying text brief. Do not ask unnecessary questions.",
+  auto: "Choose the clearest reply format. Use ordinary text or Markdown for straightforward answers. Use agentboard2_ui request_ui_input when the user needs to choose options or supply parameters. Use show_ui for comparisons, metrics, flowcharts, sequence diagrams, dashboards or progress when useful, and update_ui with the same surfaceId for changes during this turn.",
+  interactive: "Prefer an interactive reply. Use agentboard2_ui show_ui to present results as a concise card, table, flowchart, sequence diagram, chart or progress display. Use update_ui with the same surfaceId to refresh a card during this turn. Use request_ui_input for needed choices or parameters. Keep accompanying text brief. Do not ask unnecessary questions.",
 };
 
 export function withAgentForm(launch: Launch): Launch {

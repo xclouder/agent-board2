@@ -4,6 +4,7 @@ import type { AgentSurface } from "@agentboard2/protocol";
 import { palette } from "./ui";
 import { ShareChart, TrendChart } from "./AgentCharts";
 import { SequenceDiagram } from "./SequenceDiagram";
+import { FlowChart } from "./FlowChart";
 
 type Widget = AgentSurface["components"][number];
 
@@ -43,6 +44,7 @@ function WidgetView({ item }: { item: Widget }) {
     case "DonutChart": return <ShareChart {...item} />;
     case "LineChart": return <TrendChart {...item} />;
     case "SequenceDiagram": return <SequenceDiagram {...item} />;
+    case "FlowChart": return <FlowChart {...item} />;
     case "Diff": return <View>
       <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)}>
         <Text style={styles.label}>{expanded ? "▾ " : "▸ "}{item.label}</Text>

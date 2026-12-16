@@ -441,6 +441,13 @@ try {
   await page.getByRole("button", { name: "重置缩放" }).click();
   await page.getByRole("button", { name: "关闭弹窗" }).click();
   await page.getByText(/同步执行状态/u).waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "放大查看 构建与发布" }).click();
+  await page.getByRole("button", { name: "节点 测试通过？" }).click();
+  await wait(page.getByText("已选中 · 测试通过？", { exact: true }));
+  await page.getByRole("button", { name: "放大流程图" }).click();
+  await wait(page.getByText("125%", { exact: true }));
+  await page.getByRole("button", { name: "清除选择" }).click();
+  await page.getByRole("button", { name: "关闭弹窗" }).click();
   await wait(page.getByText("Time ↑", { exact: true }));
   await page.getByText("Preview changes", { exact: true }).or(page.getByText("▸ Preview changes", { exact: true })).first().click();
   await wait(page.getByText(/-old.*\+new/su).last());
@@ -485,12 +492,17 @@ try {
   assert.equal(circleBox.y + circleBox.height / 2, sendBox.y + sendBox.height / 2);
   await model.click();
   await page.getByLabel("搜索 Codex 模型", { exact: true }).fill("alternate");
+  assert.equal(await page.getByRole("switch", { name: "Fast 快速模式" }).count(), 0);
   assert.equal(await page.getByRole("menuitem", { name: "Fixture model", exact: true }).count(), 0);
   await page.getByRole("menuitem", { name: "Fixture alternate", exact: true }).click();
   await wait(model.getByText("Fixture alternate", { exact: true }));
   await model.click();
   const search = page.getByLabel("搜索 Codex 模型", { exact: true });
   await wait(search);
+  const fastToggle = checked => page.getByRole("switch", { name: "Fast 快速模式", exact: true, checked });
+  await fastToggle(false).click();
+  await wait(fastToggle(true));
+  assert.equal(await page.getByRole("button", { name: /^Fast (开启|关闭)$/ }).count(), 0);
   const [buttonBox, searchBox] = await Promise.all([model.boundingBox(), search.boundingBox()]);
   assert.ok(searchBox.y < buttonBox.y, "Model menu opens just above the model trigger");
   assert.equal(await page.getByRole("heading", { name: "Agent 会话选项", exact: true }).count(), 0);
@@ -499,6 +511,8 @@ try {
   if (process.env.AGENTBOARD2_TEST_CHAT_MODEL_SCREENSHOT) {
     await page.screenshot({ path: process.env.AGENTBOARD2_TEST_CHAT_MODEL_SCREENSHOT });
   }
+  await fastToggle(true).click();
+  await wait(fastToggle(false));
   const cursor = page.getByRole("tab", { name: "Cursor", exact: true });
   assert.equal(await cursor.locator("svg, img").count(), 1);
   await cursor.click();

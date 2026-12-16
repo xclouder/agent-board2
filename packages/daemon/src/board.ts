@@ -19,6 +19,7 @@ import { chatApprovalModes, createConversationPreview, cursorTerminalSession, fi
   type NativeSearchLine, type ProviderPlugin,
 } from "@agentboard2/providers";
 import { findNativeExcerpt, NativeSearchCache, resumeExcerpt } from "./native-resume-search.js";
+import { chatWindow } from "./chat-page.js";
 import { findChatOccurrences } from "./chat-find.js";
 import { chatContextTranscript } from "./chat-context.js";
 import { openResumeLog, resumeLogCheckpoint, resumeLogIdentity, resumeLogPage, snapshotResumeLogs } from "./resume-log.js";
@@ -213,55 +214,30 @@ export class Board {
     };
   }
 
-  conversationPage({ taskId, before, around, aroundMessageId }: Params<"chat.page">): ConversationPage {
+  conversationPage(input: Params<"chat.page">, current?: Conversation): ConversationPage {
+    const { taskId } = input;
     const entry = this.entry(taskId);
-    const run = this.active.get(taskId);
+    const { messages, ...metadata } = current ?? this.conversation(taskId);
     const count = entry.messages.length;
-    if (aroundMessageId && (around === undefined || entry.messages[around]?.id !== aroundMessageId)) {
-      around = entry.messages.findIndex(({ id }) => id === aroundMessageId);
-      if (around < 0) throw new Error("这条消息已不在当前记录中");
-    }
-    let end = Math.min(before ?? count, count);
-    let start = end;
-    let bytes = 0;
-    if (around !== undefined && around < count) {
-      start = around;
-      end = around + 1;
-      bytes = Buffer.byteLength(JSON.stringify(entry.messages[around]));
-      while (end < count && end - start < 32) {
-        const size = Buffer.byteLength(JSON.stringify(entry.messages[end]));
-        if (bytes + size > 9_000_000) break;
-        bytes += size;
-        end++;
-      }
-    }
-    while (start > 0 && end - start < 40) {
-      const size = Buffer.byteLength(JSON.stringify(entry.messages[start - 1]));
-      if (start < end && bytes + size > 9_000_000) break;
-      bytes += size;
-      start--;
-    }
-    const page = entry.messages.slice(start, end);
-    const liveRows = run ? [...run.timeline.values()] : [];
-    if (before === undefined && around === undefined && run) {
-      page.push(...liveRows);
-      if (run.draft) page.push(run.draft);
-    }
     const epoch = entry.epoch ?? 0;
+    const { start, messages: page } = chatWindow(messages, input, Buffer.byteLength(JSON.stringify(metadata)));
     const cached = this.chatPlanContexts.get(entry);
     const sameHistory = cached && cached.messages === entry.messages && cached.total === count && cached.epoch === epoch;
     const savedPlan = sameHistory ? cached.savedPlan : entry.messages.findLast(acceptedChatPlan);
-    const precedingPlans = sameHistory && cached.start === start ? cached.precedingPlans : precedingChatPlans(entry.messages, start);
-    if (!sameHistory || cached.start !== start) this.chatPlanContexts.set(entry, {
-      messages: entry.messages, total: count, epoch, start, savedPlan, precedingPlans,
+    const savedStart = Math.min(start, count);
+    const savedPredecessors = sameHistory && cached.start === savedStart
+      ? cached.precedingPlans : precedingChatPlans(entry.messages, savedStart);
+    if (!sameHistory || cached.start !== savedStart) this.chatPlanContexts.set(entry, {
+      messages: entry.messages, total: count, epoch, start: savedStart, savedPlan, precedingPlans: savedPredecessors,
     });
-    const planMessage = liveRows.findLast(acceptedChatPlan) ?? savedPlan;
+    const live = messages.length > count ? messages.slice(count) : [];
+    const earlier = precedingChatPlans(live, start - count);
+    const planMessage = live.findLast(acceptedChatPlan) ?? savedPlan;
     const plan = planMessage?.timeline?.plan;
     return {
-      task: this.visibleTask(entry), messages: page, queued: entry.queued, queuePaused: entry.queuePaused,
-      start, total: count, epoch,
+      ...metadata, messages: page, start, total: messages.length, persistedTotal: count, epoch,
       latestPlan: plan && planMessage ? { messageId: planMessage.id, plan } : undefined,
-      precedingPlans,
+      precedingPlans: earlier ? { ...savedPredecessors, ...earlier } : savedPredecessors,
     };
   }
 

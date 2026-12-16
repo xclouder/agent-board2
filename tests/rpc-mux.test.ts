@@ -45,7 +45,8 @@ test("task edits, deletions and ordered board updates bypass a partially sent co
   const receiver = new RpcMux(async (ack) => sender.receive(ack), (text) => received.push(text), fail);
   const history = "h".repeat(900000);
   const edit = "改".repeat(30000);
-  sender.send(history, undefined, "chat.page");
+  const acknowledged = vi.fn();
+  sender.send(history, undefined, "chat.page", acknowledged);
   await tick();
   sender.send(edit, undefined, "board.delta");
   sender.send("removed", undefined, "board.delta");
@@ -54,9 +55,11 @@ test("task edits, deletions and ordered board updates bypass a partially sent co
   await tick();
   expect(wire).toHaveLength(4);
   for (let i = 0; wire.length && i < 60; i++) {
+    expect(acknowledged).not.toHaveBeenCalled();
     receiver.receive(wire.shift()!);
     await tick();
   }
+  expect(acknowledged).toHaveBeenCalledTimes(1);
   expect(received).toEqual(["updated", "deleted", edit, "removed", history]);
   expect(fail).not.toHaveBeenCalled();
 });

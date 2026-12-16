@@ -9,6 +9,29 @@ import { ErrorText, palette } from "./ui";
 
 const isModel = ({ category, id }: AgentOption) => category === "model" || id === "model";
 
+function fastOption(provider: ProviderInfo, options: AgentOption[]) {
+  return provider.id === "codex" ? options.find(option => option.id === "speed" &&
+    ["priority", "default"].every(value => option.choices.some(choice => choice.id === value))) : undefined;
+}
+
+function FastToggle({ option, disabled, select }: {
+  option: AgentOption; disabled: boolean; select(value: string): void;
+}) {
+  const enabled = option.current === "priority";
+  const phone = Platform.OS === "android";
+  const button = <Pressable accessibilityRole="switch" accessibilityLabel="Fast 快速模式"
+    aria-checked={enabled} accessibilityState={{ checked: enabled, disabled }} disabled={disabled}
+    onPress={() => select(enabled ? "default" : "priority")}
+    style={({ pressed }) => [phone ? styles.optionRow : styles.fastButton, enabled && !phone && styles.activePill,
+      pressed && styles.fastPressed, disabled && styles.fastDisabled]}>
+    {phone && <Text style={[styles.optionLabel, { flex: 1 }]}>Fast 快速模式</Text>}
+    <ComposerIcon name="bolt" size={phone ? 21 : 17} color={enabled ? palette.accent : palette.muted} filled={enabled} />
+  </Pressable>;
+  return Platform.OS === "web"
+    ? <span style={{ display: "flex" }} title={enabled ? "关闭 Fast 快速模式" : "开启 Fast 快速模式"}>{button}</span>
+    : button;
+}
+
 interface PickerProps {
   provider: ProviderInfo;
   providers: ProviderInfo[];
@@ -33,10 +56,12 @@ export function ModelPicker(props: PickerProps) {
   const selected = model?.current ?? props.selectedModel;
   const persistent = props.provider.id === "codex" && props.options.some(o => o.id === "effort" && o.current === "persistent");
   const label = (persistent ? "∞ " : "") + (model?.choices.find(({ id }) => id === selected)?.label ?? selected ?? "选择模型");
+  const fastEnabled = fastOption(props.provider, props.options)?.current === "priority";
   if (Platform.OS === "android") return <AndroidModelPicker {...props} modelLabel={label} />;
   return <ComposerPopover label="选择模型" width={416} height={360} disabled={props.disabled}
     triggerStyle={styles.trigger} trigger={<>
       <ProviderIcon id={props.provider.id} label={props.provider.name} />
+      {fastEnabled && <ComposerIcon name="bolt" size={14} color={palette.accent} filled />}
       <Text numberOfLines={1} style={styles.triggerLabel}>{label}</Text>
       <Text numberOfLines={1} style={styles.triggerProvider}>· {props.provider.name}</Text>
       <ComposerIcon name="chevron" size={13} />
@@ -50,6 +75,7 @@ function AndroidModelPicker(props: PickerProps & { modelLabel: string }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const adjustments = props.options.filter(({ id, choices }) => id !== "model" && id !== "interactionMode" && choices.length);
+  const fast = fastOption(props.provider, adjustments);
   const option = adjustments.find(({ id }) => id === page);
   const close = () => { setPage(undefined); props.onOpenChange?.(false); };
   const home = () => { Keyboard.dismiss(); setPage("home"); };
@@ -66,6 +92,7 @@ function AndroidModelPicker(props: PickerProps & { modelLabel: string }) {
       style={styles.phoneTrigger} onPress={() => { props.onOpenChange?.(true); Keyboard.dismiss(); setError(undefined); home(); }}>
       <ComposerIcon name={props.approval ? approvalIcons[props.approval.current] : "shield"} size={17}
         color={props.approval?.current === "full-access" ? "#b57a08" : undefined} />
+      {fast?.current === "priority" && <ComposerIcon name="bolt" size={16} color={palette.accent} filled />}
       <Text numberOfLines={1} style={styles.phoneTriggerLabel}>{props.modelLabel}</Text>
       <ComposerIcon name="chevron" size={16} />
     </Pressable>
@@ -79,7 +106,10 @@ function AndroidModelPicker(props: PickerProps & { modelLabel: string }) {
         </View> : <>
           <View style={styles.optionGroup}>
             <PickerRow title="模型" label="选择模型" value={props.modelLabel} onPress={() => setPage("model")} />
-            {adjustments.map((adjustment) => <PickerRow key={adjustment.id} title={adjustment.label}
+            {adjustments.map((adjustment) => adjustment === fast
+              ? <FastToggle key={fast.id} option={fast} disabled={saving}
+                  select={value => void apply(() => props.select(fast.id, value))} />
+              : <PickerRow key={adjustment.id} title={adjustment.label}
               value={adjustment.choices.find(({ id }) => id === adjustment.current)?.label ?? "默认"}
               onPress={() => setPage(adjustment.id)} />)}
           </View>
@@ -149,6 +179,8 @@ function ModelMenu({ provider, providers, options, selectedModel, client, canLis
   const matches = models?.choices.filter(({ id, label }) => !term || id.toLowerCase().includes(term) || label.toLowerCase().includes(term)) ?? [];
   const visible = term || expanded ? matches : matches.slice(0, 4);
   const adjustments = currentProvider && Platform.OS !== "android" ? options.filter((option) => !isModel(option) && option.choices.length) : [];
+  const fast = fastOption(target, adjustments);
+  const effort = adjustments.find(option => option.id === "effort");
   const searchLabel = `搜索 ${target.name} 模型`;
 
   async function apply(action: () => Promise<void>, dismiss: boolean) {
@@ -208,8 +240,10 @@ function ModelMenu({ provider, providers, options, selectedModel, client, canLis
         : <Text style={styles.empty}>{term ? "没有匹配的模型" : catalogError ?? "此 Provider 暂未返回可选模型"}</Text>)}
     </ScrollView>
     {adjustments.length > 0 && <ScrollView style={styles.adjustments} keyboardShouldPersistTaps="handled">
-      {adjustments.map((option) => <View key={option.id} accessibilityLabel={option.label} style={styles.adjustment}>
-        {option.choices.map(({ id, label }) => <Pressable key={id} accessibilityRole="button"
+      {adjustments.filter(option => option !== fast || !effort).map((option) => <View key={option.id} accessibilityLabel={option.label} style={styles.adjustment}>
+        {fast && option === (effort ?? fast) && <FastToggle option={fast} disabled={saving}
+          select={value => void apply(() => select(fast.id, value), false)} />}
+        {option !== fast && option.choices.map(({ id, label }) => <Pressable key={id} accessibilityRole="button"
           accessibilityLabel={`${option.label} ${label}`} accessibilityState={{ selected: id === option.current }} disabled={saving}
           style={({ pressed }) => [styles.pill, id === option.current && styles.activePill, pressed && styles.hover]}
           onPress={() => { if (id !== option.current) void apply(() => select(option.id, id), false); }}>
@@ -261,6 +295,9 @@ const styles = StyleSheet.create({
   empty: { color: palette.muted, fontSize: 12, padding: 9 },
   adjustments: { maxHeight: 92, flexGrow: 0, flexShrink: 0, borderTopWidth: 1, borderColor: palette.edge },
   adjustment: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", paddingHorizontal: 7, paddingVertical: 4, gap: 2 },
+  fastButton: { width: 28, height: 28, marginRight: 4, borderRadius: 8, alignItems: "center", justifyContent: "center" },
+  fastPressed: { backgroundColor: palette.edge },
+  fastDisabled: { opacity: 0.5 },
   pill: { borderRadius: 5, paddingHorizontal: 5, paddingVertical: 4 },
   pillText: { fontSize: 12, color: palette.muted },
   activePill: { backgroundColor: palette.accentSoft },

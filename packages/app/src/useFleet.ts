@@ -2,11 +2,12 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useEffect, useRef, useState } from "react";
 import { BoardClient, ProtocolUpgradeError } from "@agentboard2/client";
 import {
-  relayPairingSchema, requestRelayGroup, type Connection, type Conversation, type ConversationPage, type RelayPairing, type Snapshot, type UpgradeSide,
+  relayPairingSchema, requestRelayGroup, type Connection, type ConversationPage, type Params, type RelayPairing, type Snapshot, type UpgradeSide,
 } from "@agentboard2/protocol";
 import { desktopBridge, readStoredPairs, writeStoredPairs } from "./connectionStorage";
 import { useRelayGroups } from "./useRelayGroups";
 import { diagnosticRecorder } from "./diagnostics";
+import { mergeConversationPage, prependPage, type LoadedConversation } from "./chatPages";
 
 export interface Machine {
   key: string;
@@ -43,22 +44,6 @@ function decodePairs(saved: string | null): RelayPairing[] {
     const pair = relayPairingSchema.safeParse(value);
     return pair.success ? [pair.data] : [];
   });
-}
-
-type LoadedConversation = Conversation & Partial<Pick<ConversationPage, "start" | "total" | "epoch" | "precedingPlans">>;
-
-export function mergeConversationPage(existing: LoadedConversation | undefined, page: ConversationPage, older = false): LoadedConversation {
-  if (!existing || existing.epoch !== page.epoch || existing.start === undefined || existing.total === undefined) {
-    return older ? existing ?? page : page;
-  }
-  const settled = existing.messages.slice(0, existing.total - existing.start);
-  if (older) {
-    const end = page.start + page.messages.length;
-    if (page.start >= existing.start || end < existing.start) return existing;
-    return { ...existing, start: page.start, precedingPlans: page.precedingPlans, messages: [...page.messages.slice(0, existing.start - page.start), ...existing.messages] };
-  }
-  if (page.start < existing.start || page.start > existing.total) return page;
-  return { ...page, start: existing.start, precedingPlans: page.start === existing.start ? page.precedingPlans : existing.precedingPlans, messages: [...settled.slice(0, page.start - existing.start), ...page.messages] };
 }
 
 export function useFleet() {
@@ -281,7 +266,7 @@ export function useFleet() {
         setConversations((previous) => {
           if (clients.current.get(key) !== client) return previous;
           // A delayed opening page may fill earlier history, but the pushed page owns the live turn.
-          const merged = mergeConversationPage(previous[conversationKey], page, newerPush);
+          const merged = newerPush ? mergeConversationPage(previous[conversationKey], page, true) : page;
           return previous[conversationKey] === merged ? previous : { ...previous, [conversationKey]: merged };
         });
       } else {
@@ -294,14 +279,14 @@ export function useFleet() {
     }
   }
 
-  async function loadHistory(key: string, taskId: string, before: number, beforePrepend?: (page: ConversationPage) => boolean | void): Promise<ConversationPage> {
+  async function loadHistory(key: string, taskId: string, cursor: Pick<Params<"chat.page">, "before" | "beforeText">, beforePrepend?: (page: ConversationPage) => boolean | void): Promise<ConversationPage> {
     const client = clientFor(key);
-    const page = await client.call("chat.page", { taskId, before });
+    const page = await client.call("chat.page", { taskId, ...cursor });
     if (clients.current.get(key) !== client || beforePrepend?.(page) === false) return page;
     setConversations((previous) => {
       const conversationKey = `${key}/${taskId}`;
       return clients.current.get(key) === client
-        ? { ...previous, [conversationKey]: mergeConversationPage(previous[conversationKey], page, true) } : previous;
+        ? { ...previous, [conversationKey]: prependPage(previous[conversationKey], page, cursor) } : previous;
     });
     return page;
   }

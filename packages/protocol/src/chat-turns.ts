@@ -94,7 +94,7 @@ export function projectChatTurn({ opener, members, turnGroup }: {
     if (!parts?.length) return entry;
     return parts.map(({ offset, at, order }, index) => {
       const last = index === parts.length - 1;
-      const partKey = `${entry.id}:part:${index}`;
+      const partKey = `${entry.id}:part:${(entry.replyPartStart ?? 0) + index}`;
       return { ...entry, id: last ? entry.id : partKey, markdownKey: partKey, at: last ? entry.at : at, activityAt: at,
         sourceMessageId: last ? undefined : entry.id, pending: last && entry.pending, turnOrder: order ?? entry.turnOrder,
         text: entry.text.slice(offset, parts[index + 1]?.offset).trim(), replyParts: undefined };

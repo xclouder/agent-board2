@@ -44,6 +44,7 @@
       { "from": "../../node_modules/@a2ui/markdown-it/LICENSE", "to": "licenses/a2ui-markdown-it-LICENSE" },
       { "from": "../../node_modules/@modelcontextprotocol/sdk/LICENSE", "to": "licenses/mcp-sdk-LICENSE" },
       { "from": "../../node_modules/mermaid/LICENSE", "to": "licenses/mermaid-LICENSE" },
+      { "from": "../app/licenses/dagre-graphlib.txt", "to": "licenses/dagre-graphlib-LICENSE" },
       { "from": "../../node_modules/dompurify/LICENSE", "to": "licenses/dompurify-LICENSE" },
       { "from": "../daemon/licenses/ripgrep", "to": "licenses/ripgrep" },
       { "from": "../../THIRD_PARTY.md", "to": "licenses/THIRD_PARTY.md" }

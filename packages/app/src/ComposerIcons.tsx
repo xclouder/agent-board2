@@ -54,6 +54,7 @@ const paths = {
   board: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M9 4v16 M15 4v16",
   addProject: "M3 19a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5l2 2h11a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3 M9 13h6 M12 10v6",
   minus: "M5 12h14",
+  bolt: "M14 2 4.5 13.5H11L10 22l9.5-11.5H13L14 2Z",
   shield: "M12 22s7-4 7-11V5l-7-3-7 3v6c0 7 7 11 7 11z M12 8v4 M12 16h.01",
   shieldCheck: "M12 22s7-4 7-11V5l-7-3-7 3v6c0 7 7 11 7 11z M9 12l2 2 4-4",
   unlock: "M5 11h14v10H5z M8 11V7a4 4 0 0 1 7.5-2 M12 15v2",
@@ -136,11 +137,11 @@ export const approvalIcons: Record<ProviderApproval | "default", Icon> = {
   manual: "shield", own: "settings", "full-access": "unlock", automatic: "shieldCheck", "accept-edits": "pencil", default: "refresh",
 };
 
-export function ComposerIcon({ name, size = 16, color = palette.secondary }: { name: Icon; size?: number; color?: string }) {
+export function ComposerIcon({ name, size = 16, color = palette.secondary, filled }: { name: Icon; size?: number; color?: string; filled?: boolean }) {
   return <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color}
     strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
     {name === "search" && <Circle cx="11" cy="11" r="7" />}
-    <Path d={paths[name]} fill={name === "stopFilled" ? color : "none"} />
+    <Path d={paths[name]} fill={filled || name === "stopFilled" ? color : "none"} />
   </Svg>;
 }
 

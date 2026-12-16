@@ -198,10 +198,21 @@ test("multiplexes large encrypted pages and isolates concurrent media reads", as
     const start = Date.now();
     const order: string[] = [];
     const pages = [40, 80].map(async (before) => {
-      const page = await client.call("chat.page", { taskId, before });
+      // Keep the bulk load comparable while exercising the bounded page cursor.
+      let size = 0;
+      const stop = before - 40;
+      for (let end = before; end > stop;) {
+        const page = await client.call("chat.page", { taskId, before: end });
+        const bytes = Buffer.byteLength(JSON.stringify(page));
+        expect(bytes).toBeLessThanOrEqual(100 * 1024);
+        expect(page.start).toBeLessThan(end);
+        expect(page.start + page.messages.length).toBe(end);
+        size += bytes;
+        end = page.start;
+      }
       console.log("page", before, Date.now() - start);
       order.push("page");
-      return Buffer.byteLength(JSON.stringify(page));
+      return size;
     });
     const workers = async () => {
       await new Promise((resolve) => setTimeout(resolve, 100));

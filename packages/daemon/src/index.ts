@@ -6,7 +6,7 @@ import pino from "pino";
 import {
   isMediaRequest, legacyRpcVersions, negotiateRpc, protocolUpgradeMessage, rpcV2Methods, rpcVersionRange, rpcVersions,
   connectionSchema, precedingChatPlans, previewLoopbackHost, relayEndpointSchema, relaySettingsSchema, requests, requestEnvelope,
-  type Connection, type RelayPairing, type RelayStatus, type ServerFrame,
+  type Connection, type Conversation, type RelayPairing, type RelayStatus, type ServerFrame,
 } from "@agentboard2/protocol";
 import {
   RpcMux, importPublicKey, importSecretKey, openDaemonSecureChannel, SecureChannelRejectedError,
@@ -342,12 +342,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       void sender.promise.catch(() => undefined);
       let queue = Promise.resolve();
       let queuedBytes = 0;
-      const enqueue = (frame: ServerFrame, method?: string): void => {
+      const enqueue = (frame: ServerFrame, method?: string, acknowledged?: () => void): void => {
         if (socket.readyState !== 1) return;
         const value = JSON.stringify(frame);
         if (mux) {
           if ("id" in frame) return mux.send(value, frame.id, method);
-          return mux.send(value, undefined, frame.event);
+          return mux.send(value, undefined, frame.event, acknowledged);
         }
         const bytes = Buffer.byteLength(value);
         if (queuedBytes + bytes > 64 * 1024 * 1024) {
@@ -362,7 +362,34 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           .catch(() => socket.terminate())
           .finally(() => { queuedBytes -= bytes; });
       };
-      const viewed = new Map<string, { total: number; epoch: number }>();
+      const viewed = new Map<string, { persisted: number; epoch: number }>();
+      // Only one page per conversation can be in flight. Retain a dirty index,
+      // not an entire conversation or a queue of stale serialized snapshots.
+      const sending = new Map<string, { dirty?: number }>();
+      const pushPage = (id: string, dirty?: number, current?: Conversation) => {
+        const previous = viewed.get(id);
+        if (!previous) return;
+        const pending = sending.get(id);
+        if (pending) {
+          pending.dirty = Math.min(pending.dirty ?? Infinity, dirty ?? previous.persisted);
+          return;
+        }
+        const page = board.conversationPage({ taskId: id }, current);
+        const overlap = page.epoch === previous.epoch && previous.persisted >= page.start && previous.persisted <= page.total;
+        const start = overlap ? Math.max(page.start, Math.min(previous.persisted, dirty ?? previous.persisted)) : page.start;
+        viewed.set(id, { epoch: page.epoch, persisted: page.persistedTotal ?? page.total });
+        const offset = start - page.start;
+        const omittedPlans = precedingChatPlans(page.messages, offset);
+        const precedingPlans = omittedPlans ? { ...page.precedingPlans, ...omittedPlans } : page.precedingPlans;
+        const state: { dirty?: number } = {};
+        if (mux) sending.set(id, state);
+        enqueue({ event: "chat.page", data: { ...page, windowStart: page.start, start, precedingPlans,
+          messages: page.messages.slice(offset) } }, undefined, () => {
+          sending.delete(id);
+          if (state.dirty === undefined || peer.signal.aborted) return;
+          try { pushPage(id, state.dirty); } catch { viewed.delete(id); } // Deleted while awaiting ACK.
+        });
+      };
       let updates: ReturnType<typeof boardUpdates> | undefined;
       const forward = (frame: ServerFrame) => {
         if (updates && "event" in frame && frame.event === "board") {
@@ -371,17 +398,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           return;
         }
         if (version === 2 && "event" in frame && frame.event === "conversation") {
-          const { id } = frame.data.task;
-          const previous = viewed.get(id);
-          if (!previous) return;
-          const page = board.conversationPage({ taskId: id });
-          const overlap = page.epoch === previous.epoch && previous.total >= page.start && previous.total <= page.total;
-          const start = overlap ? Math.max(page.start, Math.min(previous.total, frame.dirtyIndex ?? previous.total)) : page.start;
-          viewed.set(id, { epoch: page.epoch, total: page.total });
-          const offset = start - page.start;
-          const omittedPlans = precedingChatPlans(page.messages, offset);
-          const precedingPlans = omittedPlans ? { ...page.precedingPlans, ...omittedPlans } : page.precedingPlans;
-          enqueue({ event: "chat.page", data: { ...page, start, precedingPlans, messages: page.messages.slice(offset) } });
+          pushPage(frame.data.task.id, frame.dirtyIndex, frame.data);
           return;
         }
         enqueue(frame);
@@ -562,7 +579,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             const input = requests["chat.page"].parse(params);
             const page = board.conversationPage(input);
             if (input.before === undefined && input.around === undefined && input.aroundMessageId === undefined) {
-              viewed.set(input.taskId, { epoch: page.epoch, total: page.total });
+              viewed.set(input.taskId, { epoch: page.epoch, persisted: page.persistedTotal ?? page.total });
             }
             send({ id, result: page });
             return;

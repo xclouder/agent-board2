@@ -396,6 +396,9 @@ export interface Message {
   timeline?: TimelineItem;
   turnOrder?: number;
   replyParts?: { offset: number; at: string; order?: number }[];
+  /** UTF-16 and part offsets of a paged text suffix. Never persisted. */
+  textStart?: number;
+  replyPartStart?: number;
 }
 
 export interface Conversation {
@@ -408,6 +411,10 @@ export interface Conversation {
 }
 
 export interface ConversationPage extends Conversation {
+  /** Live timeline rows follow the saved prefix and can be replaced on each update. */
+  persistedTotal?: number;
+  /** First row of the current tail window, even for a delta. */
+  windowStart?: number;
   precedingPlans?: import("./chat-plan.js").ChatPlanPredecessors;
   start: number;
   total: number;
@@ -892,7 +899,9 @@ export const requests = {
   "chat.handoff": z.object({ taskId: id, providerId: id }),
   "chat.switchProvider": z.object({ taskId: id, providerId: id, model: id.optional() }),
   "chat.page": z.object({ taskId: id, before: z.number().int().nonnegative().optional(),
+    beforeText: z.object({ id, offset: z.number().int().positive() }).optional(),
     around: z.number().int().nonnegative().optional(), aroundMessageId: id.optional() })
+    .refine(({ before, beforeText }) => !beforeText || before !== undefined)
     .refine(({ before, around, aroundMessageId }) => before === undefined || (around === undefined && !aroundMessageId)),
   "chat.outline": z.object({ taskId: id }),
   "chat.find": z.object({ taskId: id, query: z.string().trim().min(1).max(180), before: z.number().int().nonnegative().optional(),

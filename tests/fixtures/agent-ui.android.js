@@ -4,6 +4,7 @@ import { View, Text, ScrollView } from "react-native";
 import "../../packages/app/src/runtime";
 import { AndroidChatPrompt } from "../../packages/app/src/AndroidChatPrompt";
 import { AgentDashboard } from "../../packages/app/src/AgentDashboard";
+import flowChart from "./flow-chart.json";
 import { ReplyModePicker } from "../../packages/app/src/ReplyModePicker";
 
 const options = ["PC", "Android"].map(id => ({ id, label: id }));
@@ -25,6 +26,7 @@ function TestApp() {
     <ScrollView style={{ flex: 1 }}>
     <AgentDashboard surface={{ title: "Build monitor", surfaceId: "build", components: [
       { component: "Progress", label: "Progress", percent: answers ? 100 : 20 },
+      flowChart,
       { component: "SequenceDiagram", label: "消息发送流程", participants: ["手机端", "Relay", "主机"], messages: [
         { from: "手机端", to: "Relay", label: "发送消息" },
         { from: "Relay", to: "主机", label: "转发加密请求" },

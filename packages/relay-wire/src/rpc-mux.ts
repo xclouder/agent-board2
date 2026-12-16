@@ -32,7 +32,7 @@ const controls = new Set([
   "relay.group.create", "relay.group.join", "relay.group.leave",
 ]);
 
-type Stream = { id: number; bytes: Uint8Array; offset: number };
+type Stream = { id: number; bytes: Uint8Array; offset: number; acknowledged?: () => void };
 
 export class RpcMux {
   private urgent: Stream[] = [];
@@ -42,7 +42,7 @@ export class RpcMux {
   private bulk: Stream[] = [];
   private pushes: Stream[] = [];
   private incoming = new Map<number, Stream>();
-  private pending: { id: number; sent: number; bulk: boolean }[] = [];
+  private pending: { id: number; sent: number; bulk: boolean; acknowledged?: () => void }[] = [];
   private window = 1;
   private queued = 0;
   private reserved = 0;
@@ -57,13 +57,13 @@ export class RpcMux {
     private progress?: (id: number) => void,
   ) {}
 
-  send(text: string, id?: number, method?: string) {
+  send(text: string, id?: number, method?: string, acknowledged?: () => void) {
     if (this.stopped) return;
     const bytes = new TextEncoder().encode(text);
     if (!bytes.length || (id !== undefined && (!Number.isSafeInteger(id) || id < 0 || id >= boardEvents)) ||
         this.queued + bytes.length > maxBytes) return this.fail();
     const board = id === undefined && (method === "board.delta" || method === "board");
-    const stream = { id: id ?? (board ? boardEvents : events), bytes, offset: 0 };
+    const stream = { id: id ?? (board ? boardEvents : events), bytes, offset: 0, acknowledged };
     this.queued += bytes.length;
     if (board) this.boards.push(stream);
     else if (id === undefined) this.pushes.push(stream);
@@ -122,7 +122,8 @@ export class RpcMux {
       queue.shift();
       queue.push(stream);
     }
-    this.pending.push({ id, sent: Date.now(), bulk: bytes.length > chunk });
+    this.pending.push({ id, sent: Date.now(), bulk: bytes.length > chunk,
+      acknowledged: stream.offset === bytes.length ? stream.acknowledged : undefined });
     this.writing = true;
     void this.write(packet).then(() => {
       this.writing = false;
@@ -140,6 +141,7 @@ export class RpcMux {
       // Probe with one fragment. Grow on fast links, back off on a slow uplink.
       if (sent.bulk) this.window = Date.now() - sent.sent < 200 ? Math.min(3, this.window + 1) : 1;
       if (id < boardEvents) this.progress?.(id);
+      sent.acknowledged?.();
       this.pump();
       return;
     }

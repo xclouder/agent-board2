@@ -1,3 +1,4 @@
+import { olderCursor, canPrepend as canPrependPage, prependPage } from "./chatPages";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Clipboard from "expo-clipboard";
 import { getRandomValues } from "expo-crypto";
@@ -260,10 +261,10 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const [historyAnchorPending, setHistoryAnchorPending] = useState<string>();
   const historyNavigation = useRef(0);
   const [showHistoryLoading, setShowHistoryLoading] = useState(false);
-  const [historySentinel, setHistorySentinel] = useState<HTMLDivElement | null>(null);
+  const phoneHistoryRequested = useRef(false);
   const activeHistoryLoad = useRef<{ key: string; navigation: number }>(undefined);
   const historyPosition = useRef<{
-    key: string; before?: number; sequence: number; scroller: HTMLElement; index?: number; messageId?: string;
+    key: string; before?: string; sequence: number; scroller: HTMLElement; index?: number; messageId?: string;
     anchor: ChatRowAnchor | NonNullable<ReturnType<typeof captureChatReadingAnchor>>;
   }>(undefined);
   const { openTurns, setOpenTurns, diffExpansion, inlineDiffExpansion, codeWrap: desktopCodeWrap } =
@@ -402,7 +403,8 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   useLayoutEffect(() => { currentHistoryKey.current = historyKey; }, [historyKey]);
   const loadingHistory = historyLoadKey === historyKey;
   const failedToLoadHistory = historyFailureKey === historyKey;
-  const canObserveHistory = desktopLayout && typeof IntersectionObserver !== "undefined";
+  const cursor = olderCursor(windowData);
+  const cursorKey = cursor?.beforeText ? cursor.beforeText.id + ":" + cursor.beforeText.offset : String(cursor?.before);
   const endsAtLatest = !historyWindow || pageStart + messages.length >= Math.max(historyWindow.total, conversation?.total ?? 0);
   const rewindTargets = useMemo(() => !terminalChatShown
     ? rewindMessageIds(messages.slice(Math.max(0, firstRewindable - pageStart)), pageStart <= firstRewindable) : undefined,
@@ -594,7 +596,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     const timer = setTimeout(() => setContextCopied(false), 1800);
     return () => clearTimeout(timer);
   }, [contextCopied]);
-  const total = conversation?.total;
+  const total = conversation?.persistedTotal ?? conversation?.total;
   useEffect(() => {
     if (!outlineClient || epoch === undefined) return;
     let live = true;
@@ -1327,7 +1329,10 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     element.setAttribute("aria-label", "对话记录");
     if (!terminalChatShown) element.dataset.chatTranscriptScroll = "";
     element.style.overflowAnchor = "none";
-    const markReader = (direction: number) => markDesktopReader(element, direction);
+    const markReader = (direction: number) => {
+      markDesktopReader(element, direction);
+      if (direction < 0 && element.scrollTop <= 600) requestHistoryAtTop();
+    };
     const wheel = (event: WheelEvent) => {
       if (event.deltaY && !event.ctrlKey && gestureReachesChatTranscript(event.target, element, event.deltaY, event.deltaX)) {
         markReader(Math.sign(event.deltaY));
@@ -1503,13 +1508,14 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       return true;
     }
     if (index === undefined) return false;
-    if (current && historyWindow && index >= (conversation?.total ?? Infinity)) {
+    // Older hosts expose only saved rows to around/aroundMessageId.
+    if (current && historyWindow && conversation?.persistedTotal === undefined && index >= (conversation?.total ?? Infinity)) {
       requestedJump.current = { id, search, position, current };
       setAnchor(undefined);
       return true;
     }
     try {
-      const page = await client().call("chat.page", position === 0 && outlineSupport
+      const page = await client().call("chat.page", (position === 0 || search && conversation?.persistedTotal !== undefined) && outlineSupport
         ? { taskId: task.id, around: index, aroundMessageId: sourceId } : { taskId: task.id, before: index + 1 });
       if (jumpSequence.current !== sequence || (current && !current())) return false;
       if (!page.messages.some((message) => message.id === sourceId)) throw new Error("这条消息已不在当前记录中");
@@ -1525,16 +1531,17 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
 
   function loadOlder(manual = false) {
     const navigation = historyNavigation.current;
-    if (!modern || !online || !visible || !pageStart ||
+    if (!modern || !online || !visible || !cursor || terminalChatShown ||
+      (!manual && (failedToLoadHistory || historyAnchorPending === historyKey || returningBookmark)) ||
       activeHistoryLoad.current?.key === historyKey && activeHistoryLoad.current.navigation === navigation) return;
-    if (manual) follow.current = false;
+    follow.current = false;
+    desktopScrollIntent.current = undefined;
     const request = { key: historyKey, navigation };
     activeHistoryLoad.current = request;
     setHistoryLoadKey(historyKey);
     setHistoryFailureKey(undefined);
     const sameHistory = () => currentHistoryKey.current === historyKey && historyNavigation.current === navigation;
-    const canPrepend = (older: ConversationPage) => older.epoch === windowData?.epoch &&
-      older.start < pageStart && older.start + older.messages.length >= pageStart;
+    const canPrepend = (older: ConversationPage) => canPrependPage(windowData, older, cursor);
     const preservePosition = (older: ConversationPage) => {
       if (!sameHistory()) return false;
       if (!canPrepend(older) || follow.current || !desktopLayout) return;
@@ -1542,20 +1549,17 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       if (!scroller?.clientHeight) return;
       const anchor = captureChatReadingAnchor(scroller);
       if (anchor) {
-        historyPosition.current = { key: historyKey, before: pageStart, sequence: jumpSequence.current, scroller, anchor };
+        historyPosition.current = { key: historyKey, before: cursorKey, sequence: jumpSequence.current, scroller, anchor };
         setHistoryAnchorPending(historyKey);
       }
     };
     const loading = historyWindow
-      ? client().call("chat.page", { taskId: task.id, before: pageStart }).then((older) => {
+      ? client().call("chat.page", { taskId: task.id, ...cursor }).then((older) => {
         preservePosition(older);
-        if (sameHistory() && canPrepend(older)) setAnchor((current) => current === historyWindow ? {
-          ...historyWindow, start: older.start, precedingPlans: older.precedingPlans,
-          messages: [...older.messages.slice(0, pageStart - older.start), ...historyWindow.messages],
-        } : current);
+        if (sameHistory() && canPrepend(older)) setAnchor((current) => current === historyWindow ? prependPage(historyWindow, older, cursor) : current);
         return older;
       })
-      : calls.current.loadHistory(machine.key, task.id, pageStart, preservePosition);
+      : calls.current.loadHistory(machine.key, task.id, cursor, preservePosition);
     void loading.then((older) => {
       if (!canPrepend(older) && sameHistory() && activeHistoryLoad.current === request) {
         setHistoryFailureKey(historyKey);
@@ -1568,21 +1572,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       setHistoryLoadKey(undefined);
     });
   }
-  const autoLoadOlder = useEffectEvent(() => {
-    const scroller = getDesktopScroller();
-    if (!follow.current || scroller && scroller.scrollHeight <= scroller.clientHeight + 4) loadOlder();
-  });
-  useEffect(() => {
-    if (!canObserveHistory || !historySentinel || !pageStart || !visible || !online || loadingHistory || failedToLoadHistory ||
-      historyAnchorPending === historyKey || returningBookmark) return;
-    const scroller = getDesktopScroller();
-    if (!scroller) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.at(-1)?.isIntersecting) autoLoadOlder();
-    }, { root: scroller, rootMargin: "600px 0px 0px 0px" });
-    observer.observe(historySentinel);
-    return () => observer.disconnect();
-  }, [canObserveHistory, historySentinel, pageStart, historyKey, visible, online, loadingHistory, failedToLoadHistory, historyAnchorPending, returningBookmark, getDesktopScroller]);
+  const requestHistoryAtTop = useEffectEvent(() => loadOlder());
   useEffect(() => {
     if (!loadingHistory) return;
     const timer = setTimeout(() => setShowHistoryLoading(true), 200);
@@ -1600,7 +1590,10 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       finish();
       return;
     }
-    if (saved.before !== undefined && pageStart >= saved.before) return;
+    if (saved.before !== undefined && cursorKey === saved.before) {
+      if (!loadingHistory) finish();
+      return;
+    }
     const prependedIndex = transcriptRows.findIndex((row) => row.id === saved.anchor.rowId);
     const deadline = performance.now() + 300;
     let frames = 0;
@@ -1627,7 +1620,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     };
     restore();
     return () => cancelAnimationFrame(frame);
-  }, [historyKey, historyAnchorPending, pageStart, visible]);
+  }, [historyKey, historyAnchorPending, cursorKey, loadingHistory, visible]);
 
   const fork = (messageId?: string) => void act(async () => {
     const next = await client().call("chat.fork", { taskId: task.id, messageId });
@@ -2040,7 +2033,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         </View> : undefined}
         keyboardShouldPersistTaps="handled"
         data={transcriptRows} keyExtractor={(item) => ("markdownKey" in item && item.markdownKey) || item.id}
-        initialNumToRender={15} maxToRenderPerBatch={20} windowSize={9}
+        initialNumToRender={40} maxToRenderPerBatch={20} windowSize={9}
         onScrollToIndexFailed={({ index, averageItemLength }) => {
           const reading = historyPosition.current;
           if (reading?.index === index && reading.sequence === jumpSequence.current) {
@@ -2064,11 +2057,12 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           if (scroller && !follow.current) setAtBottom(distanceFromChatTail(scroller) <= desktopChatJumpDistance);
           requestAnimationFrame(followLatest);
         }}
-        onScrollBeginDrag={phoneLayout ? () => {
+        onScrollBeginDrag={phoneLayout ? ({ nativeEvent }) => {
           cancelPhoneScrollSettle();
           scrollingByTouch.current = true;
           follow.current = false;
-          if (previousOffset.current < 60 && !failedToLoadHistory && !terminalChatShown) loadOlder();
+          phoneHistoryRequested.current = false;
+          previousOffset.current = nativeEvent.contentOffset.y;
         } : undefined}
         onScrollEndDrag={phoneLayout ? ({ nativeEvent }) => {
           if (!scrollingByTouch.current) return;
@@ -2085,10 +2079,14 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         onScroll={({ nativeEvent }) => {
           const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
           const nearEnd = contentSize.height - contentOffset.y - layoutMeasurement.height < 16;
+          const movingUp = contentOffset.y < previousOffset.current;
           previousOffset.current = contentOffset.y;
           if (phoneLayout) {
             setAtBottom(nearEnd || follow.current);
-            if (scrollingByTouch.current && contentOffset.y < 60 && !failedToLoadHistory && !terminalChatShown) loadOlder();
+            if (scrollingByTouch.current && movingUp && contentOffset.y < 60 && !phoneHistoryRequested.current) {
+              phoneHistoryRequested.current = true;
+              loadOlder();
+            }
             return;
           }
           const intent = desktopScrollIntent.current;
@@ -2110,8 +2108,8 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
             returningBookmark?.sequence !== jumpSequence.current && !restoringOffset) {
             if (!follow.current && scroller) rememberDesktopChatBookmark(key, bookmarkEpoch, scroller);
           }
-          if (!follow.current && position.scrollTop <= 600 && !terminalChatShown && !failedToLoadHistory &&
-            historyAnchorPending !== historyKey && !returningBookmark) loadOlder();
+          if (!follow.current && position.scrollTop <= 600 && intent && intent.direction <= 0 &&
+            intent.until >= performance.now() && position.scrollTop < intent.start.scrollTop) loadOlder();
         }} scrollEventThrottle={32}
         onContentSizeChange={(_width, height) => {
           transcriptSize.current.content = height;
@@ -2132,20 +2130,21 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
               onPress={() => setTerminalSession(candidate.id)}>{candidate.title}</Button>)}
             <Button kind="ghost" onPress={() => setTerminalShown(true)}>显示终端</Button>
           </View>
-          : !terminalChatShown && pageStart ? (desktopLayout ? <div ref={setHistorySentinel} data-chat-older-history=""
-            style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: canObserveHistory ? 24 : 36 }}>
+          : !terminalChatShown && cursor ? (desktopLayout ? <div data-chat-older-history=""
+            style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: 36 }}>
             {failedToLoadHistory ? <View style={styles.olderHistoryStatus}>
               <Text accessibilityRole="alert" style={styles.hint}>无法加载更早的消息</Text>
               <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true)}>重试</Button>
             </View> : loadingHistory ? (showHistoryLoading &&
               <ActivityIndicator size={16} color={palette.muted} accessibilityLabel="正在加载更早的消息" />)
-              : !canObserveHistory && <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true)}>加载更早的消息</Button>}
+              : <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true)}>加载更早的消息</Button>}
           </div> : <View style={styles.olderHistoryStatus}>
             {failedToLoadHistory ? <>
               <Text accessibilityRole="alert" style={styles.hint}>无法加载更早的消息</Text>
               <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true)}>重试</Button>
-            </> : loadingHistory && showHistoryLoading ? <ActivityIndicator size="small" color={palette.muted}
-              accessibilityLabel="正在加载更早的消息" /> : null}
+            </> : loadingHistory ? (showHistoryLoading && <ActivityIndicator size="small" color={palette.muted}
+              accessibilityLabel="正在加载更早的消息" />) : <Button kind="ghost" disabled={!online}
+              onPress={() => loadOlder(true)}>加载更早的消息</Button>}
           </View>) : null}
         ListFooterComponent={phoneLayout && promptCollapsed && task.permission
           ? <View style={styles.waiting}><ComposerIcon name={task.permission.kind === "question" ? "question" : "shield"} size={15} />

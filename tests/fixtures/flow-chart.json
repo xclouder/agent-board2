@@ -1,0 +1,15 @@
+{
+  "component": "FlowChart", "label": "构建与发布",
+  "nodes": [
+    {"id": "start", "label": "提交代码", "kind": "start"},
+    {"id": "check", "label": "测试通过？", "kind": "decision"},
+    {"id": "deploy", "label": "发布新版本", "kind": "end"},
+    {"id": "fix", "label": "修复问题"}
+  ],
+  "edges": [
+    {"from": "start", "to": "check"},
+    {"from": "check", "to": "deploy", "label": "是"},
+    {"from": "check", "to": "fix", "label": "否"},
+    {"from": "fix", "to": "check", "label": "重试"}
+  ]
+}

@@ -31,6 +31,18 @@ const sequence = z.object({
   const names = new Set(participants);
   return names.size === participants.length && messages.every(m => names.has(m.from) && names.has(m.to));
 }, "Use unique participants and reference their names in from and to");
+const flowId = z.string().trim().min(1).max(48);
+const flowChart = z.object({
+  component: z.literal("FlowChart"), label,
+  direction: z.enum(["TB", "LR"]).optional(),
+  nodes: z.array(z.object({
+    id: flowId, label: label.max(64), kind: z.enum(["start", "process", "decision", "end"]).optional(),
+  }).strict()).min(1).max(40),
+  edges: z.array(z.object({ from: flowId, to: flowId, label: label.max(32).optional() }).strict()).max(80),
+}).strict().refine(({ nodes, edges }) => {
+  const ids = new Set(nodes.map(n => n.id));
+  return ids.size === nodes.length && edges.every(e => ids.has(e.from) && ids.has(e.to));
+}, "Use unique node IDs and reference them in from and to");
 const widget = z.discriminatedUnion("component", [
   z.object({ component: z.literal("Text"), text: z.string().max(4096) }).strict(),
   z.object({ component: z.literal("Metric"), label, value: cell, detail: cell.optional() }).strict(),
@@ -40,6 +52,7 @@ const widget = z.discriminatedUnion("component", [
   z.object({ component: z.literal("DonutChart"), ...chart, points: shares }).strict(),
   z.object({ component: z.literal("LineChart"), ...chart }).strict(),
   sequence,
+  flowChart,
   z.object({ component: z.literal("Table"), columns: z.array(label).min(1).max(8),
     rows: z.array(z.array(cell).max(8)).max(60) }).strict(),
   z.object({ component: z.literal("Diff"), label, patch: z.string().max(8192) }).strict(),
@@ -61,6 +74,12 @@ export function surfaceText(surface: AgentSurface) {
       case "Text": return c.text;
       case "Metric": return [c.label, c.value, c.detail].filter(Boolean).join(" · ");
       case "Progress": return c.label + " " + c.percent + "%";
+      case "FlowChart": {
+        const names = new Map(c.nodes.map(n => [n.id, n.label]));
+        const used = new Set(c.edges.flatMap(e => [e.from, e.to]));
+        return [c.label, ...c.edges.map(e => names.get(e.from) + (e.label ? " —" + e.label + "→ " : " → ") + names.get(e.to)),
+          ...c.nodes.filter(n => !used.has(n.id)).map(n => n.label)].join("\n");
+      }
       case "SequenceDiagram": return [c.label, ...c.messages.map((m, i) =>
         `${i + 1}. ${m.from} ${m.kind === "response" ? "-->" : "→"} ${m.to} · ${m.label}`)].join("\n");
       case "PieChart":

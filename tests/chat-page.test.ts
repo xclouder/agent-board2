@@ -1,0 +1,74 @@
+import { expect, test } from "vitest";
+import { requests, type ConversationPage, type Message, type Params, type Task } from "@agentboard2/protocol";
+import { chatPageBytes, chatWindow } from "../packages/daemon/src/chat-page.js";
+import { mergeConversationPage, olderCursor, prependPage, type LoadedConversation } from "../packages/app/src/chatPages";
+
+const at = "2026-01-01T00:00:00Z";
+const task = { id: "test" } as Task;
+function row(id: number, text = "hello"): Message {
+  return { id: String(id), text, role: "assistant", at };
+}
+function page(rows: Message[], cursor: Omit<Params<"chat.page">, "taskId"> = {}): ConversationPage {
+  const input = requests["chat.page"].parse({ taskId: task.id, ...cursor });
+  const result = { ...chatWindow(rows, input, 100), task, total: rows.length, epoch: 1 };
+  expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(chatPageBytes);
+  return result;
+}
+
+test("bounded tail and older pages reconstruct large turns including a split inside a reply part", () => {
+  const rows = Array.from({ length: 105 }, (_, i) => row(i, "正文".repeat(1200)));
+  const blocks = Array.from({ length: 45 }, (_, i) => i === 16 ? "大段📲".repeat(40000) : "第" + i + "段\n");
+  const answer = row(105, blocks.join(""));
+  let offset = 0;
+  answer.replyParts = blocks.map((text, order) => {
+    const part = { at, order, offset };
+    offset += text.length;
+    return part;
+  });
+  rows.push(answer);
+  let current: LoadedConversation = page(rows);
+  expect(current.messages.at(-1)).toMatchObject({ text: blocks.slice(-12).join(""), replyPartStart: 33 });
+  for (let i = 0; i < 50; i++) {
+    const cursor = olderCursor(current);
+    if (!cursor) break;
+    const previous = page(rows, cursor);
+    expect(previous.messages.every(m => !/[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/u.test(m.text))).toBe(true);
+    const next = prependPage(current, previous, cursor);
+    expect(next).not.toBe(current);
+    expect(prependPage(next, previous, cursor)).toBe(next);
+    current = next;
+  }
+  expect(olderCursor(current)).toBeUndefined();
+  expect(current.messages).toEqual(rows);
+});
+
+test("a single oversized message can page back even at index zero, with a moving live draft", () => {
+  const draft = row(1, "😀中".repeat(50000));
+  let current: LoadedConversation = page([draft]);
+  const cursor = olderCursor(current)!;
+  expect(cursor.before).toBe(1);
+  const rows = [row(2), draft];
+  const prefix = page(rows, cursor);
+  current = mergeConversationPage(current, page(rows));
+  current = prependPage(current, prefix, cursor);
+  expect(current.messages[1].text.length).toBeGreaterThan(page([draft]).messages[0].text.length);
+  const next = { ...draft, text: draft.text + "more" };
+  current = mergeConversationPage(current, page([row(2), row(3), next]));
+  expect(current.messages.map(m => m.id)).toEqual(["2", "3", "1"]);
+  expect(current.messages[2].text).toBe(next.text.slice(current.messages[2].textStart));
+  expect(() => page(rows, { before: 2, beforeText: { id: draft.id, offset: 1 } })).toThrow();
+});
+
+test("pushes slide the tail until explicit paging and an overtaken opening never replaces new data", () => {
+  const rows = Array.from({ length: 120 }, (_, i) => row(i));
+  const opening = page(rows.slice(0, 100));
+  const push = { ...page(rows), windowStart: 80, start: 100, messages: rows.slice(100) };
+  const live = mergeConversationPage(opening, push);
+  expect(live.messages).toEqual(rows.slice(80));
+  expect(mergeConversationPage(push, opening, true).messages).toEqual(live.messages);
+  const cursor = olderCursor(live)!;
+  const expanded = prependPage(live, page(rows, cursor), cursor);
+  expect(mergeConversationPage(expanded, push).messages).toEqual(rows.slice(40));
+  const reset = { ...opening, epoch: 2 };
+  expect(mergeConversationPage(expanded, reset)).toBe(reset);
+});

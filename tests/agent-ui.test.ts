@@ -4,6 +4,41 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { agentForm, agentSurface, formComponents, surfaceText } from "@agentboard2/protocol";
 import { resolve } from "node:path";
+import { layoutFlowChart, type Flow } from "../packages/app/src/flowChartLayout.js";
+import flowChart from "./fixtures/flow-chart.json";
+
+test("flowcharts validate endpoints, limits and safe text fallback, including isolated nodes", () => {
+  const card = { surfaceId: "flow", title: "流程" };
+  const parse = (changes: object) => agentSurface.safeParse({ ...card, components: [{ ...flowChart, ...changes }] });
+  const nodes = [...flowChart.nodes, { id: "later", label: "归档" }];
+  expect(surfaceText(agentSurface.parse({ ...card, components: [{ ...flowChart, nodes }] }))).toBe(
+    "流程\n构建与发布\n提交代码 → 测试通过？\n测试通过？ —是→ 发布新版本\n测试通过？ —否→ 修复问题\n修复问题 —重试→ 测试通过？\n归档");
+  for (const invalid of [
+    { nodes: [] }, { nodes: [...nodes, { id: " start ", label: "重复" }] }, { direction: "bad" },
+    { nodes: Array.from({ length: 41 }, (_, i) => ({ id: String(i), label: "x" })), edges: [] },
+    { edges: [{ from: "missing", to: "check" }] }, { edges: Array(81).fill(flowChart.edges[0]) },
+    { nodes: [{ id: "s", kind: "script", label: "X" }], edges: [] }, { edges: [{ from: "check", to: "start", url: "x" }] },
+  ]) expect(parse(invalid).success).toBe(false);
+});
+
+test.each(["TB", "LR"] as const)("flowchart layout handles %s cycles, parallel edges and self-loops", direction => {
+  const flow: Flow = { ...flowChart as Flow, direction };
+  flow.nodes = [...flow.nodes, { id: "__proto__", label: "长文本测试".repeat(10) }];
+  flow.edges = [...flow.edges, { from: "fix", to: "fix", label: "再检查" }, { from: "check", to: "fix", label: "取消" }];
+  const { nodes, edges, width, height } = layoutFlowChart(flow);
+  expect(nodes[1][direction === "TB" ? "y" : "x"]).toBeGreaterThan(nodes[0][direction === "TB" ? "y" : "x"]);
+  expect(nodes[4].lines.length).toBeGreaterThan(1);
+  expect(edges).toHaveLength(flow.edges.length);
+  expect(edges[2].path).not.toBe(edges[5].path);
+  for (const edge of edges) {
+    expect(edge.path).not.toMatch(/NaN|Infinity/);
+    expect(edge.tip.x).toBeGreaterThan(0);
+    expect(edge.tip.x).toBeLessThan(width);
+    expect(edge.tip.y).toBeGreaterThan(0);
+    expect(edge.tip.y).toBeLessThan(height);
+    if (edge.label) expect(Number.isFinite(edge.x) && Number.isFinite(edge.y)).toBe(true);
+  }
+});
 
 const sequence = {
   component: "SequenceDiagram", label: "登录", participants: ["客户端", "主机"],
@@ -52,6 +87,8 @@ test("the MCP server exposes four tools and round-trips multi-select values", as
     for (const name of ["show_ui", "update_ui"]) {
       const flow = await client.callTool({ name, arguments: { surfaceId: "seq", title: "流程", components: [sequence] } });
       expect(flow.content).toEqual([{ type: "text", text: name + " seq" }]);
+      const graph = await client.callTool({ name, arguments: { surfaceId: "flow", title: "流程", components: [flowChart] } });
+      expect(graph.content).toEqual([{ type: "text", text: name + " flow" }]);
       const chart = await client.callTool({ name, arguments: {
         surfaceId: "charts", title: "Stats", components: ["PieChart", "DonutChart", "LineChart"].map(component => ({
           component, label: "Modules", points: [{ label: "Core", value: 3 }, { label: "App", value: 2 }],

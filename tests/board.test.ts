@@ -2131,6 +2131,63 @@ test("validates a real existing worktree again before continuing", async () => {
   expect((await client.call("task.get", { taskId: task.id })).task.stage).toBe("review");
 });
 
+test("a large live turn stays paged when opened, pushed and committed", async () => {
+  const home = scratch();
+  const finish = join(home, "finish");
+  writeFileSync(join(home, "plugin.mjs"), `
+    import { existsSync } from "node:fs";
+    import { setTimeout as delay } from "node:timers/promises";
+    export default {
+      id: "fixture-pages", name: "Fixture Pages", command: "unused", args: [],
+      async open() {
+        return {
+          id: "pages-session", closed: false,
+          async run(input, hooks) {
+            for (let i = 0; i < 500; i++) {
+              hooks.timeline({ id: String(i), kind: "tool", title: "Inspect", text: "z".repeat(4000), status: "completed" });
+            }
+            const parts = Array.from({length: 250}, (_, i) => i + "x".repeat(500));
+            const reply = parts.join("\\n\\n");
+            hooks.text(reply, parts);
+            for (let i = 0; i < 200 && !existsSync(${JSON.stringify(finish)}); i++) await delay(25);
+            return reply;
+          },
+          close() {},
+        };
+      },
+    };
+  `);
+  writeFileSync(join(home, "settings.json"), JSON.stringify({ plugins: ["plugin.mjs"] }));
+  const daemon = await start({ home });
+  const pushes: ConversationPage[] = [];
+  const client = new BoardClient(daemon.connection.direct, { chatPage: page => pushes.push(page) }, socket);
+  clients.push(client);
+  await client.connect();
+  const project = await client.call("project.add", { path: scratch() });
+  const { id: taskId } = await client.call("task.create", { projectId: project.id, description: "Produce a long reply" });
+  const open = () => client.call("chat.page", { taskId });
+  await open();
+  await client.call("task.start", { taskId, providerId: "fixture-pages" });
+  await expect.poll(() => pushes.at(-1)?.messages.at(-1)?.pending).toBe(true);
+  const live = await open();
+  expect(live.total - live.persistedTotal!).toBe(501);
+  expect(live.messages.length).toBeGreaterThan(1);
+  expect(live.messages.length).toBeLessThan(40); // Byte budget reached first.
+  const draft = live.messages.at(-1)!;
+  expect(draft.replyParts).toHaveLength(12);
+  const earlier = await client.call("chat.page", { taskId, before: live.start });
+  expect(earlier.start + earlier.messages.length).toBe(live.start);
+  expect(Number(earlier.messages.at(-1)?.timeline?.id) + 1).toBe(Number(live.messages[0].timeline?.id));
+  writeFileSync(finish, "");
+  await expect.poll(() => pushes.at(-1)?.task.active).toBe(false);
+  const saved = await open();
+  expect(saved.persistedTotal).toBe(live.total);
+  expect(saved.messages.at(-1)?.id).toBe(draft.id);
+  for (const page of [live, earlier, saved, ...pushes]) {
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(100 * 1024);
+  }
+});
+
 test("keeps live reply identity and interleaved tool order when the provider appends a final suffix", async () => {
   const home = scratch();
   const next = join(home, "next");
