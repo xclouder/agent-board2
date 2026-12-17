@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { chatFileRequestPath, chatFileTargetHref, chatWorkspaceFilePath, parseChatFileLink, resolveChatFilePath } from "./desktopChatFileLink";
+import { chatFileRequestPath, chatFileTargetHref, chatWorkspaceFilePath, isMarkdownFile, markdownFileTarget, parseChatFileLink, resolveChatFilePath } from "./desktopChatFileLink";
+
+describe("Markdown file preview", () => {
+  it("matches document extensions, not containing directories or backups", () => {
+    for (const path of ["README.MD", "docs/说明.markdown", "guide.mdown", "sample.mdx"]) expect(isMarkdownFile(path)).toBe(true);
+    for (const path of ["README.md.txt", "folder.md/file", "readme", "demo.ts"]) expect(isMarkdownFile(path)).toBe(false);
+  });
+
+  it("resolves relative document links inside the workspace and preserves source locations", () => {
+    expect(markdownFileTarget("docs/index.md", "../src/a%20b.ts#L12C3")).toEqual({ path: "src/a b.ts", line: 12, column: 3 });
+    expect(markdownFileTarget("docs/index.md", "./intro.md#usage")?.path).toBe("docs/intro.md");
+    for (const href of ["../../private", "..%2f..%2fprivate", "/etc/passwd", "C:/temp", "file:///a", "https://example.com", "#intro", "../.git/config"]) {
+      expect(markdownFileTarget("docs/index.md", href)).toBeUndefined();
+    }
+  });
+});
 
 describe("desktop chat file targets", () => {
   it("keeps the path and the line and column from common transcript links", () => {

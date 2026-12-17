@@ -10,7 +10,8 @@ import { AndroidDiffReview, type DiffReviewScope } from "./AndroidDiffReview";
 import { AndroidGitActions, gitSyncText } from "./AndroidGitActions";
 import { AndroidPullRequest, pullRequestTitle, type PullRequestRoute } from "./AndroidPullRequest";
 import { AndroidWorkspaceSource, editorText, WorkspaceMatchText } from "./AndroidWorkspaceSource";
-import { ChatMarkdown } from "./ChatTranscript";
+import { MarkdownDocument, MarkdownTabs } from "./ChatTranscript";
+import { isMarkdownFile } from "./desktopChatFileLink";
 import { ComposerIcon, ComposerIconButton } from "./ComposerIcons";
 import { Button, ErrorText, Field, Pending, palette } from "./ui";
 
@@ -71,7 +72,8 @@ export function AndroidWorkspacePanel({ kind, machineKey, projectId, projectName
   const activeBranchResult = branchResult?.refresh === refresh && branchResult.client === client ? branchResult : undefined;
   const branchChanges = activeBranchResult?.data;
   const document = content && "revision" in content ? content : undefined;
-  const isMarkdown = Boolean(document && page.kind === "preview" && /\.(?:md|markdown)$/iu.test(page.path));
+  const textFile = content && "kind" in content && content.kind === "text" ? content : undefined;
+  const isMarkdown = textFile && page.kind === "preview" && page.staged === undefined && isMarkdownFile(page.path);
   const showSource = !isMarkdown || (previewMode?.page === page ? previewMode.source : page.kind === "preview" && Boolean(page.hit));
   const dirty = Boolean(fileDraft && fileDraft.text !== editorText(fileDraft.base.text));
   const query = page.kind === "files" ? search.trim() : "";
@@ -159,15 +161,6 @@ export function AndroidWorkspacePanel({ kind, machineKey, projectId, projectName
     if (page.kind !== "files") return;
     Keyboard.dismiss();
     setPage({ kind: "preview", path, parent: page, hit });
-  }
-
-  function openDocumentLink(destination: string) {
-    if (page.kind !== "preview") return;
-    try {
-      const path = decodeURIComponent(destination.split(/[?#]/u, 1)[0]);
-      if (!path || /^[a-z][a-z+.-]*:|^[/\\]/iu.test(path)) return;
-      setPage({ kind: "preview", parent: page.parent, path: [...page.path.split("/").slice(0, -1), path].join("/") });
-    } catch { /* Ignore invalid document links. */ }
   }
 
   function startEditing(file: WorkspaceText) {
@@ -382,13 +375,7 @@ export function AndroidWorkspacePanel({ kind, machineKey, projectId, projectName
           showMenu={prMenu} menuClosed={() => setPrMenu(false)} refresh={refresh} discussions={pullRequestDiscussions} fileReview={pullRequestFiles}
           lineReview={pullRequestLines} back={back} openChat={openChat} /> : <>
         {isMarkdown && !fileDraft && <View style={styles.previewTabs}>
-          {[{ source: false, label: "预览" }, { source: true, label: "源码" }].map(({ source, label }) => (
-            <Pressable key={label} accessibilityRole="tab" accessibilityState={{ selected: source === showSource }}
-              style={[styles.previewTab, source === showSource && styles.activePreviewTab]}
-              onPress={() => setPreviewMode({ page, source })}>
-              <Text style={styles.previewTabTitle}>{label}</Text>
-            </Pressable>
-          ))}
+          <MarkdownTabs source={showSource} select={(source) => setPreviewMode({ page, source })} />
         </View>}
         {page.kind === "preview" && fileDraft ? <View style={styles.editorPane}>
           <ErrorText error={editError || (!connected ? "机器离线，重新连接后可以保存" : undefined)} />
@@ -401,10 +388,11 @@ export function AndroidWorkspacePanel({ kind, machineKey, projectId, projectName
             autoCorrect={false} autoCapitalize="none" spellCheck={false} style={styles.editorInput}
             selection={editorSelection} onSelectionChange={() => setEditorSelection(undefined)}
             onChangeText={(text) => setFileDraft((draft) => draft && { ...draft, text })} />
-        </View> : page.kind === "preview" && document ? showSource
-          ? <AndroidWorkspaceSource key={page.path} path={page.path} text={document.text} hit={page.hit} />
-          : <ScrollView style={styles.layout} contentContainerStyle={styles.body}>
-            <ChatMarkdown text={document.text} openFile={openDocumentLink} />
+        </View> : page.kind === "preview" && textFile && (document || isMarkdown) ? showSource
+          ? <AndroidWorkspaceSource key={page.path} path={page.path} text={textFile.text} hit={page.hit} />
+          : <ScrollView key={page.path} style={styles.layout} contentContainerStyle={styles.body}>
+            <MarkdownDocument text={textFile.text} links={{ path: page.path,
+              open: ({ path }) => setPage({ kind: "preview", parent: page.parent, path }) }} />
           </ScrollView>
           : <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={page.kind === "files" ? styles.filesBody : styles.body}>
           {!connected ? <Text style={styles.empty}>机器离线</Text>
@@ -607,15 +595,12 @@ const styles = StyleSheet.create({
   heading: { flex: 1, alignItems: "center", minWidth: 0 },
   previewHeading: { position: "absolute", left: 91, right: 91, top: 0, bottom: 0, justifyContent: "center" },
   fileHeaderActions: { flexDirection: "row", gap: 5 },
-  previewTabs: { flexDirection: "row", gap: 2, padding: 3, marginHorizontal: 16, marginVertical: 6, borderRadius: 18, backgroundColor: "#eee" },
-  previewTab: { minHeight: 31, flex: 1, alignItems: "center", justifyContent: "center", borderRadius: 15 },
-  activePreviewTab: { backgroundColor: "#fff" },
+  previewTabs: { marginVertical: 6 },
   gitTabs: { flexDirection: "row", marginHorizontal: 16, marginVertical: 8, padding: 3, borderRadius: 14, backgroundColor: "#f6f6f6" },
   gitTab: { flex: 1, minHeight: 35, borderRadius: 12, alignItems: "center", justifyContent: "center" },
   gitTabActive: { backgroundColor: "#eee" },
   gitTabText: { fontSize: 14, color: "#555", fontWeight: "600" },
   gitTabTextActive: { color: "#171717" },
-  previewTabTitle: { color: "#171717", fontSize: 13, fontWeight: "600" },
   title: { color: "#171717", fontSize: 17, fontWeight: "600" },
   subtitle: { color: "#575757", fontSize: 12 },
   body: { padding: 16, gap: 14 },

@@ -252,21 +252,60 @@ try {
   await find(`关闭页签 ${taskTitle}`);
   console.log("Android accepted the result and recovered the connection and task after relaunch");
   const nativeId = "96f5ed69-a763-4099-bb2c-a41357abd516";
+  const itemOne = "手机版本输入框要点击两次才能出现键盘";
+  const itemTwo = "要出现输入键盘才可以左右滑动表格";
   await pc.call("provider.set", {
     providerId: "codex", config: { command: process.execPath, args: [resolve("tests/fixtures/agent.mjs"), "codex"] },
   });
   writeFileSync(join(path, `.agentboard-fixture-${nativeId}`), "created");
   writeFileSync(join(path, ".agentboard-native-history.json"), JSON.stringify([
     { id: nativeId, name: "Android native conversation", cwd: path, updatedAt: 1_778_000_000,
-      prompt: "From the terminal", reply: "Imported terminal response" },
+      prompt: `修复问题\n1.  ${itemOne}\n2. ${itemTwo}`, reply: [
+        "Imported terminal response", "",
+        "| First column | Middle column | Last column |",
+        "| --- | --- | --- |",
+        "| abcdefghijklmnopqrstuvwxyz | abcdefghijklmnopqrstuvwxyz | abcdefghijklmnopqrstuvwxyz |",
+      ].join("\n") },
   ]));
   await tap("项目操作");
   await tap("会话历史");
   await tap("CLI 会话");
   await tap("Android native conversation");
-  await find("Imported terminal response");
+  const importedReply = await find("Imported terminal response");
+  const listNodes = await elements();
+  const itemBounds = label => {
+    const item = listNodes.find(node => matches(node, label));
+    assert.ok(item, `Visible list item: ${label}`);
+    return item.bounds.match(/-?\d+/gu).map(Number);
+  };
+  const [x1, y1, x2, y2] = itemBounds(itemOne);
+  const [, secondTop, , secondBottom] = itemBounds(itemTwo);
+  assert.ok(x2 - x1 > y2 - y1, "A short heading must not squeeze numbered text into a vertical strip");
+  assert.ok(y2 <= secondTop && secondBottom <= Number(importedReply.bounds.match(/-?\d+/gu)[1]),
+    "List items must not overlap each other or the following message");
   assert.ok(!(await elements()).some((node) => matches(node, "对话设置")), "The idle composer is collapsed");
-  await tap("继续对话");
+  const imeShown = async () => /mInputShown=true/u.test(await shell("dumpsys", "input_method"));
+  assert.equal(await imeShown(), false);
+  const firstColumn = await find("First column");
+  const [, headerTop, , headerBottom] = firstColumn.bounds.match(/\d+/gu).map(Number);
+  const table = (await elements()).find(node => {
+    if (node.class !== "android.widget.HorizontalScrollView" || node.scrollable !== "true") return false;
+    const [, top, , bottom] = node.bounds.match(/\d+/gu).map(Number);
+    return top <= headerTop && bottom >= headerBottom;
+  });
+  assert.ok(table, "The wide Markdown table is scrollable");
+  const [left, top, right, bottom] = table.bounds.match(/\d+/gu).map(Number);
+  const y = Math.round((top + bottom) / 2);
+  await shell("input", "swipe", Math.round(right - (right - left) * 0.12), y,
+    Math.round(left + (right - left) * 0.12), y, 850);
+  await until(async () => {
+    const nodes = await elements();
+    return nodes.some(node => matches(node, "Last column")) &&
+      !nodes.some(node => matches(node, "First column") && node.bounds === firstColumn.bounds);
+  }, "horizontal table scrolling without the keyboard");
+  assert.equal(await imeShown(), false);
+  await tap("继续对话", node => node.class === "android.widget.EditText");
+  await until(imeShown, "one tap on the collapsed editor opens the keyboard");
   await tap("对话设置");
   await tap("选择模型");
   await until(async () => (await elements()).some((node) => matches(node, "搜索 Codex 模型") || matches(node, "搜索 Codex 模型…")), "Codex model search");

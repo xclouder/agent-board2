@@ -12,6 +12,7 @@ interface FieldProps {
   receive(files: File[]): void;
   children?: ReactNode;
   phoneLayout?: boolean;
+  compact?: boolean;
   disabled?: boolean;
   focusChanged?(focused: boolean): void;
   selectionChanged?(start: number, end: number): void;
@@ -19,16 +20,21 @@ interface FieldProps {
 
 export interface PromptFieldHandle {
   focus(position?: number): void;
+  blur(): void;
   selection(): { start: number; end: number } | undefined;
 }
 
 export const PromptField = forwardRef<PromptFieldHandle, FieldProps>(function PromptField(
-  { label, value, change, caret, keys, receive, children, phoneLayout, disabled, focusChanged, selectionChanged }, ref,
+  { label, value, change, caret, keys, receive, children, phoneLayout, compact, disabled, focusChanged, selectionChanged }, ref,
 ) {
   const web = useRef<HTMLTextAreaElement>(null);
   const native = useRef<TextInput>(null);
   const [contentHeight, setContentHeight] = useState(30);
   useImperativeHandle(ref, () => ({
+    blur() {
+      web.current?.blur();
+      native.current?.blur();
+    },
     selection() {
       const input = web.current;
       if (input) return { start: input.selectionStart, end: input.selectionEnd };
@@ -72,9 +78,9 @@ export const PromptField = forwardRef<PromptFieldHandle, FieldProps>(function Pr
           width: "100%", boxSizing: "border-box", fieldSizing: "content", resize: "none", border: 0, padding: "5px 7px",
           outlineColor: palette.accent, color: palette.ink, background: palette.paper }} />
       : <TextInput ref={native} accessibilityLabel={label} value={value} editable={!disabled} multiline autoCapitalize="none"
-        textAlignVertical="top" placeholderTextColor={palette.muted}
+        textAlignVertical={compact ? "center" : "top"} placeholderTextColor={palette.muted}
         placeholder={phoneLayout ? "随心输入" : "随心输入，@ 引用文件，/ 使用命令"} style={phoneLayout ? [styles.phoneInput,
-          { height: Math.min(158, Math.max(30, contentHeight)) }] : styles.native}
+          { height: compact ? 38 : Math.min(158, Math.max(30, contentHeight)) }] : styles.native}
         onFocus={() => focusChanged?.(true)} onBlur={() => focusChanged?.(false)}
         onContentSizeChange={phoneLayout ? ({ nativeEvent }) => setContentHeight(nativeEvent.contentSize.height) : undefined}
         scrollEnabled={!phoneLayout || contentHeight > 158}

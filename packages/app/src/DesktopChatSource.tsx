@@ -3,8 +3,9 @@ import type { editor } from "monaco-editor";
 import type { ChatAttachment, Results, WorkspaceText } from "@agentboard2/protocol";
 import type { BoardClient } from "@agentboard2/client";
 import { loadDesktopCodeEditor } from "./ChatHistoryLog";
+import { MarkdownDocument, MarkdownTabs } from "./ChatTranscript";
 import { ComposerIcon, ComposerIconButton } from "./ComposerIcons";
-import { chatFileRequestPath, chatWorkspaceFilePath, resolveChatFilePath, type ChatFileTarget } from "./desktopChatFileLink";
+import { chatFileRequestPath, chatWorkspaceFilePath, isMarkdownFile, resolveChatFilePath, type ChatFileTarget } from "./desktopChatFileLink";
 import { maximumSplitRatio, minimumSplitRatio } from "./chatPaneLayout";
 import { Button, Dialog, ErrorText, Pending, palette } from "./ui";
 
@@ -39,15 +40,15 @@ export function DesktopChatFiles({ request, visible, online, connectionEpoch, do
     return () => window.removeEventListener("beforeunload", confirmExit);
   }, [unfinished]);
 
-  useEffect(() => {
-    if (!request) return;
+  const openTab = useCallback((request: ChatSourceRequest) => {
     const location = chatWorkspaceFilePath(request.target.path, request.cwd);
     const key = location?.key ?? JSON.stringify([request.cwd, request.target.path]);
     setTabs((current) => current.some((tab) => tab.key === key)
       ? current.map((tab) => tab.key === key ? { ...tab, request } : tab)
       : [...current, { key, path: location?.path, request, dirty: false, busy: false }]);
     setSelected(key);
-  }, [request]);
+  }, []);
+  useEffect(() => { if (request) openTab(request); }, [request, openTab]);
 
   const updateStatus = useCallback((key: string, status: FileStatus) => {
     setTabs((current) => current.map((tab) => tab.key === key ? { ...tab, ...status } : tab));
@@ -125,7 +126,7 @@ export function DesktopChatFiles({ request, visible, online, connectionEpoch, do
     </div>
     {tabs.map((tab, index) => <DesktopChatDocument key={tab.key} tab={tab} active={visible && tab.key === selected}
       id={prefix + "-panel-" + index} labelledBy={prefix + "-tab-" + index} online={online} connectionEpoch={connectionEpoch}
-      documents={documents} writable={writable} client={client} updateStatus={updateStatus}
+      documents={documents} writable={writable} client={client} updateStatus={updateStatus} openTab={openTab}
       confirmClose={visible && discard === tab.key}
       cancelClose={(showFile) => { setDiscard(undefined); if (showFile) setSelected(tab.key); }}
       close={(saved) => close(tab.key, saved)} />)}
@@ -139,7 +140,8 @@ function editableText(text: string) {
 const dialogActions = { display: "flex", justifyContent: "flex-end", gap: 8 } as const;
 
 function DesktopChatDocument({ tab, id, labelledBy, active, online, connectionEpoch, documents, writable, client, updateStatus,
-  confirmClose, cancelClose, close }: {
+  confirmClose, cancelClose, close, openTab }: {
+  openTab(request: ChatSourceRequest): void;
   tab: SourceTab; active: boolean; online: boolean; documents: boolean; writable: boolean;
   id: string; labelledBy: string; connectionEpoch?: number;
   client(): BoardClient; updateStatus(key: string, status: FileStatus): void;
@@ -164,6 +166,11 @@ function DesktopChatDocument({ tab, id, labelledBy, active, online, connectionEp
   const dirty = baseline !== undefined && value !== undefined && editableText(baseline.text) !== value;
   const editable = writable && baseline !== undefined;
   const loadedText = file?.kind === "text" ? file.text : undefined;
+  const [mode, setMode] = useState<{ request: ChatSourceRequest; source: boolean }>();
+  const markdown = path !== undefined && isMarkdownFile(path) && loadedText !== undefined;
+  const showSource = !markdown || (mode?.request === request ? mode.source : !!target.line);
+  // Defer Monaco until source is requested, then keep its model and undo stack across previews.
+  const needEditor = showSource || !!widget;
 
   useLayoutEffect(() => { updateStatus(tab.key, { dirty, busy: saving }); }, [dirty, saving, tab.key, updateStatus]);
   const current = useRef({ dirty, file, widget, active });
@@ -210,7 +217,7 @@ function DesktopChatDocument({ tab, id, labelledBy, active, online, connectionEp
   }, [connectionEpoch, documents, online, path, reload, request]);
 
   useEffect(() => {
-    if (loadedText === undefined) return;
+    if (!needEditor || loadedText === undefined) return;
     let live = true;
     let instance: editor.IStandaloneCodeEditor | undefined;
     let model: editor.ITextModel | undefined;
@@ -230,16 +237,17 @@ function DesktopChatDocument({ tab, id, labelledBy, active, online, connectionEp
       if (live) setError(failure instanceof Error ? failure.message : String(failure));
     });
     return () => { live = false; changes?.dispose(); instance?.dispose(); model?.dispose(); };
-  }, [loadedText, path]);
+  }, [loadedText, path, needEditor]);
 
   useEffect(() => { widget?.updateOptions({ readOnly: !editable, domReadOnly: !editable }); }, [editable, widget]);
   useLayoutEffect(() => {
-    if (!widget || !active || (navigated.current?.request === request && navigated.current.editor === widget)) return;
+    if (!widget || !active || !showSource) return;
     widget.layout();
+    if (navigated.current?.request === request && navigated.current.editor === widget) return;
     navigate(widget, target);
     navigated.current = { request, editor: widget };
     if (window.document.activeElement === request.trigger) widget.focus();
-  }, [active, request, target.column, target.line, widget]);
+  }, [active, request, showSource, target.column, target.line, widget]);
 
   async function change<T>(work: (connection: BoardClient) => Promise<T>) {
     if (busy.current || !online) return;
@@ -296,7 +304,8 @@ function DesktopChatDocument({ tab, id, labelledBy, active, online, connectionEp
       borderBottom: `1px solid ${palette.edge}`, color: palette.secondary }}>
       <span title={chatFileRequestPath({ ...target, path: fullPath })} style={{ flex: 1, fontSize: 11, whiteSpace: "nowrap",
         overflow: "hidden", textOverflow: "ellipsis" }}>{path ?? fullPath}</span>
-      {target.line && <span style={{ fontSize: 11, color: palette.muted }}>
+      {markdown && <MarkdownTabs source={showSource} select={(source) => setMode({ request, source })} />}
+      {showSource && target.line && <span style={{ fontSize: 11, color: palette.muted }}>
         第 {target.line} 行{target.column ? ` · 第 ${target.column} 列` : ""}
       </span>}
       {editable && <ComposerIconButton icon="save" compact label="保存文件" disabled={!online || !dirty || saving || !!conflict}
@@ -314,9 +323,12 @@ function DesktopChatDocument({ tab, id, labelledBy, active, online, connectionEp
     </div>}
     {file?.kind === "image" && <img alt={file.name} src={`data:${file.mimeType};base64,${file.data}`}
       style={{ minHeight: 0, flex: 1, objectFit: "contain" }} />}
+    {markdown && !showSource && <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 18 }}>
+      <MarkdownDocument text={value ?? loadedText} links={{ path, open: (target) => openTab({ ...request, target }) }} />
+    </div>}
     <div ref={host} data-chat-source-editor style={{ flex: 1, minHeight: 0, position: "relative",
-      display: loadedText === undefined ? "none" : undefined }} />
-    {!error && (!file || (loadedText !== undefined && !widget)) && <div style={{ padding: 12 }}><Pending label="正在打开文件…" /></div>}
+      display: loadedText === undefined || !showSource ? "none" : undefined }} />
+    {!error && (!file || (showSource && loadedText !== undefined && !widget)) && <div style={{ padding: 12 }}><Pending label="正在打开文件…" /></div>}
     {active && confirmation && <Dialog title={confirmation === "reload" ? "重新载入文件？" : "保存当前版本？"}
       close={() => setConfirmation(undefined)} maxWidth={420}>
       <p style={{ margin: 0, fontSize: 13, color: palette.ink }}>{confirmation === "reload"
@@ -352,12 +364,12 @@ function navigate(widget: editor.IStandaloneCodeEditor, target: ChatFileTarget) 
 }
 
 function sourceLanguage(path?: string) {
+  if (path && isMarkdownFile(path)) return "markdown";
   const extension = path?.split(".").at(-1)?.toLowerCase();
   switch (extension) {
     case "tsx": case "ts": case "mts": case "cts": return "typescript";
     case "jsx": case "js": case "mjs": case "cjs": return "javascript";
     case "json": case "jsonc": return "agentboard-log-jsonl";
-    case "md": case "markdown": return "markdown";
     case "py": return "python";
     case "go": return "go";
     case "rs": return "rust";

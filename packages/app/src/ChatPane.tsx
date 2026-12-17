@@ -1,10 +1,11 @@
+import { historyProgress, historyError, previousQuestion, withHistoryTimeout } from "./phoneHistory";
 import { olderCursor, canPrepend as canPrependPage, prependPage } from "./chatPages";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Clipboard from "expo-clipboard";
 import { getRandomValues } from "expo-crypto";
 import { DaemonResponseError, ProtocolUpgradeError } from "@agentboard2/client";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, Keyboard, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, type NativeScrollEvent } from "react-native";
+import { ActivityIndicator, FlatList, Keyboard, PanResponder, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, View, type NativeScrollEvent } from "react-native";
 import type { ChatAttachment, ConversationPage, GitHubLinkRepository, Message, ProviderApproval, QueuedMessage, Results, Task } from "@agentboard2/protocol";
 import { acceptedChatPlan, chatOutlineEntries, chatPartId, isChatClearCommand, isChatPlanDocument, isCodexCompactionCommand, isRunningChatPlanDocument, type ChatPlan, type ChatOutlineEntry } from "@agentboard2/protocol";
 import { AndroidChatActions, AndroidChatSheet } from "./AndroidChatSheet";
@@ -46,7 +47,7 @@ import { DesktopChatToolRun } from "./DesktopChatToolRun";
 import { useDesktopChatFind } from "./desktopChatFind";
 import { appendChatQuote, DesktopChatSelectionQuote } from "./desktopChatSelection";
 import { copyChatContextText, DesktopChatContextMenu, type ChatContextAction, type NativeChatFileAction, type OpenChatBrowser, type RemoteChatFileAction } from "./DesktopChatContextMenu";
-import { chatFileRequestPath, chatWorkspaceFilePath, type ChatFileTarget } from "./desktopChatFileLink";
+import { chatFileRequestPath, chatWorkspaceFilePath, isMarkdownFile, type ChatFileTarget } from "./desktopChatFileLink";
 import { desktopBridge } from "./connectionStorage";
 import { downloadChatWorkspaceFile } from "./downloadChatWorkspaceFile";
 import { DesktopChatToast } from "./DesktopChatToast";
@@ -151,7 +152,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const [foldedPrompt, setFoldedPrompt] = useState<string>();
   const restorePromptFocus = useRef(false);
   const [queueVoice, setQueueVoice] = useState(false);
-  const [preview, setPreview] = useState<ChatAttachment>();
+  const [preview, setPreview] = useState<ChatAttachment & { sourcePath?: string }>();
   const [fileImage, setFileImage] = useState<ChatGalleryImage>();
   const [mediaPreview, setMediaPreview] = useState<ChatMedia>();
   const [terminalInput, setTerminalInput] = useState("");
@@ -257,7 +258,8 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const [atBottom, setAtBottom] = useState(true);
   const [outline, setOutline] = useState(false);
   const [historyLoadKey, setHistoryLoadKey] = useState<string>();
-  const [historyFailureKey, setHistoryFailureKey] = useState<string>();
+  const [olderFailure, setOlderFailure] = useState<{ key: string; reason: string; question: boolean }>();
+  const [historyNotice, setHistoryNotice] = useState<{ key: string; text: string }>();
   const [historyAnchorPending, setHistoryAnchorPending] = useState<string>();
   const historyNavigation = useRef(0);
   const [showHistoryLoading, setShowHistoryLoading] = useState(false);
@@ -402,8 +404,9 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const currentHistoryKey = useRef(historyKey);
   useLayoutEffect(() => { currentHistoryKey.current = historyKey; }, [historyKey]);
   const loadingHistory = historyLoadKey === historyKey;
-  const failedToLoadHistory = historyFailureKey === historyKey;
+  const failedToLoadHistory = olderFailure?.key === historyKey;
   const cursor = olderCursor(windowData);
+  const phoneHistoryEnabled = phoneLayout && modern && !terminalChatShown && !!cursor;
   const cursorKey = cursor?.beforeText ? cursor.beforeText.id + ":" + cursor.beforeText.offset : String(cursor?.before);
   const endsAtLatest = !historyWindow || pageStart + messages.length >= Math.max(historyWindow.total, conversation?.total ?? 0);
   const rewindTargets = useMemo(() => !terminalChatShown
@@ -803,13 +806,17 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   useEffect(() => {
     if (followUp && (!canChooseFollowUp || followUp.turn !== task.activeChatTurn)) setFollowUp(undefined);
   }, [canChooseFollowUp, followUp, task.activeChatTurn]);
-  const collapsedComposer = phoneLayout && !promptFocused && !draft.text && !draft.attachments.length &&
+  const collapsedComposer = phoneLayout && !recording && !promptFocused && !draft.text && !draft.attachments.length &&
     !suggestions.length && !optionSheetOpen && !addPage;
   const history = (conversation?.messages ?? []).filter(({ role, text }) => role === "user" && text);
 
   useEffect(() => {
     if (!phoneLayout) return;
-    const keyboard = Keyboard.addListener("keyboardDidHide", () => setPromptFocused(false));
+    const keyboard = Keyboard.addListener("keyboardDidHide", () => {
+      // Android Back can hide the IME without releasing focus on the editor.
+      prompt.current?.blur();
+      setPromptFocused(false);
+    });
     return () => { keyboard.remove(); clearTimeout(focusTimer.current); };
   }, [phoneLayout]);
 
@@ -1463,7 +1470,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     if (!scrollingByTouch.current) return;
     cancelPhoneScrollSettle();
     scrollingByTouch.current = false;
-    follow.current = atTail && !historyWindow;
+    follow.current = atTail && !historyWindow && !activeHistoryLoad.current;
     setAtBottom(atTail);
     if (follow.current) followLatest();
   }
@@ -1529,7 +1536,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     }
   }
 
-  function loadOlder(manual = false) {
+  function loadOlder(manual = false, question = false) {
     const navigation = historyNavigation.current;
     if (!modern || !online || !visible || !cursor || terminalChatShown ||
       (!manual && (failedToLoadHistory || historyAnchorPending === historyKey || returningBookmark)) ||
@@ -1539,8 +1546,10 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     const request = { key: historyKey, navigation };
     activeHistoryLoad.current = request;
     setHistoryLoadKey(historyKey);
-    setHistoryFailureKey(undefined);
-    const sameHistory = () => currentHistoryKey.current === historyKey && historyNavigation.current === navigation;
+    setOlderFailure(undefined);
+    setHistoryNotice(undefined);
+    const sameHistory = () => activeHistoryLoad.current === request && currentHistoryKey.current === historyKey &&
+      historyNavigation.current === navigation;
     const canPrepend = (older: ConversationPage) => canPrependPage(windowData, older, cursor);
     const preservePosition = (older: ConversationPage) => {
       if (!sameHistory()) return false;
@@ -1553,31 +1562,56 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         setHistoryAnchorPending(historyKey);
       }
     };
-    const loading = historyWindow
-      ? client().call("chat.page", { taskId: task.id, ...cursor }).then((older) => {
-        preservePosition(older);
-        if (sameHistory() && canPrepend(older)) setAnchor((current) => current === historyWindow ? prependPage(historyWindow, older, cursor) : current);
-        return older;
-      })
-      : calls.current.loadHistory(machine.key, task.id, cursor, preservePosition);
-    void loading.then((older) => {
-      if (!canPrepend(older) && sameHistory() && activeHistoryLoad.current === request) {
-        setHistoryFailureKey(historyKey);
+    const load = async () => {
+      if (question) {
+        const outline = await client().call("chat.outline", { taskId: task.id });
+        if (!sameHistory()) return;
+        const target = previousQuestion(outline, pageStart, epoch);
+        if (!target) {
+          setHistoryNotice({ key: historyKey, text: outline.omitted ? "更早的提问不在目录中，请逐页加载" : "没有更早的提问" });
+          return;
+        }
+        const page = await client().call("chat.page", { taskId: task.id, around: target.index, aroundMessageId: target.id });
+        if (!sameHistory()) return;
+        if (page.epoch !== epoch || !page.messages.some(row => row.id === target.id)) {
+          throw new Error("提问位置已变化，请重试");
+        }
+        cancelPhoneScrollSettle();
+        scrollingByTouch.current = false;
+        follow.current = false;
+        jumpSequence.current++;
+        findNavigation.current++;
+        requestedJump.current = { id: target.id, position: 0 };
+        setAnchor(page);
+        setAtBottom(false);
+        return;
       }
-    }, () => {
-      if (sameHistory() && activeHistoryLoad.current === request) setHistoryFailureKey(historyKey);
+      const older = historyWindow
+        ? await client().call("chat.page", { taskId: task.id, ...cursor })
+        : await calls.current.loadHistory(machine.key, task.id, cursor, preservePosition);
+      if (!sameHistory()) return;
+      if (!canPrepend(older)) throw new Error("历史记录已变化，请重新打开会话");
+      if (historyWindow) {
+        preservePosition(older);
+        setAnchor(current => current === historyWindow ? prependPage(historyWindow, older, cursor) : current);
+      }
+      if (phoneLayout) setHistoryNotice({ key: historyKey, text: historyProgress(older, !!cursor.beforeText) });
+    };
+    void (phoneLayout ? withHistoryTimeout(load) : load()).catch(error => {
+      if (sameHistory()) setOlderFailure({ key: historyKey, reason: historyError(error), question });
     }).finally(() => {
       if (activeHistoryLoad.current !== request) return;
       activeHistoryLoad.current = undefined;
       setHistoryLoadKey(undefined);
     });
   }
+  useLayoutEffect(() => () => { activeHistoryLoad.current = undefined; }, []);
   const requestHistoryAtTop = useEffectEvent(() => loadOlder());
   useEffect(() => {
-    if (!loadingHistory) return;
+    if (!loadingHistory || phoneLayout) return;
     const timer = setTimeout(() => setShowHistoryLoading(true), 200);
     return () => { clearTimeout(timer); setShowHistoryLoading(false); };
-  }, [loadingHistory]);
+  }, [loadingHistory, phoneLayout]);
   useLayoutEffect(() => {
     const saved = historyPosition.current;
     if (!saved || historyAnchorPending !== saved.key) return;
@@ -1697,7 +1731,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     if (modern && online) void act(async () => {
       const file = await client().call("chat.file", { taskId: task.id, path });
       if (!phoneLayout && file.kind === "image") setFileImage(attachedChatImage(file, task.id, 0));
-      else setPreview(file);
+      else setPreview({ ...file, sourcePath: chatWorkspaceFilePath(path, task.cwd)?.path });
     });
     else void Clipboard.setStringAsync(path).catch(() => {});
   };
@@ -1896,6 +1930,12 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     </>;
   };
   const taskStage = task.kind === "chat" ? undefined : stageStyle[taskDisplayStage(task)].title;
+  const addAttachment = <ComposerIconButton icon="plus" phone={phoneLayout} hoverTip label={phoneLayout ? "添加到消息" : "添加附件"}
+    disabled={!loaded || busy || !phoneLayout && draft.attachments.length >= 3}
+    onPress={() => {
+      if (phoneLayout) { Keyboard.dismiss(); setAddPage("main"); }
+      else pickAttachment();
+    }} />;
   const content = <View nativeID={paneId} tabIndex={desktopLayout ? -1 : undefined}
     {...(desktopLayout && { dataSet: { desktopChatPane: contextPaneActive ? "active" : "inactive" } })}
     style={{ flex: 1, minHeight: 0 }}>
@@ -2032,6 +2072,9 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           <Text style={styles.phoneTitle}>与 {provider.name} 开始对话</Text>
         </View> : undefined}
         keyboardShouldPersistTaps="handled"
+        refreshControl={phoneLayout ? <RefreshControl enabled={phoneHistoryEnabled && online}
+          colors={[palette.accent]} refreshing={phoneHistoryEnabled && loadingHistory}
+          onRefresh={() => { phoneHistoryRequested.current = true; loadOlder(true); }} /> : undefined}
         data={transcriptRows} keyExtractor={(item) => ("markdownKey" in item && item.markdownKey) || item.id}
         initialNumToRender={40} maxToRenderPerBatch={20} windowSize={9}
         onScrollToIndexFailed={({ index, averageItemLength }) => {
@@ -2138,14 +2181,25 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
             </View> : loadingHistory ? (showHistoryLoading &&
               <ActivityIndicator size={16} color={palette.muted} accessibilityLabel="正在加载更早的消息" />)
               : <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true)}>加载更早的消息</Button>}
-          </div> : <View style={styles.olderHistoryStatus}>
-            {failedToLoadHistory ? <>
-              <Text accessibilityRole="alert" style={styles.hint}>无法加载更早的消息</Text>
-              <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true)}>重试</Button>
-            </> : loadingHistory ? (showHistoryLoading && <ActivityIndicator size="small" color={palette.muted}
-              accessibilityLabel="正在加载更早的消息" />) : <Button kind="ghost" disabled={!online}
-              onPress={() => loadOlder(true)}>加载更早的消息</Button>}
-          </View>) : null}
+          </div> : <View style={styles.phoneHistory}>
+            {!online ? <Text accessibilityRole="alert" style={styles.hint}>主机离线，重新连接后可加载历史消息</Text>
+              : loadingHistory ? <Text accessibilityLiveRegion="polite" style={[styles.hint, styles.phoneHistoryLoading]}>正在加载更早的消息…</Text>
+              : <>
+                {failedToLoadHistory ? <Text accessibilityRole="alert" style={styles.historyError}>{olderFailure.reason}</Text>
+                  : <Text accessibilityLiveRegion="polite" style={styles.hint}>
+                    {historyNotice?.key === historyKey ? historyNotice.text : "下拉加载更早的消息"}
+                  </Text>}
+                {historyNotice?.key === historyKey && cursor.beforeText && transcriptRows.some(row => isChatTurn(row) && row.details.length > 0) &&
+                  <Text style={styles.hint}>展开回合详情可查看中间过程</Text>}
+                <View style={styles.olderHistoryStatus}>
+                  <Button kind="ghost" onPress={() => loadOlder(true)}>{failedToLoadHistory && !olderFailure.question ? "重试" : "加载更早的消息"}</Button>
+                  {outlineSupport && pageStart > 0 && <Button kind="ghost" onPress={() => loadOlder(true, true)}>
+                    {failedToLoadHistory && olderFailure.question ? "重试跳转" : "跳到更早提问"}
+                  </Button>}
+                </View>
+              </>}
+          </View>) : phoneLayout && !terminalChatShown && messages.length > 0 && historyNotice?.key === historyKey
+            ? <Text accessibilityLiveRegion="polite" style={styles.hint}>已到最早的消息</Text> : null}
         ListFooterComponent={phoneLayout && promptCollapsed && task.permission
           ? <View style={styles.waiting}><ComposerIcon name={task.permission.kind === "question" ? "question" : "shield"} size={15} />
             <Text style={styles.waitingText}>{task.permission.kind === "question" ? "等待你的回答" : "等待审批"}</Text></View>
@@ -2302,7 +2356,8 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           choose={(optionId, answer) => respondToPrompt(() => client().call("task.permission", { taskId: task.id, permissionId: task.permission!.id, optionId, answer }))}
           answer={(answers) => respondToPrompt(() => client().call("chat.question", { taskId: task.id, permissionId: task.permission!.id, answers }))} />)}
       {!terminal && canReply && !task.permission && (!task.active || modern) && <View
-        testID={desktopComposer ? "desktop-chat-composer" : undefined} style={[styles.promptBox, phoneLayout && styles.phonePromptBox]}>
+        testID={desktopComposer ? "desktop-chat-composer" : undefined}
+        style={[styles.promptBox, phoneLayout && styles.phonePromptBox, collapsedComposer && styles.compactPromptBox]}>
         {visible && desktopRecording && <DesktopDictationStatus dictation={desktopDictation} aboveComposer />}
         {!recording && suggestions.length > 0 && <ScrollView style={{ maxHeight: 145 }} keyboardShouldPersistTaps="handled">
           {suggestions.map((row, index) => <Pressable key={row.label} accessibilityRole="button"
@@ -2324,13 +2379,16 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
               if (phoneLayout) Keyboard.dismiss();
               const media = attachment.kind === "reference" && chatMedia(attachment.path, attachment.name, false, true);
               if (media) setMediaPreview(media);
+              else if (attachment.kind === "reference" && isMarkdownFile(attachment.path) && modern && online) openFile(attachment.path);
               else setPreview(attachment);
             }}>{attachment.name.slice(0, 24)}</Button>
             <Button kind="ghost" label={`移除附件 ${attachment.name}`} onPress={remove}>×</Button>
           </View>;
         })}</View>}
-        {!recording && !collapsedComposer && <View>
-          <PromptField ref={prompt} phoneLayout={phoneLayout} focusChanged={setPromptFocused}
+        {collapsedComposer && addAttachment}
+        {/* Keep the same native editor under the first tap as the toolbar moves below it. */}
+        {!recording && <View style={collapsedComposer && styles.compactPromptField}>
+          <PromptField ref={prompt} phoneLayout={phoneLayout} compact={collapsedComposer} focusChanged={setPromptFocused}
             label={task.stage === "review" ? "审核反馈" : "继续对话"} value={draft.text}
             change={(text) => { unread.dismiss(); setDraft((current) => ({ ...current, text })); setRecall(undefined); }}
             caret={setCaret} selectionChanged={(start, end) => { inputSelection.current = { start, end, text: draft.text }; }}
@@ -2344,16 +2402,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
             <AndroidDictationMeter phase={dictation.phase} level={dictation.level} seconds={dictation.seconds}
               hostName={hostDictation ? machine.name : undefined} />
           </> : <>
-          <ComposerIconButton icon="plus" phone={phoneLayout} hoverTip label={phoneLayout ? "添加到消息" : "添加附件"}
-            disabled={!loaded || busy || !phoneLayout && draft.attachments.length >= 3}
-            onPress={() => {
-              if (phoneLayout) { Keyboard.dismiss(); setAddPage("main"); }
-              else pickAttachment();
-            }} />
-          {collapsedComposer && <Pressable accessibilityRole="button" accessibilityLabel={task.stage === "review" ? "审核反馈" : "继续对话"}
-            style={styles.phonePlaceholder} onPress={() => focusPhonePrompt()}>
-            <Text style={styles.phonePlaceholderText}>随心输入</Text>
-          </Pressable>}
+          {!collapsedComposer && addAttachment}
           {visible && !phoneLayout && !collapsedComposer && modern && <ComposerPopover label="访问权限" width={212} height={244} align="start" triggerStyle={iconTarget}
             hoverTip={`访问权限 · ${approvalLabels[currentApproval]}`}
             trigger={<ComposerIcon name={approvalIcons[currentApproval]} />} disabled={!online || busy || task.active}>
@@ -2501,7 +2550,8 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           })}>{item.name}</Button>)}</ScrollView>
       <ErrorText error={error} />
     </Dialog>}
-    {preview && <AttachmentPreview attachment={preview} close={() => setPreview(undefined)} />}
+    {preview && <AttachmentPreview key={preview.sourcePath} attachment={preview} close={() => setPreview(undefined)}
+      links={preview.sourcePath ? { path: preview.sourcePath, open: ({ path }) => openFile(path) } : undefined} />}
     {fileImage && <DesktopSingleChatImage entry={fileImage} close={() => setFileImage(undefined)} />}
     {visible && mediaPreview && <ChatMediaPreview media={mediaPreview} client={fleet.connectedClient(machine.key)}
       taskId={task.id} cwd={task.cwd} close={() => setMediaPreview(undefined)} />}
@@ -2676,6 +2726,9 @@ function AddRow({ icon, title, disabled, onPress }: {
 }
 
 const styles = StyleSheet.create({
+  phoneHistoryLoading: { paddingTop: 52 },
+  phoneHistory: { minHeight: 80, alignItems: "center", justifyContent: "center", paddingVertical: 4, gap: 4 },
+  historyError: { fontSize: 13, color: "#b42318", textAlign: "center" },
   olderHistoryStatus: { minHeight: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6 },
   desktopHistoryHeader: { zIndex: 1 },
   forkMarker: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10, minHeight: 40 },
@@ -2736,7 +2789,8 @@ const styles = StyleSheet.create({
   phoneComposer: { paddingHorizontal: 12, borderTopWidth: 0 },
   promptBox: { borderWidth: 1, borderColor: palette.edge, borderRadius: 14, padding: 6, gap: 2 },
   phonePromptBox: { borderRadius: 24, borderColor: "rgba(10, 10, 10, 0.11)", padding: 8, gap: 6 },
-  phonePlaceholder: { flex: 1, justifyContent: "center", alignSelf: "stretch", paddingHorizontal: 8 },
+  compactPromptBox: { flexDirection: "row", alignItems: "center" },
+  compactPromptField: { flex: 1 },
   phonePlaceholderText: { fontSize: 16, lineHeight: 22, includeFontPadding: false, color: palette.muted },
   dictationPreview: { minHeight: 30, paddingHorizontal: 6, paddingVertical: 2 },
   phoneToolbar: { minHeight: 38, gap: 6 },

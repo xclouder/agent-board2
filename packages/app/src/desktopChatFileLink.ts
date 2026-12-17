@@ -1,5 +1,18 @@
 export type ChatFileTarget = { path: string; line?: number; column?: number };
 
+export function isMarkdownFile(path: string) {
+  return /\.(?:md|markdown|mdown|mkd|mkdn|mdx)$/iu.test(path);
+}
+
+// Both the document and the returned target are workspace-relative.
+export function markdownFileTarget(document: string, href: string): ChatFileTarget | undefined {
+  const target = parseChatFileLink(href);
+  if (!target || absolutePath.test(target.path) || unsupportedScheme.test(href.trim())) return;
+  const folder = document.slice(0, document.lastIndexOf("/") + 1);
+  const local = chatWorkspaceFilePath(folder + target.path.replaceAll("\\", "/"), "/");
+  if (local) return { ...target, path: local.path };
+}
+
 const lineHash = /^#(?:L|line-?)(\d+)(?:C(\d+))?(?:-L\d+(?:C\d+)?)?$/iu;
 const lineSuffix = /:(\d+)(?::(\d+))?$/u;
 const absolutePath = /^(?:[a-z]:[/\\]|[/\\])/iu;

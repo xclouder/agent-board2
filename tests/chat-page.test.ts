@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { requests, type ConversationPage, type Message, type Params, type Task } from "@agentboard2/protocol";
+import { chatOutlineEntries, requests, type ConversationPage, type Message, type Params, type Task } from "@agentboard2/protocol";
+import { historyProgress, previousQuestion } from "../packages/app/src/phoneHistory";
 import { chatPageBytes, chatWindow } from "../packages/daemon/src/chat-page.js";
 import { mergeConversationPage, olderCursor, prependPage, type LoadedConversation } from "../packages/app/src/chatPages";
 
@@ -40,6 +41,23 @@ test("bounded tail and older pages reconstruct large turns including a split ins
   }
   expect(olderCursor(current)).toBeUndefined();
   expect(current.messages).toEqual(rows);
+});
+
+test("a phone can jump to the question while older pages only extend one multipart reply", () => {
+  const question: Message = { ...row(0), role: "user" };
+  const answer = row(1001, "x".repeat(456));
+  answer.replyParts = Array.from(answer.text, (_, order) => ({ at, order, offset: order }));
+  const rows = [question, ...Array.from({ length: 1000 }, (_, i) => row(i + 1)), answer];
+  const initial = page(rows);
+  const cursor = olderCursor(initial)!;
+  const older = page(rows, cursor);
+  const expanded = prependPage(initial, older, cursor);
+  expect(expanded.start).toBe(initial.start);
+  expect(expanded.messages.length).toBe(initial.messages.length);
+  expect(historyProgress(older, !!cursor.beforeText)).toContain("432 个字符");
+  const target = previousQuestion({ rows: chatOutlineEntries(rows), total: rows.length, epoch: 1, omitted: 0 },
+    expanded.start, expanded.epoch)!;
+  expect(page(rows, { around: target.index, aroundMessageId: target.id }).messages[0]).toEqual(question);
 });
 
 test("a single oversized message can page back even at index zero, with a moving live draft", () => {

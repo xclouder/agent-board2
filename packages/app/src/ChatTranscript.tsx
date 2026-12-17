@@ -17,7 +17,7 @@ import { DesktopChatMath } from "./DesktopChatMath";
 import { DesktopChatMermaid } from "./DesktopChatMermaid";
 import { attachedChatImage, chatMarkdown, desktopChatMarkdown, markdownChatImage, paragraphImages, type ChatMarkdownToken as Token } from "./chatImageEntries";
 import { DesktopChatContext, isChatWebLink, openChatWebLink, type ChatContextAction } from "./DesktopChatContextMenu";
-import { chatFileRequestPath, chatFileTargetHref, parseChatFileLink } from "./desktopChatFileLink";
+import { chatFileRequestPath, chatFileTargetHref, isMarkdownFile, markdownFileTarget, parseChatFileLink, type ChatFileTarget } from "./desktopChatFileLink";
 import { DesktopChatToolOutput } from "./DesktopChatToolOutput";
 import { desktopToolLine, toolOutcome } from "./desktopChatToolActivity";
 import { useChatFileMatches } from "./desktopChatFileLookup";
@@ -46,7 +46,21 @@ const localDay = (at: Date, now: Date) => {
 
 type PathReferences = { byToken: ReturnType<typeof chatPathReferences>["byToken"]; verified: ReadonlySet<string> };
 
-function inline(tokens: Token[], openFile: (path: string) => void, nativeFontSize?: number,
+type MarkdownFileLinks = { path: string; open(target: ChatFileTarget): void };
+type FileOpener = ((path: string) => void) | MarkdownFileLinks | undefined;
+
+function fileLinkAction(openFile: FileOpener, href: string, desktop?: boolean) {
+  if (!openFile || !href) return;
+  if (typeof openFile === "object") {
+    const target = markdownFileTarget(openFile.path, href);
+    return target && (() => openFile.open(target));
+  }
+  if (!desktop) return () => openFile(href);
+  const target = parseChatFileLink(href);
+  return target && (() => openFile(chatFileRequestPath(target)));
+}
+
+function inline(tokens: Token[], openFile: FileOpener, nativeFontSize?: number,
   renderImage?: (token: Token, index: number) => ReactNode, desktop?: boolean,
   activateLink?: NonNullable<React.ContextType<typeof DesktopChatContext>>["activateLink"], paths?: PathReferences,
   github?: GitHubLinkRepository, showMedia?: (media: ChatMedia) => void): ReactNode[] {
@@ -54,12 +68,11 @@ function inline(tokens: Token[], openFile: (path: string) => void, nativeFontSiz
   function link(key: string | number, destination: string, label: ReactNode, imageLabel?: string) {
     const media = showMedia && chatMedia(destination, imageLabel, imageLabel !== undefined);
     const web = isChatWebLink(destination);
-    const target = desktop && !web ? parseChatFileLink(destination) : undefined;
-    const file = web ? undefined : desktop ? target && chatFileRequestPath(target) : destination;
+    const file = !web && fileLinkAction(openFile, destination, desktop);
     if (!web && !file && !media) return <Fragment key={key}>{label}</Fragment>;
     const direct = () => {
       if (media) showMedia?.(media);
-      else if (file) openFile(file);
+      else if (file) file();
       else void openChatWebLink(destination).catch(() => {});
     };
     if (!desktop) return <Text key={key} style={styles.link} onPress={direct}>{label}</Text>;
@@ -155,11 +168,15 @@ function inline(tokens: Token[], openFile: (path: string) => void, nativeFontSiz
 
 type NativeChatMarkdown = { key: string; wrapChoices?: Set<string>; streaming?: boolean; desktop?: boolean; planDocument?: boolean; watchedReplies?: Set<string> };
 
-export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageMessageId }: {
-  text: string; fontSize?: number; openFile(path: string): void; nativeChat?: NativeChatMarkdown; imageMessageId?: string;
+export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageMessageId, onTableLongPress }: {
+  text: string; fontSize?: number; openFile: FileOpener; nativeChat?: NativeChatMarkdown; imageMessageId?: string;
+  onTableLongPress?(): void;
 }) {
-  const chatContext = useContext(DesktopChatContext);
-  const showMedia = useContext(ChatMediaContext);
+  const context = useContext(DesktopChatContext);
+  const mediaContext = useContext(ChatMediaContext);
+  // Document links resolve from the file's folder, never from the surrounding chat.
+  const chatContext = typeof openFile === "function" ? context : undefined;
+  const showMedia = typeof openFile === "function" ? mediaContext : undefined;
   const lookup = nativeChat?.desktop ? chatContext?.fileLookup : undefined;
   const activateLink = chatContext?.activateLink;
   const github = nativeChat?.desktop ? chatContext?.githubReference : undefined;
@@ -263,7 +280,7 @@ export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageM
             <Text style={nativeChat ? [styles.chatListMarker, { fontSize, lineHeight: fontSize + 8 }] : styles.subtle}>
               {ordered === undefined ? "•" : `${ordered++}.`}
             </Text>
-            <View style={{ flex: 1, gap: 4 }}>{blocks(undefined, undefined, quoted)}</View></View>);
+            <View style={styles.listBody}>{blocks(undefined, undefined, quoted)}</View></View>);
           break;
         case "ordered_list_open": {
           const start = Number(token.attrGet("start") ?? 1);
@@ -283,9 +300,13 @@ export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageM
           const widths = androidTableColumnWidths(rows, cellFont);
           if (!widths.length) break;
           const tableWidth = widths.reduce((total, width) => total + width, 0) + 2 * StyleSheet.hairlineWidth;
+          // Keep the touch responder inside the horizontal scroller. Otherwise the
+          // message's outer Pressable intercepts drags when the keyboard is hidden.
+          const Table = Platform.OS === "android" ? Pressable : View;
           nodes.push(<ScrollView key={key} horizontal nestedScrollEnabled showsHorizontalScrollIndicator
             keyboardShouldPersistTaps="handled" style={styles.tableViewport} contentContainerStyle={styles.chatTableContent}>
-            <View style={[styles.chatTable, { minWidth: tableWidth }, nativeChat.desktop && styles.desktopTable]}>
+            <Table accessible={false} onLongPress={onTableLongPress}
+              style={[styles.chatTable, { minWidth: tableWidth }, nativeChat.desktop && styles.desktopTable]}>
               {rows.map((row, rowIndex) => <View key={rowIndex} style={styles.tableRow}>
                 {widths.map((width, column) => <ChatFindText key={column} enabled={nativeChat.desktop}><Text selectable style={[styles.chatCell,
                   rowIndex === 0 && styles.chatTableHeader, nativeChat.desktop && styles.desktopTableCell,
@@ -293,7 +314,7 @@ export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageM
                   {inline(row[column]?.inline ?? [], openFile, cellFont, renderInlineImage(row[column]?.blockIndex ?? -1), nativeChat.desktop, activateLink, paths, github, showMedia)}
                 </Text></ChatFindText>)}
               </View>)}
-            </View>
+            </Table>
           </ScrollView>);
           break;
         }
@@ -311,25 +332,53 @@ export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageM
   return <View style={{ gap: nativeChat ? 12 : 7 }}>{blocks()}</View>;
 }
 
-export function AttachmentPreview({ attachment, close }: { attachment: ChatAttachment; close(): void }) {
+export function MarkdownDocument({ text, links }: { text: string; links?: MarkdownFileLinks }) {
+  const key = useId();
+  return <View testID="markdown-document">
+    <ChatMarkdown text={text} openFile={links} fontSize={Platform.OS === "web" ? 15 : 16}
+      nativeChat={{ key, desktop: Platform.OS === "web" }} />
+  </View>;
+}
+
+export function MarkdownTabs({ source, select }: { source: boolean; select(source: boolean): void }) {
+  return <View accessibilityRole="tablist" style={styles.previewTabs}>
+    {["预览", "源码"].map((label, index) => {
+      const selected = source === (index === 1);
+      return <Pressable key={label} accessibilityRole="tab" accessibilityState={{ selected }}
+        style={[styles.previewTab, selected && styles.activePreviewTab]} onPress={() => select(index === 1)}>
+        <Text style={[styles.previewTabTitle, selected && { color: palette.accent }]}>{label}</Text>
+      </Pressable>;
+    })}
+  </View>;
+}
+
+export function AttachmentPreview({ attachment, close, links }: { attachment: ChatAttachment; close(): void; links?: MarkdownFileLinks }) {
+  const [source, setSource] = useState<ChatAttachment>();
+  const markdown = attachment.kind === "text" && isMarkdownFile(attachment.name);
+  const tabs = markdown && <MarkdownTabs source={source === attachment} select={(raw) => setSource(raw ? attachment : undefined)} />;
+  const document = markdown && source !== attachment && <MarkdownDocument text={attachment.text} links={links} />;
   if (Platform.OS === "android") {
     if (attachment.kind === "image") return <AndroidChatImageViewer image={attachment} close={close} />;
     const text = attachment.kind === "text" ? attachment.text : attachment.path;
     return <AndroidChatSheet title={attachment.name} close={close} fullScreen>
       <View style={styles.attachmentActions}>
+        {tabs}
         <Pressable accessibilityRole="button" onPress={() => copyAndroidMessage(text)} style={styles.attachmentCopy}>
           <ComposerIcon name="copy" size={15} /><Text style={styles.attachmentLabel}>复制</Text>
         </Pressable>
       </View>
-      <ScrollView contentContainerStyle={styles.selectBody}><Text selectable style={styles.attachmentText}>{text}</Text></ScrollView>
+      <ScrollView key={document ? "preview" : "source"} contentContainerStyle={styles.selectBody}>
+        {document || <Text selectable style={styles.attachmentText}>{text}</Text>}
+      </ScrollView>
     </AndroidChatSheet>;
   }
   return <Dialog title={attachment.name} close={close} maxWidth={760}>
+    {tabs}
     {attachment.kind === "image"
       ? <Image accessibilityLabel={attachment.name} source={{ uri: `data:${attachment.mimeType};base64,${attachment.data}` }}
         resizeMode="contain" style={{ width: "100%", height: 310 }} />
-      : <ScrollView style={{ maxHeight: 360 }}>
-        <Text selectable style={styles.code}>{attachment.kind === "text" ? attachment.text : attachment.path}</Text>
+      : <ScrollView key={document ? "preview" : "source"} style={{ maxHeight: markdown ? 520 : 360 }}>
+        {document || <Text selectable style={styles.code}>{attachment.kind === "text" ? attachment.text : attachment.path}</Text>}
       </ScrollView>}
   </Dialog>;
 }
@@ -627,12 +676,13 @@ export function ChatMessage({ entry, highlighted, searchMatch, searchQuery, reve
     {fork && <Button onPress={() => { setActions(false); fork(); }}>从这里分叉</Button>}
     {rewind && <Button onPress={() => { setActions(false); rewind(); }}>回退到这条消息</Button>}
   </>;
-  const prose = <ChatMarkdown text={text} openFile={openFile} fontSize={fontSize} nativeChat={markdown}
+  const longPress = desktopTranscript || entry.pending || revealing ? undefined : openActions;
+  const prose = <ChatMarkdown text={text} openFile={openFile} fontSize={fontSize} nativeChat={markdown} onTableLongPress={longPress}
     imageMessageId={desktopTranscript && !revealing ? entry.id : undefined} />;
   const foldedProse = mayFold && <View style={!full && { maxHeight: foldedHeight }}>
     <View onLayout={({ nativeEvent }) => setProseHeight(nativeEvent.layout.height)}>{prose}</View>
   </View>;
-  const message = <><Pressable nativeID={desktopTranscript ? rowId : undefined} onLongPress={desktopTranscript || entry.pending || revealing ? undefined : openActions} accessibilityRole="summary"
+  const message = <><Pressable nativeID={desktopTranscript ? rowId : undefined} onLongPress={longPress} accessibilityRole="summary"
     style={[styles.message, phoneLayout && styles.phoneMessage, phoneLayout && !user && styles.phoneReply,
       desktopTranscript && styles.desktopMessage, user && (phoneLayout ? styles.phoneUser : desktopTranscript ? styles.desktopUser : styles.user),
       highlighted && styles.marked]}>
@@ -824,6 +874,11 @@ const styles = StyleSheet.create({
   heading: { marginTop: 5, borderBottomWidth: 1, borderColor: palette.edge },
   rule: { height: 1, backgroundColor: palette.edge },
   listItem: { flexDirection: "row", gap: 8 },
+  // Android measures right-aligned bubbles from their children. A zero flex
+  // basis leaves only the marker and any preceding paragraph to size the bubble.
+  listBody: Platform.OS === "android"
+    ? { flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 4 }
+    : { flex: 1, gap: 4 },
   table: { borderWidth: 1, borderColor: palette.edge },
   tableRow: { flexDirection: "row" },
   tableCell: { width: 120, padding: 6, borderBottomWidth: 1, borderRightWidth: 1, borderColor: palette.edge },
@@ -842,7 +897,11 @@ const styles = StyleSheet.create({
   selectText: { color: "#171717", fontSize: 14, lineHeight: 22 },
   imageAttachments: { gap: 8, flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start" },
   desktopImageAttachments: { gap: 6, flexDirection: "row", flexWrap: "wrap", alignSelf: "flex-start", maxWidth: "100%" },
-  attachmentActions: { flexDirection: "row", paddingHorizontal: 14, paddingTop: 7 },
+  previewTabs: { flexDirection: "row", gap: 2, padding: 3, borderRadius: 18, backgroundColor: "#eee", alignSelf: "center" },
+  previewTab: { minHeight: Platform.OS === "web" ? 24 : 31, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: 15 },
+  activePreviewTab: { backgroundColor: "#fff" },
+  previewTabTitle: { color: "#494949", fontSize: 13, fontWeight: "600" },
+  attachmentActions: { flexDirection: "row", gap: 12, paddingHorizontal: 14, paddingTop: 7 },
   attachmentCopy: { paddingHorizontal: 12, minHeight: 37, flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: "#f3f3f3", borderRadius: 19 },
   attachmentLabel: { color: "#353535", fontWeight: "600", fontSize: 13 },
   attachmentText: { color: "#171717", fontFamily: "monospace", fontSize: 13, lineHeight: 20 },
