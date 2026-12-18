@@ -4,7 +4,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Clipboard from "expo-clipboard";
 import { getRandomValues } from "expo-crypto";
 import { DaemonResponseError, ProtocolUpgradeError } from "@agentboard2/client";
-import { TeamNavigation } from "./teamNavigation";
+import { canManageTeams, TeamNavigation } from "./teamNavigation";
 import { useContext, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, Keyboard, PanResponder, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, View, type NativeScrollEvent } from "react-native";
 import type { ChatAttachment, ConversationPage, GitHubLinkRepository, Message, ProviderApproval, QueuedMessage, Results, Task } from "@agentboard2/protocol";
@@ -782,7 +782,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const clearSupported = modern && !terminal && !blank && machine.snapshot?.capabilities?.chatContextClear === true;
   const clearChoice = { name: "clear", description: "清除对话上下文", kind: undefined };
   const localCommands = [
-    ...(navigateTeam && machine.key === "local" && !phoneLayout ? [
+    ...(navigateTeam && canManageTeams(machine) && !phoneLayout ? [
       { name: "agent-teams", description: "打开团队协作，可用 --profile 模板名 指定分工" },
     ] : []),
     ...(clearSupported ? [clearChoice] : []),
@@ -1121,9 +1121,9 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     if (!textOnly && resumeQuery !== undefined) { resume(resumeQuery); return; }
     if (!online || !canReply || busy || !loaded || task.permission || !hasDraft || draftLimit || task.active && !modern) return;
     const launchTeam = /^\/(?:team|agent-teams)(?:\s+--profile\s+(\S+))?(?:\s+([\s\S]+))?$/u.exec(draft.text.trim());
-    if (!textOnly && launchTeam && navigateTeam && machine.key === "local") {
+    if (!textOnly && launchTeam && navigateTeam && canManageTeams(machine)) {
       if (draft.attachments.length) { setError("团队规划仅支持文本，请先移除附件"); return; }
-      navigateTeam({ id: task.teamId, projectId: task.projectId, sourceTaskId: task.id,
+      navigateTeam({ machineKey:machine.key, id: task.teamId, projectId: task.projectId, sourceTaskId: task.id,
         goal: launchTeam[2] ?? "", providerId: task.providerId, profile: launchTeam[1] });
       return;
     }
@@ -2544,8 +2544,8 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         branchSwitch={Boolean(machine.snapshot?.capabilities?.workspaceBranchSwitch)}
         account={task.providerId === "antigravity" && machine.snapshot?.capabilities?.workspaceComposer
           ? <DesktopChatAntigravityAuth client={online ? fleet.connectedClient(machine.key) : undefined} /> : undefined} />}
-      {!terminal && machine.key === "local" && task.teamId && navigateTeam &&
-        <Button kind="ghost" onPress={() => navigateTeam({ id: task.teamId })}>查看团队</Button>}
+      {!terminal && canManageTeams(machine) && task.teamId && navigateTeam &&
+        <Button kind="ghost" onPress={() => navigateTeam({ machineKey:machine.key, id: task.teamId })}>查看团队</Button>}
       {!terminal && canReply && task.kind !== "chat" && !task.active && !task.permission && !task.pendingRewindMessageId &&
         (task.stage === "review" || reviewActions) && !recording && !desktopRecording &&
         <View style={styles.reviewActions}>

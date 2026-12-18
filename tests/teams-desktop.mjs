@@ -5,14 +5,15 @@ import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { _electron } from "playwright-core";
 import { BoardClient } from "@agentboard2/client";
-import { readConnection } from "@agentboard2/daemon";
+import { teamRelay } from "./fixtures/team-relay.mjs";
+import { readConnection, startDaemon } from "@agentboard2/daemon";
 import { WebSocket } from "ws";
 
 const home = mkdtempSync(join(tmpdir(), "agentboard2-teams-"));
 const checkout = join(home, "project");
 mkdirSync(checkout);
 writeFileSync(join(home, "settings.json"), JSON.stringify({ port: 0, name: "Teams fixture" }));
-let app, client;
+let app, client, relay, remote, admin;
 try {
   app = await _electron.launch({
     executablePath: createRequire(import.meta.url)("electron"),
@@ -97,6 +98,12 @@ try {
   await shot("role-editor");
   await button("保存角色").click();
   await button("编辑角色").waitFor();
+  await button("团队共享权限").click();
+  await menu("仅共享配置").click();
+  await button("确认仅共享配置").click();
+  await button("确认仅共享配置").waitFor({state:"hidden"});
+  await button("设为共享").click();
+  await button("取消共享").waitFor();
   await shot("roles");
   await button("团队管理").click();
   await button("＋ 新建常驻团队").click();
@@ -109,6 +116,8 @@ try {
   await button("更新常驻配置").waitFor();
   await button("团队管理").click();
   await button("创建任务").waitFor();
+  await button("设为共享").click();
+  await button("取消共享").waitFor();
   await shot("rosters");
   await button("创建任务").click();
   await page.getByLabel("目标与验收要求").fill("分析首页启动卡顿");
@@ -133,7 +142,49 @@ try {
   assert.ok(active?.rosterId);
   assert.equal(active.members[0].role,"客户端开发");
   console.log("Library, role, reusable team and objective passed");
+  relay = await teamRelay();
+  remote = await startDaemon({home: join(home,"remote"),name:"工程机 B",port:0,relay:relay.url});
+  admin = new BoardClient(remote.connection.direct,{},url=>new WebSocket(url));
+  await admin.connect();
+  await admin.call("team.access",{access:"manage"});
+  const remoteProject=await admin.call("project.add",{path:checkout,name:"远端工程"});
+  await admin.call("provider.set",{providerId:"codex",config:{command:process.execPath,args:[resolve("tests/fixtures/agent.mjs"),"codex"]}});
+  await page.evaluate(pair=>localStorage.setItem("agentboard2:relay-connections",JSON.stringify([pair])),remote.connection.pairing);
+  await page.reload();
+  await page.getByText("远端工程",{exact:true}).first().waitFor();
+  await button("团队管理").click();
+  await button("切换工程机").click();
+  await menu("工程机 B").click();
+  await button("从其他机器导入").click();
+  await button("共享来源").click();
+  await menu("Teams fixture").click();
+  await button("导入").click();
+  await button("已导入").waitFor();
+  await shot("shared-rosters");
+  const db=await admin.call("team.library",{});
+  assert.equal(db.roles.length,1);
+  assert.equal(db.rosters[0].members[0].roleId,db.roles[0].id);
+  assert.equal(db.sources.length,0);
+  await button("角色管理").click();
+  await page.getByText(/缺少已批准的能力 @android/u).waitFor();
+  await shot("shared-role");
+  await admin.call("team.start",{goal:"Submit 远端团队测试",projectId:remoteProject.id,captain:{providerId:"codex"},
+    members:[{title:"远端验证",instruction:"核对",providerId:"codex",write:false,needs:[]}]});
+  await button("全局看板").click();
+  await button("团队任务 · Submit 远端团队测试").click();
+  await button("查看汇总").waitFor();
+  await button("节点 1 · 远端验证").click();
+  await button("打开节点会话").click();
+  await page.getByText(/fixture session .*团队目标：Submit 远端团队测试/u).first().waitFor();
+  await button("查看团队").first().click();
+  await button("查看汇总").waitFor();
+  await admin.call("team.access",{access:"off"});
+  await page.getByText(/请在工程机上打开团队管理/u).waitFor();
+  console.log("Remote import, dependency checks and live revocation passed");
 } finally {
+  admin?.close();
+  await remote?.close();
+  relay?.close();
   client?.close();
   if (app) await Promise.race([app.close().catch(() => {}), new Promise(resolve => setTimeout(resolve, 5000))]);
   try { process.kill(readConnection(home).pid); } catch { /* Test daemon already exited. */ }

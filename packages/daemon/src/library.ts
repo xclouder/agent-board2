@@ -134,13 +134,76 @@ export class LibraryService {
     }
   }
 
+  shared() {
+    return {
+      roles: this.db.roles.filter((r) => r.shared),
+      rosters: this.db.rosters.filter((t) => t.shared),
+    };
+  }
+
   async manage({ revision, change: c }: Params<"team.manage">) {
     const check = () => {
       if (this.db.revision !== revision) throw new Error("能力库已更新，请刷新后重试");
     };
     check();
     const db = structuredClone(this.db);
-    if (c.op === "sync") {
+    const saveRole = (input: RoleConfig) => {
+      const role = { ...input, id: input.id ?? randomUUID() };
+      const old = db.roles.find((r) => r.id === role.id);
+      if (db.roles.some((r) => r.id !== role.id && r.name === role.name)) throw new Error("角色名已存在");
+      for (const ref of [...role.skills, ...role.servers]) {
+        if (
+          db.releases.find((p) => p.name === ref.name)?.deprecated &&
+          ![...(old?.skills ?? []), ...(old?.servers ?? [])].some((r) => r.name === ref.name)
+        )
+          throw new Error("已弃用 " + ref.name);
+      }
+      if (role.skills.some((s) => s.range !== "latest" && !semver.validRange(s.range)))
+        throw new Error("请输入有效语义版本范围");
+      if (new Set(role.servers.map((s) => s.alias)).size !== role.servers.length) throw new Error("MCP 别名冲突");
+      db.roles = [...db.roles.filter((r) => r.id !== role.id), role];
+      if (!role.shared && db.rosters.some((t) => t.shared && t.members.some((m) => m.roleId === role.id)))
+        throw new Error("请先取消相关团队的共享");
+      return role.id;
+    };
+    const saveRoster = (input: Omit<Catalog["rosters"][number], "id"> & { id?: string }) => {
+      const roster = { ...input, id: input.id ?? randomUUID() };
+      if (db.rosters.some((r) => r.id !== roster.id && r.name === roster.name)) throw new Error("团队名称已存在");
+      if (
+        roster.members.some(
+          (m, i) => m.needs.some((n) => n >= i) || (m.roleId && !db.roles.some((r) => r.id === m.roleId)),
+        )
+      )
+        throw new Error("请检查团队角色和前置任务");
+      db.rosters = [...db.rosters.filter((r) => r.id !== roster.id), roster];
+      if (roster.shared && roster.members.some((m) => m.roleId && !db.roles.some((r) => r.id === m.roleId && r.shared)))
+        throw new Error("请先共享团队引用的所有角色");
+      return roster.id;
+    };
+    if (c.op === "importShared") {
+      const { roles, roster } = c.config;
+      const ids = new Set(roles.map((r) => r.id));
+      const required = new Set(roster?.members.flatMap((m) => (m.roleId ? [m.roleId] : [])));
+      if (
+        ids.size !== roles.length ||
+        (roster
+          ? !roster.shared ||
+            ids.has(roster.id) ||
+            ids.size !== required.size ||
+            [...required].some((id) => !ids.has(id))
+          : roles.length !== 1)
+      )
+        throw new Error("共享配置不完整");
+      db.origins ??= {};
+      for (const item of [...roles, ...(roster ? [roster] : [])]) {
+        if (!item.shared) throw new Error("未共享的配置");
+        if ([...db.roles, ...db.rosters].some((r) => r.id === item.id) && db.origins[item.id]?.host !== c.host)
+          throw new Error("与本机配置冲突，未覆盖 " + item.name);
+        db.origins[item.id] = { host: c.host, name: c.name };
+      }
+      for (const role of roles) saveRole({ ...role, shared: false });
+      if (roster) saveRoster({ ...roster, shared: false });
+    } else if (c.op === "sync") {
       const existing = db.sources.find((s) => s.id === c.source.id);
       if (c.source.id && !existing) throw new Error("来源不存在");
       if (
@@ -200,6 +263,7 @@ export class LibraryService {
         )
           throw new Error("请选择同类型的有效替代包");
         for (const r of users) {
+          if (db.origins) delete db.origins[r.id];
           for (const ref of [...r.skills, ...r.servers]) if (ref.name === c.name) ref.name = pkg.name;
         }
         for (const b of bindings) b.name = pkg.name;
@@ -208,34 +272,15 @@ export class LibraryService {
       db.releases = db.releases.filter((p) => p.name !== c.name);
       db.history = db.history.filter((p) => p.name !== c.name);
     } else if (c.op === "role") {
-      const role = { ...c.role, id: c.role.id ?? randomUUID() };
-      const old = db.roles.find((r) => r.id === role.id);
-      if (db.roles.some((r) => r.id !== role.id && r.name === role.name)) throw new Error("角色名已存在");
-      for (const ref of [...role.skills, ...role.servers]) {
-        if (
-          db.releases.find((p) => p.name === ref.name)?.deprecated &&
-          ![...(old?.skills ?? []), ...(old?.servers ?? [])].some((r) => r.name === ref.name)
-        )
-          throw new Error("已弃用 " + ref.name);
-      }
-      if (role.skills.some((s) => s.range !== "latest" && !semver.validRange(s.range)))
-        throw new Error("请输入有效语义版本范围");
-      if (new Set(role.servers.map((s) => s.alias)).size !== role.servers.length) throw new Error("MCP 别名冲突");
-      db.roles = [...db.roles.filter((r) => r.id !== role.id), role];
+      const id = saveRole(c.role);
+      if (db.origins) delete db.origins[id];
     } else if (c.op === "deleteRole") {
       if (db.rosters.some((t) => t.members.some((m) => m.roleId === c.id)))
         throw new Error("请先在常驻团队中替换此角色");
       db.roles = db.roles.filter((r) => r.id !== c.id);
     } else if (c.op === "roster") {
-      const roster = { ...c.roster, id: c.roster.id ?? randomUUID() };
-      if (db.rosters.some((r) => r.id !== roster.id && r.name === roster.name)) throw new Error("团队名称已存在");
-      if (
-        roster.members.some(
-          (m, i) => m.needs.some((n) => n >= i) || (m.roleId && !db.roles.some((r) => r.id === m.roleId)),
-        )
-      )
-        throw new Error("请检查团队角色和前置任务");
-      db.rosters = [...db.rosters.filter((r) => r.id !== roster.id), roster];
+      const id = saveRoster(c.roster);
+      if (db.origins) delete db.origins[id];
     } else if (c.op === "deleteRoster") {
       db.rosters = db.rosters.filter((r) => r.id !== c.id);
     } else if (c.op === "bind") {
@@ -257,6 +302,7 @@ export class LibraryService {
       db.history = db.history.filter((p) => p !== pkg);
     } else if (c.op === "clean") this.storage(true);
     check();
+    if (db.origins && (c.op === "deleteRole" || c.op === "deleteRoster")) delete db.origins[c.id];
     db.revision++;
     this.store.update((state) => {
       state.library = db;

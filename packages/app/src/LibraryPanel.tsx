@@ -2,6 +2,7 @@ import { useContext, useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
 import type { Artifact, Catalog, Params, RoleConfig, Snapshot, SourceConfig } from "@agentboard2/protocol";
+import { SharedPicker, type TeamHost } from "./TeamSharing";
 import { TeamNavigation } from "./teamNavigation";
 import { SettingMenu } from "./ProviderSettings";
 import { TeamRoute } from "./TeamEditor";
@@ -9,7 +10,7 @@ import { desktopBridge } from "./connectionStorage";
 import { Button, ErrorText, Field, palette as p } from "./ui";
 
 type Change = Params<"team.manage">["change"];
-type Props = { client: BoardClient; snapshot: Snapshot; section: string };
+type Props = TeamHost & { client: BoardClient; snapshot: Snapshot; section: string };
 type Editor = Props & { db: Catalog; projectId: string; busy: boolean; save(c: Change, after?: () => void): void };
 const problem = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const size = (n: number) => (n / 1048576).toFixed(2) + " MB";
@@ -93,6 +94,12 @@ export function LibraryPanel(props: Props) {
         )}
       </View>
       <ErrorText error={error} />
+      {db && section !== "library" && !role && <SharedPicker {...args} />}
+      {db && section !== "library" && !role && (
+        <Text style={s.hint}>
+          标记共享后，已授权设备可读取配置和提示词。请勿填写密钥和私有路径。取消共享不会删除已导入的副本。
+        </Text>
+      )}
       {db &&
         (section === "roles" ? (
           role ? (
@@ -105,6 +112,12 @@ export function LibraryPanel(props: Props) {
                 <View key={r.id} style={s.card}>
                   <View style={s.row}>
                     <Text style={[s.title, s.flex]}>{r.name}</Text>
+                    <Text style={s.tag}>
+                      {r.shared ? "共享" : db.origins?.[r.id] ? "来自 " + db.origins[r.id].name : "仅此机器"}
+                    </Text>
+                    <Button disabled={busy} onPress={() => run({ op: "role", role: { ...r, shared: !r.shared } })}>
+                      {r.shared ? "取消共享" : "设为共享"}
+                    </Button>
                     <Text style={s.tag}>
                       {r.providerId} · {r.model || "默认模型"}
                     </Text>
@@ -119,6 +132,9 @@ export function LibraryPanel(props: Props) {
                     {r.skills.length} 个技能　·　MCP {modes[r.mode]}　·　
                     {db.rosters.filter((t) => t.members.some((m) => m.roleId === r.id)).length} 个常驻团队
                   </Text>
+                  {!snapshot.providers.some((provider) => provider.enabled && provider.id === r.providerId) && (
+                    <ErrorText error={"工程机未启用执行器 " + r.providerId} />
+                  )}
                   <Health client={client} role={r} projectId={projectId} revision={db.revision} />
                 </View>
               ))}
@@ -132,6 +148,12 @@ export function LibraryPanel(props: Props) {
               <View key={t.id} style={s.card}>
                 <View style={s.row}>
                   <Text style={[s.title, s.flex]}>{t.name}</Text>
+                  <Text style={s.tag}>
+                    {t.shared ? "共享" : db.origins?.[t.id] ? "来自 " + db.origins[t.id].name : "仅此机器"}
+                  </Text>
+                  <Button disabled={busy} onPress={() => run({ op: "roster", roster: { ...t, shared: !t.shared } })}>
+                    {t.shared ? "取消共享" : "设为共享"}
+                  </Button>
                   <Button onPress={() => navigate?.({ projectId, manage: true, rosterId: t.id })}>管理配置</Button>
                   <Button kind="primary" onPress={() => navigate?.({ projectId, rosterId: t.id })}>
                     创建任务
@@ -218,7 +240,7 @@ function Remove({ label, run }: { label: string; run(): void }) {
   );
 }
 
-function Sources({ db, busy, projectId, save, select }: Editor & { select(v: string): void }) {
+function Sources({ hostKey, db, busy, projectId, save, select }: Editor & { select(v: string): void }) {
   const [draft, set] = useState<SourceConfig>({ kind: "git", location: "", scope: "" });
   const [open, toggle] = useState(!db.sources.length);
   const { kind, location, scope, ref } = draft;
@@ -269,13 +291,13 @@ function Sources({ db, busy, projectId, save, select }: Editor & { select(v: str
           )}
           <Text style={s.hint}>
             {kind === "git"
-              ? "支持 SSH、HTTPS 和本机 Git。使用现有 Git 凭据，地址中请勿包含令牌。"
+              ? "支持 SSH、HTTPS 和工程机 Git。使用工程机的 Git 凭据，地址中请勿包含令牌。"
               : kind === "local"
-                ? "递归发现 SKILL.md、mcp.yaml 和 mcp.json，不修改原目录。"
+                ? "请填写工程机路径。递归发现 SKILL.md、mcp.yaml 和 mcp.json，不修改原目录。"
                 : "扫描 .agents/skills、.codex/skills 和 Codex 原生 MCP。仅保存原生连接的名称和指纹。"}
           </Text>
           <View style={s.row}>
-            {desktopBridge && kind === "local" && (
+            {hostKey === "local" && desktopBridge && kind === "local" && (
               <Button
                 onPress={async () => {
                   const location = await desktopBridge?.pickFolder();

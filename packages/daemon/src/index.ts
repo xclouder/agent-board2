@@ -157,6 +157,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
 
     const diagnostics = new Diagnostics(home);
     const methods = {
+      "team.access": (input: unknown) => {
+        const { access } = requests["team.access"].parse(input);
+        store!.update(state => { state.teamAccess = access; });
+        board.refreshTeams();
+        return access;
+      },
+      "team.shared": () => board.library.shared(),
       "team.library": () => board.library.list(),
       "team.manage": (input: unknown) => board.library.manage(requests["team.manage"].parse(input)),
       "team.previewRole": (input: unknown) => board.library.preview(requests["team.previewRole"].parse(input)),
@@ -549,7 +556,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             send({ id, error: protocolUpgradeMessage("client"), upgrade: "client" });
             return;
           }
-          if (protectedRelay && method.startsWith("team.")) throw new Error("仅本机可管理团队");
+          if (protectedRelay && method.startsWith("team.")) {
+            const access = store!.state.teamAccess;
+            if (method === "team.access" || !(access === "manage" || (access === "shared" && method === "team.shared")))
+              throw new Error("请在工程机本机设置团队共享权限");
+          }
           if (protectedRelay && method.startsWith("plugin.")) throw new Error("仅本机可使用面板插件");
           if (protectedRelay && method.startsWith("speech.cleanup.")) {
             throw new Error("请在本机使用 AI 语音修订");

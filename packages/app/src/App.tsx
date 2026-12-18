@@ -9,7 +9,8 @@ import { BackgroundDictationStatus } from "./DesktopDictation";
 import { BoardForm, useTaskExecution, type FormName } from "./forms";
 import { TaskAttachments, useTaskAttachments } from "./TaskAttachments";
 import { PluginPanel, usePanelPlugins } from "./PanelPlugins";
-import { TeamNavigation, type TeamTarget } from "./teamNavigation";
+import { TeamHostBar } from "./TeamSharing";
+import { canManageTeams, TeamNavigation, type TeamTarget } from "./teamNavigation";
 import { LibraryPanel } from "./LibraryPanel";
 import { TeamPanel } from "./TeamPanel";
 import { ProjectDrawer } from "./ProjectDrawer";
@@ -90,8 +91,12 @@ function Workspace() {
   const [teamTarget, setTeamTarget] = useState<TeamTarget>();
   const [panelKey, setPanelKey] = useState<string>();
   const selectedPanel = plugins.panels.find(p => p.key === panelKey);
-  const library = ["library","roles","rosters"].includes(panelKey ?? "") && plugins.client && plugins.machine?.snapshot;
-  const showTeams = panelKey === "teams" && !!plugins.client && !!plugins.machine?.snapshot;
+  const [teamKey, setTeamKey] = useState("local");
+  const teamHost = fleet.machines.find(m => m.key === teamKey);
+  const teamClient = teamHost?.status === "online" && canManageTeams(teamHost) ? fleet.connectedClient(teamKey) : undefined;
+  const library = ["library","roles","rosters"].includes(panelKey ?? "");
+  const showTeams = panelKey === "teams";
+  const teamUI = Platform.OS === "web" && fleet.machines.some(m => m.status === "online");
   const { width } = useWindowDimensions();
   const compact = width < 760;
   const denseBoard = !compact && width < 1240;
@@ -204,7 +209,7 @@ function Workspace() {
   const cards = useMemo(() => fleet.machines.flatMap((machine) => {
     if (scope && scope.machine !== machine.key) return [];
     const all = machine.snapshot?.tasks ?? [];
-    const main = machine.key === "local" && plugins.client && machine.snapshot?.teamTasks;
+    const main = teamUI && canManageTeams(machine) && machine.snapshot?.teamTasks;
     const visible = main ? [...main,...all.filter(t=>!t.teamNode && !main.some(m=>m.teamId===t.teamId))] : all;
     return visible.flatMap((task) => {
       if (scope?.project && scope.project !== task.projectId) return [];
@@ -213,7 +218,7 @@ function Workspace() {
         .filter(Boolean).join(" ").toLowerCase();
       return searchable.includes(filter.trim().toLowerCase()) ? [{ task, machine, project }] : [];
     });
-  }).sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt)), [fleet.machines, scope, filter, plugins.client]);
+  }).sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt)), [fleet.machines, scope, filter, teamUI]);
   const cardsByColumn = useMemo(() => {
     const columns: Record<TaskDisplayStage, Card[]> = { todo: [], running: [], waiting: [], review: [], done: [] };
     for (const card of cards) columns[taskDisplayStage(card.task)].push(card);
@@ -256,14 +261,14 @@ function Workspace() {
         style={[styles.navItem, !scope && !selectedPanel && !library && !showTeams && styles.navCurrent]}>
         <ComposerIcon name="board" color="#b7b2ff" /><Text style={styles.navText}>全局看板</Text>
       </Pressable>
-      {plugins.client && <Pressable accessibilityRole="button" accessibilityState={{ selected: showTeams }}
+      {teamUI && <Pressable accessibilityRole="button" accessibilityState={{ selected: showTeams }}
         style={[styles.navItem, showTeams && styles.navCurrent]}
-        onPress={() => { changeScope(); setTeamTarget(undefined); setPanelKey("teams"); }}>
+        onPress={() => { if(scope) setTeamKey(scope.machine); changeScope(); setTeamTarget(undefined); setPanelKey("teams"); }}>
         <ComposerIcon name="board" color="#b7b2ff" /><Text style={styles.navText}>团队协作</Text>
       </Pressable>}
-      {plugins.client && ([["rosters","团队管理","fork"],["roles","角色管理","user"],["library","能力管理","tool"]] as const).map(([key,label,icon]) =>
+      {teamUI && ([["rosters","团队管理","fork"],["roles","角色管理","user"],["library","能力管理","tool"]] as const).map(([key,label,icon]) =>
         <Pressable key={key} accessibilityRole="button" accessibilityState={{selected:panelKey===key}}
-          onPress={()=>{changeScope();setPanelKey(key);}} style={[styles.navItem,panelKey===key&&styles.navCurrent]}>
+          onPress={()=>{if(scope) setTeamKey(scope.machine);changeScope();setPanelKey(key);}} style={[styles.navItem,panelKey===key&&styles.navCurrent]}>
           <ComposerIcon name={icon} color="#b7b2ff"/><Text style={styles.navText}>{label}</Text>
         </Pressable>)}
       {!!plugins.panels.length && <ScrollView style={{ maxHeight: "25%", flexGrow: 0 }}>
@@ -318,7 +323,8 @@ function Workspace() {
       </View>
     </View>;
 
-  return <TeamNavigation.Provider value={plugins.client ? target => {
+  return <TeamNavigation.Provider value={teamUI ? target => {
+    if (target.machineKey) setTeamKey(target.machineKey);
     changeScope(); setTeamTarget(target); setPanelKey("teams");
   } : undefined}>
     <SafeAreaView style={[styles.shell, phoneProject && { backgroundColor: palette.paper }]}>
@@ -364,9 +370,13 @@ function Workspace() {
         client={plugins.client} panel={selectedPanel} machine={plugins.machine}
         configure={() => setSettings("plugins")} open={task => task.stage === "todo"
           ? setSelection({ machine: "local", task: task.id }) : openChat("local", task)} />}
-      {library && <LibraryPanel key={panelKey} section={panelKey!} snapshot={library} client={plugins.client!}/>}
-      {showTeams && <TeamPanel key={JSON.stringify(teamTarget)} target={teamTarget} client={plugins.client!} snapshot={plugins.machine!.snapshot!}
-        open={task => task.stage === "todo" ? setSelection({ machine: "local", task: task.id }) : openChat("local", task)} />}
+      {(library || showTeams) && <TeamHostBar fleet={fleet} hostKey={teamKey}
+        select={key=>{setTeamTarget(undefined);setTeamKey(key);}} />}
+      {teamClient && teamHost?.snapshot && library && <LibraryPanel key={teamKey+panelKey} section={panelKey!}
+        fleet={fleet} hostKey={teamKey} snapshot={teamHost.snapshot} client={teamClient}/>}
+      {teamClient && teamHost?.snapshot && showTeams && <TeamPanel key={JSON.stringify([teamKey,teamTarget])}
+        target={teamTarget} client={teamClient} snapshot={teamHost.snapshot}
+        open={task => task.stage === "todo" ? setSelection({ machine: teamKey, task: task.id }) : openChat(teamKey, task)} />}
       {!currentProjectKey && !selectedPanel && !library && !showTeams && <>
       <View style={[styles.boardHeader, compact && styles.compactBoardHeader]}>
         <View style={{ flex: 1 }}>
@@ -561,7 +571,7 @@ function TaskCard({ item: { task, machine, project }, dense, open, act }: {
   if (task.teamMain) {
     const { label, done, total, issue } = task.teamMain;
     return <Pressable accessibilityRole="button" accessibilityLabel={"团队任务 · " + task.title}
-      onPress={()=>navigateTeam?.({id:task.teamId})} style={({pressed})=>[styles.card,dense&&{padding:7},pressed&&{backgroundColor:palette.accentSoft}]}>
+      onPress={()=>navigateTeam?.({machineKey:machine.key,id:task.teamId})} style={({pressed})=>[styles.card,dense&&{padding:7},pressed&&{backgroundColor:palette.accentSoft}]}>
       <Text style={styles.cardScope} numberOfLines={1}>{[machine.name,project?.name].filter(Boolean).join(" / ")}</Text>
       <Text style={styles.cardTitle} numberOfLines={2}>{task.title}</Text>
       <View style={styles.teamLine}><ComposerIcon name="fork" size={16} color={palette.accent}/>
@@ -582,8 +592,8 @@ function TaskCard({ item: { task, machine, project }, dense, open, act }: {
   const description = prefix && task.description.startsWith(prefix)
     ? task.description.slice(prefix.length).split("\n\n")[0].replace(/^[^\n]*? · /u, "") : task.description;
   const options = machine.status === "online" && machine.snapshot?.capabilities?.taskEditing ? [
-    ...(node && task.teamId && navigateTeam && machine.key === "local"
-      ? [{ label: "查看所属团队", run: () => navigateTeam({ id: task.teamId }) }] : []),
+    ...(node && task.teamId && navigateTeam && canManageTeams(machine)
+      ? [{ label: "查看所属团队", run: () => navigateTeam({ machineKey:machine.key,id: task.teamId }) }] : []),
     { label: "编辑", run: () => act("edit") },
     { label: "删除", run: () => act("delete"), destructive: true },
   ] : undefined;

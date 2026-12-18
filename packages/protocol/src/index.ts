@@ -676,7 +676,7 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskReviewActions?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
+  capabilities?: { teamAccess?: TeamAccess; providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskReviewActions?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
   projectParent?: string;
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
@@ -899,17 +899,28 @@ export interface Team {
   notes?: TeamNote[];
 }
 
+const teamAccess = z.enum(["off", "shared", "manage"]);
+export type TeamAccess = z.infer<typeof teamAccess>;
 export const rosterConfig = z.object({
+  shared: z.boolean().optional(),
   id: z.string().uuid().optional(), name: z.string().trim().min(1).max(100),
   captain: route, members: z.array(teamMember).min(1).max(48),
   maxParallel: z.number().int().min(1).max(12), maxRepairs: z.number().int().min(0).max(5),
   executionPrompt: z.string().trim().max(2000).optional(),
 });
 export type Roster = z.infer<typeof rosterConfig> & { id: string };
-export type Catalog = Library & { rosters: Roster[]; history: Library["releases"]; storage: { bytes: number; unused: number } };
+const sharedConfig = z.object({
+  roles: z.array(roleConfig.extend({ id: z.string().uuid() })).max(48),
+  roster: rosterConfig.extend({ id: z.string().uuid() }).optional(),
+});
+export type SharedCatalog = { roles: Library["roles"]; rosters: Roster[] };
+export type Catalog = Library & { origins?: Record<string, { host: string; name: string }>; rosters: Roster[]; history: Library["releases"]; storage: { bytes: number; unused: number } };
 export const requests = {
+  "team.access": z.object({ access: teamAccess }),
+  "team.shared": z.object({}),
   "team.library": z.object({}),
   "team.manage": z.object({ revision: z.number().int(), change: libraryChange.or(
+    z.object({ op: z.literal("importShared"), host: id, name: z.string().min(1).max(200), config: sharedConfig })).or(
     z.object({ op: z.literal("roster"), roster: rosterConfig })).or(z.object({ op: z.literal("deleteRoster"), id })) }),
   "team.previewRole": z.object({ role: roleConfig, projectId: id.optional() }),
   "team.roleTask": z.object({ roleId: id, projectId: id, title: z.string().trim().max(180), description: text }),
@@ -1188,6 +1199,8 @@ export type Params<M extends Method> = z.input<(typeof requests)[M]>;
 export interface Results {
   "team.plan": Task;
   "team.list": Team[];
+  "team.access": TeamAccess;
+  "team.shared": SharedCatalog;
   "team.library": Catalog;
   "team.manage": Catalog;
   "team.previewRole": RoleLock;

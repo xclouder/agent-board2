@@ -76,7 +76,7 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
   async function saveRoster() {
     if(!catalog)return;
     const next=await client.call("team.manage",{revision:catalog.revision,change:{op:"roster",roster:{
-      ...planData,id:target?.manage ? rosterId : undefined,name:name.trim(),
+      ...planData,shared:target?.manage ? catalog.rosters.find(r=>r.id===rosterId)?.shared : undefined,id:target?.manage ? rosterId : undefined,name:name.trim(),
     }}});
     setCatalog(next); choose(next.rosters.find(r=>r.name===name.trim())?.id); notice("已保存常驻团队 · "+name.trim());
   }
@@ -238,8 +238,8 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
           <Text style={s.hint}>{rosterId?"调整只用于本次任务，不修改常驻配置。":"临时团队仅用于本次任务，可在下方保存为常驻团队。"}</Text>
         </View>}
         <View style={s.row}>
-          <Text style={s.hint}>本机项目</Text>
-          <SettingMenu label="本机项目" value={projects.find(p => p.id === projectId)?.label ?? "请先添加项目"}
+          <Text style={s.hint}>工程项目</Text>
+          <SettingMenu label="工程项目" value={projects.find(p => p.id === projectId)?.label ?? "请先添加项目"}
             options={projects} disabled={!!stage || busy || !projects.length} onSelect={id => { setProject(id); setSource(undefined); }} />
           <Text style={s.hint}>负责人</Text>
           <SettingMenu label="负责人" value={providers.find(p => p.id === providerId)?.label ?? "请选择"}

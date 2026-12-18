@@ -1,4 +1,4 @@
-import { TeamNavigation } from "./teamNavigation";
+import { canManageTeams, TeamNavigation } from "./teamNavigation";
 import { SettingMenu } from "./ProviderSettings";
 import { useContext, useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
@@ -163,11 +163,12 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
   const [catalog, setCatalog] = useState<import("@agentboard2/protocol").Catalog>();
   const [mode, setMode] = useState("agent");
   const [choice, chooseMode] = useState("");
-  const local = !draft && kind==="task" && key==="local" && !!navigate;
-  const custom = local && mode!=="agent";
-  const libraryClient = local ? fleet.connectedClient(key) : undefined;
+  const availableTeams = !draft && kind==="task" && canManageTeams(machine) && !!navigate;
+  const custom = mode!=="agent";
+  const libraryClient = availableTeams ? fleet.connectedClient(key) : undefined;
   useEffect(()=>{
     let live=true;
+    setCatalog(undefined);
     if (libraryClient) void libraryClient.call("team.library",{}).then(data=>{if(live)setCatalog(data);}).catch(()=>{});
     return ()=>{live=false;};
   },[libraryClient]);
@@ -248,9 +249,10 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
 
   async function save(start: boolean) {
     if (!machine || !canSave || (start && !execution && !custom)) return;
-    if (custom && (!selectedProject || path.trim() || files.items.length)) throw new Error("角色和团队任务请选择本机工程，使用项目目录和纯文本描述");
+    if (custom && !availableTeams) throw new Error("团队管理权限已关闭，请重新选择执行方式");
+    if (custom && (!selectedProject || path.trim() || files.items.length)) throw new Error("角色和团队任务请选择工程机上的项目，使用项目目录和纯文本描述");
     if (custom && mode==="team") {
-      navigate?.({projectId:selectedProject!.id,goal:body.trim(),taskTitle:title.trim(),rosterId:choice||undefined});
+      navigate?.({machineKey:key,projectId:selectedProject!.id,goal:body.trim(),taskTitle:title.trim(),rosterId:choice||undefined});
       return;
     }
     const client = fleet.clientFor(key);
@@ -307,7 +309,8 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
             <Text style={style.choiceLabel}>工程</Text>
             {machine && <ProjectRow label="选择项目" project={selectedProject} onPress={() => setPicking(true)} />}
             {supportsWorkspace && selectedProject && <Button onPress={() => { markEdited(); setProjectId(""); setPath(""); }}>取消关联项目</Button>}
-            {local && catalog && <>
+            {custom && !availableTeams && <Button onPress={()=>{setMode("agent");chooseMode("");}}>团队权限已关闭，切回单个 Agent</Button>}
+            {availableTeams && catalog && <>
               <Text style={style.choiceLabel}>执行方式</Text>
               <ChoiceList selected={mode} options={[{id:"agent",label:"单个 Agent"},{id:"role",label:"使用角色"},{id:"team",label:"团队协作"}]}
                 onChange={id=>{setMode(id);chooseMode("");markEdited();}}/>

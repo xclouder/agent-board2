@@ -214,7 +214,7 @@ export class Board {
       host: this.host,
       ...(this.store.state.teams?.length && { teamTasks:this.teamRuntime?.mainTasks() }),
       chatSendStatus: true,
-      capabilities: { providerDetection: true, providerSettings: true, providerModels: true, chatProviderSwitch: true,
+      capabilities: { teamAccess: this.store.state.teamAccess ?? "off", providerDetection: true, providerSettings: true, providerModels: true, chatProviderSwitch: true,
         chatContextCopy: true, chatQuickCommands: true, chatQuickCommandToolbar: true,
         chatWorkspace: true, chatWorkspaceWrite: true, chatQueueActions: true, chatQueueEditReceipts: true,
         chatRewindReceipts: true, chatForkFromReply: true, chatCompaction: true, chatContextClear: true,

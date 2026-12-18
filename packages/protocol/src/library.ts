@@ -46,6 +46,7 @@ export interface Release extends Artifact {
 }
 const requirement = z.object({ name: key, range: key, optional: z.boolean() });
 export const roleConfig = z.object({
+  shared: z.boolean().optional(),
   id: z.string().uuid().optional(),
   name: z.string().trim().min(1).max(80),
   providerId: key,

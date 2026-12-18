@@ -35,6 +35,7 @@ export interface StoredTask {
 }
 
 export interface State {
+  teamAccess?: import("@agentboard2/protocol").TeamAccess;
   library?: import("./library.js").LibraryState;
   teamLocks?: Record<string, import("@agentboard2/protocol").RoleLock[]>;
   teams?: import("@agentboard2/protocol").Team[];
