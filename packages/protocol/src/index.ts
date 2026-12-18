@@ -421,6 +421,7 @@ export interface ChatTurnEnd {
 }
 
 export interface Message {
+  teamReply?: "submitted" | "waiting";
   ui?: import("./agent-ui.js").AgentSurface;
   id: string;
   role: "user" | "assistant" | "system";
@@ -807,7 +808,38 @@ export const diagnosticReport = z.object({
 });
 export type DiagnosticReport = z.infer<typeof diagnosticReport>;
 
+const teamMember = z.object({
+  title: z.string().trim().min(1).max(80),
+  instruction: z.string().trim().min(1).max(4000),
+  providerId: id, model: id.optional(), write: z.boolean(),
+  // Zero-based indices in the approved plan, always pointing backwards.
+  needs: z.array(z.number().int().nonnegative()).max(12),
+});
+export type TeamMember = z.infer<typeof teamMember>;
+export interface TeamNote {
+  id: string;
+  from: number;
+  to: number;
+  text: string;
+  delivered: boolean;
+}
+export interface Team {
+  id: string;
+  projectId: string;
+  goal: string;
+  status: "running" | "paused" | "cancelled" | "completed";
+  members: (TeamMember & { taskId?: string; error?: string; submitted?: boolean })[];
+  notes?: TeamNote[];
+}
+
 export const requests = {
+  "team.list": z.object({}),
+  "team.start": z.object({
+    projectId: id, goal: z.string().trim().min(1).max(8000),
+    captain: z.object({ providerId: id, model: id.optional() }),
+    members: z.array(teamMember).min(1).max(12),
+  }),
+  "team.control": z.object({ id, action: z.enum(["pause", "resume", "cancel", "retry"]), index: z.number().int().nonnegative().optional() }),
   "plugin.list": z.object({}),
   "plugin.install": z.object({ path: z.string().trim().min(1).max(4096) }),
   "plugin.configure": z.object({ id: pluginKey, enabled: z.boolean().optional(), values: pluginValues.optional() }),
@@ -1058,6 +1090,9 @@ export const requests = {
 export type Method = keyof typeof requests;
 export type Params<M extends Method> = z.input<(typeof requests)[M]>;
 export interface Results {
+  "team.list": Team[];
+  "team.start": Team;
+  "team.control": Team;
   "plugin.list": PanelPlugin[];
   "plugin.install": PanelPlugin[];
   "plugin.configure": PanelPlugin[];

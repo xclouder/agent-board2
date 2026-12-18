@@ -18,6 +18,95 @@ const temp: string[] = [];
 const daemons: Array<Awaited<ReturnType<typeof startDaemon>>> = [];
 const clients: BoardClient[] = [];
 
+test("team scheduling serializes writers while allowing independent reads", async () => {
+  const client = await connect((await start()).connection.direct);
+  const { id: projectId } = await client.call("project.add", { path: scratch() });
+  const providerId = "codex";
+  await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  const writer = { providerId, title: "Edit", instruction: "Edit files", write: true, needs: [] };
+  const { id } = await client.call("team.start", { projectId, goal: "Hold writer", captain: { providerId },
+    members: [writer, writer, { ...writer, write: false }] });
+  const current = async () => (await client.call("team.list", {}))[0];
+  await expect.poll(async () => !!(await current()).members[2].taskId).toBe(true);
+  const { members } = await current();
+  expect(members[1].taskId).toBeUndefined();
+  await client.call("task.cancel", { taskId: members[0].taskId! });
+  await expect.poll(async () => !!(await current()).members[1].taskId, { timeout: 10000 }).toBe(true);
+  await client.call("team.control", { id, action: "cancel" });
+});
+
+test("teams deliver a direct note once to a waiting parallel member", async () => {
+  const client = await connect((await start()).connection.direct);
+  const project = await client.call("project.add", { path: scratch() });
+  const providerId = "codex";
+  await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  const member = { providerId, title: "Read", instruction: "Read", write: false, needs: [] };
+  await client.call("team.start", { projectId: project.id, goal: "Mailbox", captain: { providerId }, members: [member, member] });
+  const current = async () => (await client.call("team.list", {}))[0];
+  await expect.poll(async () => !!(await current()).members[2].taskId, { timeout: 15000 }).toBe(true);
+  const team = await current();
+  expect(team.notes).toEqual([expect.objectContaining({ from: 1, to: 0, delivered: true, text: "test note" })]);
+  const { messages } = await client.call("task.get", { taskId: team.members[0].taskId! });
+  expect(messages.filter(m => m.role === "user" && m.text.includes("test note"))).toHaveLength(1);
+}, 20000);
+
+test("teams preserve paused dependencies across restart and can resume, retry and cancel", async () => {
+  const home = scratch();
+  const first = await start({ home });
+  const client = await connect(first.connection.direct);
+  const project = await client.call("project.add", { path: scratch() });
+  const providerId = "codex";
+  await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  const member = { providerId, title: "Inspect", instruction: "Inspect files", write: true, needs: [] };
+  const { id } = await client.call("team.start", { projectId: project.id, goal: "Inspect", captain: { providerId },
+    members: [member, { ...member, needs: [0] }] });
+  await expect.poll(async () => (await client.call("team.list", {}))[0].members[0].taskId).toBeTruthy();
+  const taskId = (await client.call("team.list", {}))[0].members[0].taskId!;
+  await waitTask(client, taskId, "running");
+  await client.call("team.control", { id, action: "retry", index: 0 });
+  expect((await waitTask(client, taskId, "running")).messages.filter(m => m.role === "user")).toHaveLength(2);
+  await client.call("team.control", { id, action: "pause" });
+  await client.call("task.message", { taskId, text: "Submit findings" });
+  await waitTask(client, taskId, "review");
+  client.close();
+  await first.close();
+  const restored = await connect((await start({ home })).connection.direct);
+  const current = async () => (await restored.call("team.list", {}))[0];
+  expect((await current()).status).toBe("paused");
+  expect((await current()).members[1].taskId).toBeUndefined();
+  await restored.call("team.control", { id, action: "resume" });
+  await expect.poll(async () => (await current()).members[1].taskId).toBeTruthy();
+  await restored.call("team.control", { id, action: "cancel" });
+  expect((await current()).status).toBe("cancelled");
+  expect((await current()).members[2].taskId).toBeUndefined();
+}, 30000);
+
+test("teams dispatch independent workers, pass submissions downstream and wait for human acceptance", async () => {
+  const client = await connect((await start()).connection.direct);
+  const project = await client.call("project.add", { path: scratch() });
+  for (const providerId of ["codex", "antigravity"]) {
+    await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  }
+  const member = { providerId: "codex", title: "Investigate", instruction: "Review files", write: false, needs: [] };
+  const plan = { projectId: project.id, goal: "Submit analysis", captain: { providerId: "codex" },
+    members: [member, { ...member, providerId: "antigravity" }, { ...member, needs: [0, 1] }] };
+  await expect(client.call("team.start", { ...plan, members: [{ ...member, needs: [0] }] })).rejects.toThrow();
+  expect((await client.call("board.get", {})).tasks).toHaveLength(0);
+  const { id } = await client.call("team.start", plan);
+  const current = async () => (await client.call("team.list", {}))[0];
+  await expect.poll(async () => (await current()).members.map(m => m.submitted), { timeout: 15000 })
+    .toEqual([true, true, true, true]);
+  const { members } = await current();
+  const task = (i: number) => client.call("task.get", { taskId: members[i].taskId! });
+  expect((await task(1)).task.providerId).toBe("antigravity");
+  expect((await task(2)).task.description.match(/fixture session/g)).toHaveLength(2);
+  expect((await task(3)).task.stage).toBe("review");
+  await client.call("task.finish", { taskId: members[3].taskId! });
+  await expect.poll(async () => (await current()).status).toBe("completed");
+  expect((await client.call("board.get", {})).tasks).toHaveLength(4);
+  await expect(client.call("team.control", { id, action: "resume" })).rejects.toThrow();
+}, 25000);
+
 test("quick ask uses the chosen model without a project or board task", async () => {
   const client = await connect((await start()).connection.direct);
   expect((await client.call("board.get", {})).capabilities?.quickAsk).toBe(true);

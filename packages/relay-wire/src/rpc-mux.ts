@@ -13,6 +13,7 @@ const boardEvents = events - 1;
 // history reads must not consume the credits reserved for interactive traffic.
 const controls = new Set([
   "plugin.install", "plugin.configure", "plugin.remove", "plugin.start",
+  "team.start", "team.control",
   "task.create", "task.update", "task.delete", "task.start", "task.message", "task.cancel", "task.finish", "task.permission",
   "project.create", "project.add", "project.remove", "project.associate", "project.setParent", "project.dictation.terms",
   "chat.create", "chat.rename", "chat.archive", "chat.fork", "chat.rewind", "chat.continue", "chat.adopt",

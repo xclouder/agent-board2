@@ -8,6 +8,7 @@ import { exportPublicKey, exportSecretKey, generateKeyPair } from "@agentboard2/
 import type { AntigravityChatAuth, ChatAttachment, ChatQuickCommand, Message, Project, ProviderAccount, ProviderConfig, ProviderDefaults, QueuedMessage, ResumeSearchHit, Task, WorkspacePullRequestTarget, WorkspaceReviewNote } from "@agentboard2/protocol";
 
 export interface StoredTask {
+  teamId?: string;
   task: Task;
   messages: Message[];
   queued?: QueuedMessage[];
@@ -32,6 +33,7 @@ export interface StoredTask {
 }
 
 export interface State {
+  teams?: import("@agentboard2/protocol").Team[];
   version: 1;
   projects: Project[];
   removedProjectIds?: string[];

@@ -21,7 +21,9 @@ function Caption({ lines, x, y, color, small }: {
     textAnchor="middle" fontSize={small ? 12 : 13} fontWeight="600" fill={color}>{line}</SvgText>)}</>;
 }
 
-function Graph({ data, scale, open, label }: { data: Layout; scale: number; open?: () => void; label: string }) {
+export function Graph({ data, scale, open, label, onNode }: {
+  data: Layout; scale: number; open?: () => void; label: string; onNode?(id: string): void;
+}) {
   const [selection, select] = useState<string>();
   const current = data.nodes.find(n => n.id === selection);
   const connected = new Set<string>();
@@ -68,7 +70,8 @@ function Graph({ data, scale, open, label }: { data: Layout; scale: number; open
     onPress={open} style={{ width, height }}>{svg}</Pressable>;
   return <View style={styles.viewport}>
     <View style={styles.info}>
-      <Text style={styles.hint} numberOfLines={2}>{current ? "已选中 · " + current.label : "点选节点，突出显示相连的路径"}</Text>
+      <Text style={styles.hint} numberOfLines={2}>{current ? "已选中 · " + current.label :
+        onNode ? "点选已启动的节点进入会话" : "点选节点，突出显示相连的路径"}</Text>
       {current && <Pressable accessibilityRole="button" hitSlop={7} onPress={() => select(undefined)}>
         <Text style={styles.reset}>清除选择</Text>
       </Pressable>}
@@ -78,7 +81,10 @@ function Graph({ data, scale, open, label }: { data: Layout; scale: number; open
         <View style={{ width, height }}>
           {svg}
           {data.nodes.map(n => <Pressable key={n.id} accessibilityRole="button" accessibilityLabel={"节点 " + n.label}
-            accessibilityState={{ selected: current?.id === n.id }} onPress={() => select(n.id === current?.id ? undefined : n.id)}
+            accessibilityState={{ selected: current?.id === n.id }} onPress={() => {
+              select(n.id === current?.id ? undefined : n.id);
+              onNode?.(n.id);
+            }}
             style={{ position: "absolute", left: (n.x - n.width / 2) * scale, top: (n.y - n.height / 2) * scale,
               width: n.width * scale, height: n.height * scale }} />)}
         </View>

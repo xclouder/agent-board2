@@ -2374,16 +2374,25 @@ export class Board {
     this.publishBoard();
   }
 
-  create({ projectId, title = "", description, cwd, execution, attachments }: Params<"task.create">, source?: Task["source"]): Task {
+  create({ projectId, title = "", description, cwd, execution, attachments }: Params<"task.create">, source?: Task["source"],
+    teamLink?: { id: string; index: number; received: string[] }): Task {
     const workspace = this.taskWorkspace(projectId, cwd);
+    const createdAt = now();
     const task: Task = {
       id: randomUUID(), ...workspace, title, description, ...(source && { source }),
       ...(attachments?.length && { draftAttachmentCount: attachments.length }),
       execution: execution ?? (projectId ? undefined : null),
       ...(execution && { providerId: execution.providerId, selectedOptions: execution.options }),
-      stage: "todo", active: false, createdAt: now(), updatedAt: now(),
+      stage: "todo", active: false, createdAt, updatedAt: createdAt,
     };
-    this.store.update((state) => state.tasks.push({ task, messages: [] }), attachments && { taskId: task.id, attachments });
+    this.store.update((state) => {
+      if (teamLink) {
+        const member = state.teams?.find(t => t.id === teamLink.id)?.members[teamLink.index];
+        if (!member || member.taskId) throw new Error("团队成员已调度或不存在");
+        member.taskId = task.id;
+      }
+      state.tasks.push({ task, messages: [], ...(teamLink && { teamId: teamLink.id, accepted: teamLink.received }) });
+    }, attachments && { taskId: task.id, attachments });
     this.publishBoard();
     return task;
   }
@@ -3167,7 +3176,8 @@ export class Board {
           const draft = run.draft ?? message("assistant", "");
           const replyParts = summary.startsWith(draft.text) ? draft.replyParts
             : draft.replyParts?.filter(({ offset }) => offset < summary.length && summary.startsWith(draft.text.slice(0, offset)));
-          messages.push({ ...draft, text: summary, pending: undefined, nativeTurnId: run.nativeTurnId, replyParts });
+          messages.push({ ...draft, text: summary, pending: undefined, nativeTurnId: run.nativeTurnId, replyParts,
+            ...(row.teamId && !run.cancelled && { teamReply: submitted ? "submitted" : "waiting" }) });
         }
         recordEnd(messages, endedAt);
         task.active = false;

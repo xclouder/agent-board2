@@ -16,6 +16,7 @@ import { builtInProviders, type ProviderPlugin } from "@agentboard2/providers";
 import { startRelayTransport, type RelaySocketLike } from "./relay-transport.js";
 import { RelayGroupHosts } from "./relay-groups.js";
 import { PanelPlugins } from "./panel-plugins.js";
+import { Teams } from "./teams.js";
 import { Board } from "./board.js";
 import { Diagnostics } from "./diagnostics.js";
 import { boardUpdates } from "./board-delta.js";
@@ -130,7 +131,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       return typeof address === "object" && address ? address.port : undefined;
     });
     store = new Store(home);
+    let teams: Teams;
     const board = new Board(store, { id: identity.id, name: identity.name }, providers, (frame) => {
+      if ("event" in frame && frame.event === "board") teams?.schedule();
       for (const peer of peers) peer(frame);
     }, home, !!browser, !!remote);
     if (remote) {
@@ -145,6 +148,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         ]);
       });
     }
+    teams = new Teams(store, board, error => log.error({ err: error }, "Team scheduling failed"));
     const plugins = new PanelPlugins(home, board);
     const dictation = new HostDictation(home);
     const cleanup = new DictationCleanup(home, (id) => board.textTaskTarget(id), () => board.dictationCleanupProviders());
@@ -152,6 +156,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
 
     const diagnostics = new Diagnostics(home);
     const methods = {
+      "team.list": () => teams.list(),
+      "team.start": (input: unknown) => teams.start(requests["team.start"].parse(input)),
+      "team.control": (input: unknown) => teams.control(requests["team.control"].parse(input)),
       "plugin.list": () => plugins.list(),
       "plugin.install": (input: unknown) => plugins.install(requests["plugin.install"].parse(input)),
       "plugin.configure": (input: unknown) => plugins.configure(requests["plugin.configure"].parse(input)),
@@ -536,6 +543,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             send({ id, error: protocolUpgradeMessage("client"), upgrade: "client" });
             return;
           }
+          if (protectedRelay && method.startsWith("team.")) throw new Error("仅本机可管理团队");
           if (protectedRelay && method.startsWith("plugin.")) throw new Error("仅本机可使用面板插件");
           if (protectedRelay && method.startsWith("speech.cleanup.")) {
             throw new Error("请在本机使用 AI 语音修订");
@@ -712,6 +720,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
     closeDaemon = () => closing ??= (async () => {
       shuttingDown = true;
       plugins.close();
+      teams.close();
       browser?.close();
       preview?.close();
       for (const socket of sockets) socket.terminate();
@@ -726,6 +735,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       throw error;
     });
     plugins.startPolling();
+    teams.schedule();
     return { connection, closed: stopped.promise, close: closeDaemon };
   } catch (error) {
     browser?.close();

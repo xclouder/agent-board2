@@ -17,7 +17,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === "turn/start") {
     reply({ turn: { id: "turn" } });
     const context = { threadId: params.threadId, turnId: "turn" };
-    const text = thread.baseInstructions.includes("Answer") ? (thread.model ?? "default") + "/" + params.input[0].text : "dictation";
+    const text = params.input[0].text.includes("Submit team demo") ? JSON.stringify([
+      { title: "分析", instruction: "检查实现", write: false, needs: [] },
+      { title: "验证", instruction: "核对分析", write: false, needs: [0] },
+    ]) : thread.baseInstructions.includes("Answer") ? (thread.model ?? "default") + "/" + params.input[0].text : "dictation";
     send({ method: "item/completed", params: { ...context, item: { type: "agentMessage", text: JSON.stringify({ text }) } } });
     send({ method: "turn/completed", params: { ...context, turn: { id: "turn", status: "completed" } } });
   } else reply({});

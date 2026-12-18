@@ -97,9 +97,14 @@ function reply(prompt) {
   const marker = prompt.match(/\[\[AGENTBOARD2_SUBMIT:[a-f0-9]+\]\]/u)?.[0];
   const summary = `fixture session ${sessionId}: ${prompt.split("\n")[0]}`;
   const restored = readFileSync(sessionPath(sessionId), "utf8") === "resumed";
-  const result = provider === "antigravity" && prompt.startsWith("Verification fixture")
+  const result = prompt.startsWith("团队目标：Mailbox") && prompt.includes("你是成员 1。")
+    ? "[TEAM_WAIT]"
+    : prompt.startsWith("团队目标：Mailbox") && prompt.includes("你是成员 2。")
+    ? `[TEAM_TO:1] test note\n${marker}`
+    : prompt.startsWith("来自成员 2 的留言") ? `received\n${marker}`
+    : provider === "antigravity" && prompt.startsWith("Verification fixture")
     ? "\n⚠ Verification Required\n"
-    : summary + (restored ? " [restored]" : "") + (prompt.startsWith("Submit") ? `\n${marker}` : "");
+    : summary + (restored ? " [restored]" : "") + (/^(Submit|团队目标：Submit)/u.test(prompt) ? `\n${marker}` : "");
   const middle = Math.floor(result.length / 2);
   const chunks = [result.slice(0, middle), result.slice(middle)];
   if (codex) {
@@ -351,6 +356,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (provider === "cursor") writeFileSync(join(process.cwd(), ".agentboard-cursor-prompt"), JSON.stringify({ prompt, model: cursorModel }));
       if (codex) respond(id, { turn: { id: turnId } });
       if (prompt.startsWith("Wait forever")) break;
+      if (prompt.startsWith("团队目标：Hold writer") && prompt.includes("你是成员 1。")) break;
       if (process.env.FIXTURE_HOLD_HANDOFF === "1" && prompt.startsWith("请接手此会话")) break;
       if (codex && (prompt.startsWith("Ask UI form") || prompt === "Configure my build" &&
           params.additionalContext?.agentboard2_reply_mode?.value.includes("Prefer an interactive reply"))) {

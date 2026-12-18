@@ -9,6 +9,7 @@ import { BackgroundDictationStatus } from "./DesktopDictation";
 import { BoardForm, useTaskExecution, type FormName } from "./forms";
 import { TaskAttachments, useTaskAttachments } from "./TaskAttachments";
 import { PluginPanel, usePanelPlugins } from "./PanelPlugins";
+import { TeamPanel } from "./TeamPanel";
 import { ProjectDrawer } from "./ProjectDrawer";
 import { SettingsPanel, useReleaseUpdates } from "./SettingsPanel";
 import { useAndroidAsk } from "./QuickAskTriggers";
@@ -86,6 +87,7 @@ function Workspace() {
   const plugins = usePanelPlugins(fleet);
   const [panelKey, setPanelKey] = useState<string>();
   const selectedPanel = plugins.panels.find(p => p.key === panelKey);
+  const showTeams = panelKey === "teams" && !!plugins.client && !!plugins.machine?.snapshot;
   const { width } = useWindowDimensions();
   const compact = width < 760;
   const denseBoard = !compact && width < 1240;
@@ -243,9 +245,14 @@ function Workspace() {
         {compact && <SidebarAction icon="close" label="关闭侧边栏" onPress={() => setShowProjects(false)} />}
       </View>
       <Pressable accessibilityRole="button" onPress={() => changeScope()}
-        style={[styles.navItem, !scope && !selectedPanel && styles.navCurrent]}>
+        style={[styles.navItem, !scope && !selectedPanel && !showTeams && styles.navCurrent]}>
         <ComposerIcon name="board" color="#b7b2ff" /><Text style={styles.navText}>全局看板</Text>
       </Pressable>
+      {plugins.client && <Pressable accessibilityRole="button" accessibilityState={{ selected: showTeams }}
+        style={[styles.navItem, showTeams && styles.navCurrent]}
+        onPress={() => { changeScope(); setPanelKey("teams"); }}>
+        <ComposerIcon name="board" color="#b7b2ff" /><Text style={styles.navText}>团队协作</Text>
+      </Pressable>}
       {!!plugins.panels.length && <ScrollView style={{ maxHeight: "25%", flexGrow: 0 }}>
         {plugins.panels.map(panel => <Pressable key={panel.key} accessibilityRole="button"
           accessibilityState={{ selected: selectedPanel?.key === panel.key }}
@@ -341,7 +348,9 @@ function Workspace() {
         client={plugins.client} panel={selectedPanel} machine={plugins.machine}
         configure={() => setSettings("plugins")} open={task => task.stage === "todo"
           ? setSelection({ machine: "local", task: task.id }) : openChat("local", task)} />}
-      {!currentProjectKey && !selectedPanel && <>
+      {showTeams && <TeamPanel client={plugins.client!} snapshot={plugins.machine!.snapshot!}
+        open={task => task.stage === "todo" ? setSelection({ machine: "local", task: task.id }) : openChat("local", task)} />}
+      {!currentProjectKey && !selectedPanel && !showTeams && <>
       <View style={[styles.boardHeader, compact && styles.compactBoardHeader]}>
         <View style={{ flex: 1 }}>
           <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, compact && styles.compactTitle]}>
