@@ -1,6 +1,7 @@
 import { Buffer } from "buffer";
 import { z } from "zod";
 export * from "./agent-ui.js";
+export * from "./chat-file-link.js";
 import type { WorkspacePullRequestDiscussionUpdate, WorkspacePullRequestFileView, WorkspacePullRequestFileViews,
   WorkspacePullRequestOverview, WorkspacePullRequestSection, WorkspacePullRequestTarget } from "./pull-request.js";
 export * from "./pull-request.js";

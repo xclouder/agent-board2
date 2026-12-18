@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, link, lstat, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { tmpdir } from "node:os";
 import { withWorkspaceShellTarget } from "./workspace-shell.mjs";
 
 const chunkBytes = 384 * 1024;
@@ -87,7 +88,7 @@ async function hasWindowsDownloadMark(path) {
   return (await readFile(path + ":Zone.Identifier", "utf8").catch(() => "")) === originMark;
 }
 
-export function workspaceDownloadHandler({ assertRenderer, saveDialog, shell }) {
+export function workspaceDownloadHandler({ assertRenderer, saveDialog, shell, previewReport }) {
   const pending = new WeakMap();
   const saved = new WeakMap();
 
@@ -109,8 +110,9 @@ export function workspaceDownloadHandler({ assertRenderer, saveDialog, shell }) 
     state.timer.unref();
   }
 
-  async function begin(event, { name, size, openAfter }) {
+  async function begin(event, { name, size, openAfter, report }) {
     const suggested = downloadName(name);
+    if (report && (!previewReport || !/\.html?$/iu.test(suggested) || openAfter)) throw new Error("请选择 HTML 报告");
     if (!Number.isSafeInteger(size) || size < 0 || typeof openAfter !== "boolean") throw new Error("下载参数无效");
     const owner = event.sender;
     if (pending.has(owner)) throw new Error("请等待当前文件下载完成");
@@ -127,7 +129,9 @@ export function workspaceDownloadHandler({ assertRenderer, saveDialog, shell }) 
     owner.once("render-process-gone", state.cancel);
     owner.on("did-start-navigation", state.navigation);
     try {
-      const choice = await saveDialog(owner, { defaultPath: suggested });
+      state.report = report === true;
+      const choice = state.report ? { filePath: join(tmpdir(), state.id + ".html") }
+        : await saveDialog(owner, { defaultPath: suggested });
       if (choice.canceled || !choice.filePath || state.canceled) { await discard(state); return null; }
       assertRenderer(event);
       const location = choice.filePath;
@@ -199,6 +203,11 @@ export function workspaceDownloadHandler({ assertRenderer, saveDialog, shell }) 
       await state.handle.sync();
       await state.handle.close();
       state.handle = undefined;
+      if (state.report) {
+        assertRenderer(event);
+        if (!state.canceled) await previewReport(state.owner, state.temp, state.suggested);
+        return state.suggested;
+      }
       const published = await publishDownload(state, staged);
       if (!published) return;
       const receipt = { id: state.id, directory: state.directory, destination: state.destination, suggested: state.suggested, ...published };

@@ -2,7 +2,7 @@ import type { Connection, RelayGroupSession, RelayPairing, RelaySettings, RelayS
 import type { UpdateState } from "./updates";
 
 export interface WorkspaceDownload {
-  (request: { action: "start"; name: string; size: number; openAfter: boolean }): Promise<string | null>;
+  (request: { action: "start"; name: string; size: number; openAfter: boolean; report?: boolean }): Promise<string | null>;
   (request: { action: "finish"; id: string }): Promise<string>;
   (request: { action: "append"; id: string; offset: number; data: string } |
     { action: "cancel" | "open"; id: string }): Promise<void>;

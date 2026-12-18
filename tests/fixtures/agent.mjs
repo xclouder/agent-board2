@@ -11,6 +11,22 @@ let turnId;
 let turn;
 let permission;
 let goal = null;
+const agyCatalog = provider === "antigravity" && process.env.FIXTURE_AGY_MODELS === "1";
+let agyModel = "gemini-4-carbon";
+let agyLevel = "low";
+function agyOptions() {
+  const levels = agyModel === "gemini-4-neon" ? ["low", "medium", "high", "xhigh"] : ["low", "high"];
+  const choices = values => values.map(value => ({ value, name: value }));
+  return { configOptions: [
+    { id: "model", category: "model", name: "Model", type: "select", currentValue: agyModel,
+      options: choices(["gemini-4-carbon", "gemini-4-neon", "native", "native-high"]) },
+    { id: "thought_level", name: "Thinking", type: "select", currentValue: agyLevel, options: choices(levels) },
+  ] };
+}
+if (agyCatalog && process.argv.at(-1) === "models") {
+  console.log("gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)");
+  process.exit(0);
+}
 let cursorModel = "cursor-default";
 const cursorModels = [{ value: "cursor-default", name: "Cursor Default" }, { value: "cursor-fast", name: "Cursor Fast" }];
 function cursorOptions() {
@@ -261,6 +277,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       respond(id, { thread: { id: sessionId, turns: [], historyMode: "paginated" } });
       break;
     case "session/set_config_option":
+      if (agyCatalog) {
+        if (params.configId === "model") { agyModel = params.value; agyLevel = "low"; }
+        if (params.configId === "thought_level") agyLevel = params.value;
+        respond(id, agyOptions());
+        break;
+      }
       cursorModel = params.value;
       respond(id, cursorOptions());
       break;
@@ -271,7 +293,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "session/new":
       create();
       respond(id, {
-        sessionId, ...cursorOptions(),
+        sessionId, ...(agyCatalog ? agyOptions() : cursorOptions()),
         ...(process.env.FIXTURE_MODEL_CATALOG === "1" && { configOptions: [
           { id: "engine", name: "Engine", category: "model", type: "select", currentValue: "fixture-model",
             options: [{ value: "fixture-model", name: "Fixture ACP model" }] },
@@ -292,7 +314,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           content: { type: "text", text: user ? event.content[0].text : event.text },
         } });
       }
-      respond(id, provider === "pi" ? {
+      respond(id, agyCatalog ? agyOptions() : provider === "pi" ? {
         configOptions: [{ id: "thought_level", category: "thought_level", type: "select", name: "Thinking",
           currentValue: "low", options: [{ value: "low", name: "Low" }] }],
         modes: { currentModeId: "low", availableModes: [{ id: "low", name: "Low" }] },
@@ -311,6 +333,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         }
       }
       const prompt = (params.input ?? params.prompt)[0].text;
+      if (agyCatalog) writeFileSync(".agy-options", JSON.stringify({ model: agyModel, thought_level: agyLevel }));
       if (provider === "cursor") writeFileSync(join(process.cwd(), ".agentboard-cursor-prompt"), JSON.stringify({ prompt, model: cursorModel }));
       if (codex) respond(id, { turn: { id: turnId } });
       if (prompt.startsWith("Wait forever")) break;

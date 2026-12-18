@@ -5,6 +5,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import type { BoardClient } from "@agentboard2/client";
 import type { ChatAttachment, Results, WorkspaceBranchChange, WorkspaceBranchComparison, WorkspaceChange, WorkspaceCommit, WorkspaceEntry, WorkspaceGitActions, WorkspaceLocalBranches, WorkspaceSearchHit, WorkspaceText } from "@agentboard2/protocol";
 import { AndroidChatSheet } from "./AndroidChatSheet";
+import { AndroidFileTransfer } from "./AndroidFileTransfer";
 import { AndroidBranchPicker } from "./AndroidBranchPicker";
 import { AndroidDiffReview, type DiffReviewScope } from "./AndroidDiffReview";
 import { AndroidGitActions, gitSyncText } from "./AndroidGitActions";
@@ -549,6 +550,7 @@ export function AndroidWorkspacePanel({ kind, machineKey, projectId, projectName
         </View>
       </AndroidChatSheet>}
       {fileActions && page.kind === "preview" && <AndroidChatSheet title="文件操作" close={() => setFileActions(false)}>
+        {page.staged === undefined && <AndroidFileTransfer client={client} taskId={taskId} machineKey={machineKey} path={page.path} />}
         <View style={styles.sheetActions}>
           {(fileDraft || document) && <Button kind="ghost" onPress={() => {
             void Clipboard.setStringAsync(fileDraft?.text ?? document?.text ?? ""); setFileActions(false);

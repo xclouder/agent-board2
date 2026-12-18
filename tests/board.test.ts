@@ -126,6 +126,81 @@ test("generates the task mark from the latest brief and sends the saved model, e
   });
 });
 
+async function agyProject() {
+  const home = scratch();
+  const daemon = await start({ home });
+  const client = await connect(daemon.connection.direct);
+  const project = await client.call("project.add", { path: scratch() });
+  const providerId = "antigravity";
+  await client.call("provider.set", { providerId, config: {
+    command: process.execPath, args: [fixture, providerId], env: { FIXTURE_AGY_MODELS: "1" },
+  } });
+  return { home, daemon, client, projectId: project.id, providerId, marker: join(project.path, ".agy-options") };
+}
+
+test("Antigravity tasks restore catalog presets as ACP model and thinking level across restarts", async () => {
+  const { home, daemon, client, projectId, providerId, marker } = await agyProject();
+  const catalog = await client.call("provider.models", { providerId });
+  expect(catalog.choices[0].id).toBe("gemini-4-neon-high");
+  const { id: taskId } = await client.call("task.create", { projectId, description: "Ask a question",
+    execution: { providerId, options: { model: catalog.choices[0].id } } });
+  await client.call("task.start", { taskId });
+  const first = await waitTask(client, taskId, "running");
+  const expected = { model: "gemini-4-neon", thought_level: "high" };
+  expect(first.task.error).toBeUndefined();
+  expect(first.task.selectedOptions).toEqual(expected);
+  expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual(expected);
+  await client.call("chat.option", { taskId, option: "thought_level", value: "medium" });
+  client.close();
+  await daemon.close();
+  const reopened = await connect((await start({ home })).connection.direct);
+  await reopened.call("task.message", { taskId, text: "Continue" });
+  expect((await waitTask(reopened, taskId, "running")).messages.at(-1)?.role).toBe("assistant");
+  expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual({ ...expected, thought_level: "medium" });
+});
+
+test("Antigravity retries a previously failed task with its original combined model ID", async () => {
+  const { client, projectId, providerId, marker } = await agyProject();
+  await client.call("provider.set", { providerId, config: { env: {} } });
+  const { id: taskId } = await client.call("task.create", { projectId, description: "Retry after reconnect",
+    execution: { providerId, options: { model: "gemini-4-neon-high" } } });
+  await client.call("task.start", { taskId });
+  const failed = await waitTask(client, taskId, "running");
+  expect(failed.task.error).toContain("已选模型");
+  expect(failed.task.selectedOptions?.model).toBe("gemini-4-neon-high");
+  expect(existsSync(marker)).toBe(false);
+  await client.call("provider.set", { providerId, config: { env: { FIXTURE_AGY_MODELS: "1" } } });
+  await client.call("task.message", { taskId, text: "Try again" });
+  const retried = await waitTask(client, taskId, "running");
+  expect(retried.task.error).toBeUndefined();
+  expect(retried.messages.at(-1)?.role).toBe("assistant");
+  expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual({ model: "gemini-4-neon", thought_level: "high" });
+});
+
+test("Antigravity switches model before applying its levels and preserves exact model IDs", async () => {
+  const { client, projectId, providerId, marker } = await agyProject();
+  const { id: taskId } = await client.call("chat.create", { projectId, providerId: "codex" });
+  const switched = await client.call("chat.switchProvider", { taskId, providerId, model: "gemini-4-neon-xhigh" });
+  expect(switched.selectedOptions).toEqual({ model: "gemini-4-neon", thought_level: "xhigh" });
+  await client.call("chat.option", { taskId, option: "model", value: "gemini-4-neon-high" });
+  await client.call("task.message", { taskId, text: "Check the model" });
+  await waitTask(client, taskId, "running");
+  expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual({ model: "gemini-4-neon", thought_level: "high" });
+  await client.call("chat.option", { taskId, option: "model", value: "native-high" });
+  expect((await client.call("task.get", { taskId })).task.selectedOptions).toEqual({ model: "native-high" });
+});
+
+test("Antigravity does not send to a fallback when a preset is unavailable", async () => {
+  const { client, projectId, providerId, marker } = await agyProject();
+  for (const [model, error] of [["unknown-high", "已选模型"], ["gemini-4-carbon-xhigh", "推理强度"]]) {
+    const { id: taskId } = await client.call("task.create", { projectId, description: "Do not send",
+      execution: { providerId, options: { model } } });
+    await client.call("task.start", { taskId });
+    expect((await waitTask(client, taskId, "running")).task.error).toContain(error);
+    expect(existsSync(marker)).toBe(false);
+  }
+});
+
 test("Codex persistent effort uses native turn settings and resets on model change", async () => {
   const daemon = await start();
   const client = await connect(daemon.connection.direct);

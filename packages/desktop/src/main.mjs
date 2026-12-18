@@ -11,6 +11,7 @@ import { installVideoStreams } from "./video-stream.mjs";
 import { desktopUpdates } from "./updates.mjs";
 import { withWorkspaceShellTarget } from "./workspace-shell.mjs";
 import { workspaceDownloadHandler } from "./workspace-download.mjs";
+import { previewReport } from "./html-report.mjs";
 import { chatBrowserPartition, installChatBrowser, prepareChatBrowser } from "./chat-browser.mjs";
 
 const appUrl = "agentboard2://desktop";
@@ -323,7 +324,7 @@ if (ownsInstance) void app.whenReady().then(() => {
     return prepareChatBrowser(event.sender, address);
   });
   ipcMain.handle("agentboard2:workspace-download", workspaceDownloadHandler({
-    assertRenderer, shell,
+    assertRenderer, shell, previewReport,
     saveDialog: (sender, options) => {
       const window = BrowserWindow.fromWebContents(sender);
       return window ? dialog.showSaveDialog(window, options) : dialog.showSaveDialog(options);

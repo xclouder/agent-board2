@@ -47,7 +47,9 @@ import { DesktopChatToolRun } from "./DesktopChatToolRun";
 import { useDesktopChatFind } from "./desktopChatFind";
 import { appendChatQuote, DesktopChatSelectionQuote } from "./desktopChatSelection";
 import { copyChatContextText, DesktopChatContextMenu, type ChatContextAction, type NativeChatFileAction, type OpenChatBrowser, type RemoteChatFileAction } from "./DesktopChatContextMenu";
-import { chatFileRequestPath, chatWorkspaceFilePath, isMarkdownFile, type ChatFileTarget } from "./desktopChatFileLink";
+import { chatFileRequestPath, chatReadPath, chatWorkspaceFilePath, isHtmlReport, isMarkdownFile, type ChatFileTarget } from "./desktopChatFileLink";
+import { AndroidFileTransfer } from "./AndroidFileTransfer";
+import { HtmlReportPreview } from "./HtmlReportPreview";
 import { desktopBridge } from "./connectionStorage";
 import { downloadChatWorkspaceFile } from "./downloadChatWorkspaceFile";
 import { DesktopChatToast } from "./DesktopChatToast";
@@ -153,6 +155,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const restorePromptFocus = useRef(false);
   const [queueVoice, setQueueVoice] = useState(false);
   const [preview, setPreview] = useState<ChatAttachment & { sourcePath?: string }>();
+  const [linkedFile, setLinkedFile] = useState<string>();
   const [fileImage, setFileImage] = useState<ChatGalleryImage>();
   const [mediaPreview, setMediaPreview] = useState<ChatMedia>();
   const [terminalInput, setTerminalInput] = useState("");
@@ -343,9 +346,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   }), []);
   const client = () => calls.current.clientFor(machine.key);
   const loadThumbnail = useCallback(async (path: string) => {
-    const within = chatWorkspaceFilePath(path, task.cwd);
-    if (!within) throw new Error("图片不在工作区内");
-    const image = await calls.current.clientFor(machine.key).call("chat.image", { taskId: task.id, path: within.path });
+    const image = await calls.current.clientFor(machine.key).call("chat.image", { taskId: task.id, path: chatReadPath(path, task.cwd) });
     if (image.kind !== "image") throw new Error("无法预览图片");
     return `data:${image.mimeType};base64,${image.data}`;
   }, [machine.key, task.id, task.cwd]);
@@ -1727,8 +1728,29 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   };
   const openFile = (path: string) => {
     const media = chatMedia(path, undefined, false, true);
-    if (media?.kind === "video") { setMediaPreview(media); return; }
+    if (media && (phoneLayout || media.kind === "video")) { setMediaPreview(media); return; }
     if (modern && online) void act(async () => {
+      const sourcePath = chatReadPath(path.replace(/:\d+(?::\d+)?$/u, ""), task.cwd);
+      if (machine.snapshot?.capabilities?.workspaceDownload) {
+        if (isHtmlReport(sourcePath)) {
+          if (desktopLayout && desktopBridge?.workspaceDownload) {
+            const attempt = ++nativeFileSequence.current;
+            await downloadChatWorkspaceFile(client(), desktopBridge.workspaceDownload, { taskId: task.id, path: sourcePath },
+              false, () => attempt === nativeFileSequence.current, true);
+          } else setLinkedFile(sourcePath);
+          return;
+        }
+        if (phoneLayout) {
+          try {
+            const file = await client().call("chat.workspace.open", { taskId: task.id, path: sourcePath });
+            setPreview({ ...file, sourcePath });
+          } catch {
+            // Binary files and large documents are still available for streaming.
+            setLinkedFile(sourcePath);
+          }
+          return;
+        }
+      }
       const file = await client().call("chat.file", { taskId: task.id, path });
       if (!phoneLayout && file.kind === "image") setFileImage(attachedChatImage(file, task.id, 0));
       else setPreview({ ...file, sourcePath: chatWorkspaceFilePath(path, task.cwd)?.path });
@@ -1745,11 +1767,12 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       ? (action, target) => {
         const attempt = ++nativeFileSequence.current;
         const current = () => visible && contextPaneActive && attempt === nativeFileSequence.current;
-        const location = chatWorkspaceFilePath(target.path, task.cwd);
-        if (!location) { setError("请选择当前工作区内的路径"); return; }
+        let path: string;
+        try { path = chatReadPath(target.path, task.cwd); }
+        catch (e) { setError((e as Error).message); return; }
         setError(undefined);
         setDownload(undefined);
-        void downloadChatWorkspaceFile(client(), saveRemoteFile, { taskId: task.id, path: location.path }, action === "download-open", current)
+        void downloadChatWorkspaceFile(client(), saveRemoteFile, { taskId: task.id, path }, action === "download-open", current)
           .then((saved) => { if (current() && action === "download") setDownload(saved); })
           .catch((cause: unknown) => {
             if (current()) setError((cause instanceof Error ? cause.message : String(cause))
@@ -1769,8 +1792,8 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     try {
       setError(undefined);
       const location = chatWorkspaceFilePath(target.path, task.cwd, true);
-      if (!location) throw new Error("请选择当前工作区内的路径");
-      const handled = await desktopBridge?.workspaceNativeFile?.({ hostId, taskId: task.id, path: location.path, action });
+      const path = location?.path ?? chatReadPath(target.path, task.cwd);
+      const handled = await desktopBridge?.workspaceNativeFile?.({ hostId, taskId: task.id, path, action });
       if (!handled && action === "prefer-editor") inChat();
     } catch (failure) {
       if (action === "prefer-editor") { inChat(); return; }
@@ -2550,11 +2573,16 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           })}>{item.name}</Button>)}</ScrollView>
       <ErrorText error={error} />
     </Dialog>}
+    {linkedFile && (phoneLayout ? <AndroidChatSheet title={linkedFile.split(/[/\\]/u).pop() || "文件"} close={() => setLinkedFile(undefined)}>
+      <AndroidFileTransfer client={fleet.connectedClient(machine.key)} taskId={task.id} machineKey={machine.key} path={linkedFile} />
+    </AndroidChatSheet> : <HtmlReportPreview client={fleet.connectedClient(machine.key)} taskId={task.id} path={linkedFile} close={() => setLinkedFile(undefined)} />)}
     {preview && <AttachmentPreview key={preview.sourcePath} attachment={preview} close={() => setPreview(undefined)}
+      actions={phoneLayout && preview.sourcePath && machine.snapshot?.capabilities?.workspaceDownload &&
+        <AndroidFileTransfer client={fleet.connectedClient(machine.key)} taskId={task.id} machineKey={machine.key} path={preview.sourcePath} />}
       links={preview.sourcePath ? { path: preview.sourcePath, open: ({ path }) => openFile(path) } : undefined} />}
     {fileImage && <DesktopSingleChatImage entry={fileImage} close={() => setFileImage(undefined)} />}
     {visible && mediaPreview && <ChatMediaPreview media={mediaPreview} client={fleet.connectedClient(machine.key)}
-      taskId={task.id} cwd={task.cwd} close={() => setMediaPreview(undefined)} />}
+      machineKey={machine.key} taskId={task.id} cwd={task.cwd} close={() => setMediaPreview(undefined)} />}
     {edit && <Dialog title="编辑排队消息" close={() => setEdit(undefined)}>
       <Field label="排队消息" multiline value={edit.text} onChange={(text) => setEdit({ ...edit, text })} />
       <View style={styles.actions}>

@@ -1,4 +1,21 @@
-export type ChatFileTarget = { path: string; line?: number; column?: number };
+import { parseChatFileLink, type ChatFileTarget } from "@agentboard2/protocol";
+export { parseChatFileLink, type ChatFileTarget };
+
+// Absolute paths outside the workspace are only candidates. The host checks
+// the exact file against the assistant's links in this conversation.
+export function chatReadPath(path: string, cwd: string) {
+  const local = chatWorkspaceFilePath(path, cwd);
+  if (local) return local.path;
+  const absolute = path.replace(/^\/(?=[a-z]:[/\\])/iu, "");
+  if (!absolutePath.test(absolute) || /^[/\\]{2}/u.test(absolute) || absolute.split(/[/\\]/u).includes("..")) {
+    throw new Error("请选择当前工作区或会话中 Agent 提供的文件");
+  }
+  return absolute;
+}
+
+export function isHtmlReport(path: string) {
+  return /\.html?$/iu.test(path);
+}
 
 export function isMarkdownFile(path: string) {
   return /\.(?:md|markdown|mdown|mkd|mkdn|mdx)$/iu.test(path);
@@ -13,41 +30,8 @@ export function markdownFileTarget(document: string, href: string): ChatFileTarg
   if (local) return { ...target, path: local.path };
 }
 
-const lineHash = /^#(?:L|line-?)(\d+)(?:C(\d+))?(?:-L\d+(?:C\d+)?)?$/iu;
-const lineSuffix = /:(\d+)(?::(\d+))?$/u;
 const absolutePath = /^(?:[a-z]:[/\\]|[/\\])/iu;
 const unsupportedScheme = /^[a-z][a-z\d+.-]*:/iu;
-
-function positiveIndex(value?: string) {
-  const index = Number(value);
-  return Number.isSafeInteger(index) && index > 0 ? index : undefined;
-}
-
-export function parseChatFileLink(value: string, literal = false): ChatFileTarget | undefined {
-  const href = value.trim();
-  const fileUrl = /^file:\/\//iu.test(href);
-  const literalPath = literal && !fileUrl;
-  const hashIndex = literalPath ? href.lastIndexOf("#") : href.indexOf("#");
-  const hash = hashIndex >= 0 ? lineHash.exec(href.slice(hashIndex)) : undefined;
-  let path = literalPath ? (hash ? href.slice(0, hashIndex) : href) : href.split(/[?#]/u, 1)[0];
-  if (fileUrl) {
-    try {
-      const url = new URL(path);
-      path = url.hostname ? `//${url.hostname}${url.pathname}` : url.pathname.replace(/^\/(?=[a-z]:\/)/iu, "");
-    } catch { return; }
-  } else if (unsupportedScheme.test(path) && !absolutePath.test(path) &&
-    !/^[^:/\\]+:\d+(?::\d+)?$/u.test(path)) return;
-
-  const suffix = lineSuffix.exec(path);
-  if (suffix) path = path.slice(0, suffix.index);
-  if (!literalPath) {
-    try { path = decodeURIComponent(path); } catch { /* Preserve names containing a literal percent sign. */ }
-  }
-  if (!path || /[\x00-\x1f\x7f]/u.test(path) || (unsupportedScheme.test(path) && !absolutePath.test(path))) return;
-  const line = positiveIndex((hash ?? suffix)?.[1]);
-  const column = line === undefined ? undefined : positiveIndex((hash ?? suffix)?.[2]);
-  return { path, line, column };
-}
 
 export function chatFileTargetHref({ path, line, column }: ChatFileTarget) {
   const escaped = path.replace(/[%?#]/gu, (symbol) => encodeURIComponent(symbol));

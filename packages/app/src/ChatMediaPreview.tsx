@@ -5,7 +5,8 @@ import { createContext, useContext, useEffect, useState } from "react";
 import { Image, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
 import type { ChatMedia } from "./chatMedia";
-import { chatWorkspaceFilePath } from "./desktopChatFileLink";
+import { chatReadPath } from "./desktopChatFileLink";
+import { AndroidFileTransfer } from "./AndroidFileTransfer";
 import { desktopBridge } from "./connectionStorage";
 import { openWorkspaceVideo, type VideoBridge } from "./workspaceVideo";
 import { ComposerIcon } from "./ComposerIcons";
@@ -43,8 +44,8 @@ export function ChatMediaTile({ media, open }: { media: ChatMedia; open(media: C
   </Pressable>;
 }
 
-export function ChatMediaPreview({ media, client, taskId, cwd, close }: {
-  media: ChatMedia; client?: BoardClient; taskId: string; cwd: string; close(): void;
+export function ChatMediaPreview({ media, client, taskId, machineKey, cwd, close }: {
+  media: ChatMedia; client?: BoardClient; taskId: string; machineKey: string; cwd: string; close(): void;
 }) {
   const { height, width } = useWindowDimensions();
   const [preview, setPreview] = useState<{ uri?: string; error?: string }>({});
@@ -60,8 +61,7 @@ export function ChatMediaPreview({ media, client, taskId, cwd, close }: {
     };
     void (async () => {
       if (!client) throw new Error("主机离线，无法读取工作区文件");
-      const within = chatWorkspaceFilePath(path, cwd);
-      if (!within) throw new Error("请选择当前工作区内的媒体文件");
+      const within = { path: chatReadPath(path, cwd) };
       if (media.kind === "image") {
         const image = await client.call("chat.image", { taskId, path: within.path });
         if (!signal.aborted && image.kind === "image") setPreview({ uri: `data:${image.mimeType};base64,${image.data}` });
@@ -83,6 +83,7 @@ export function ChatMediaPreview({ media, client, taskId, cwd, close }: {
             onError={() => setPreview({ error: "无法加载此图片" })} /> :
         <Pending label={media.kind === "video" ? "正在连接视频流…" : "正在读取图片…"} />}
     </View>
+    {path && <AndroidFileTransfer client={client} machineKey={machineKey} taskId={taskId} path={path} />}
   </Dialog>;
 }
 

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 let popup;
 
 export function mainWindow() {
-  return BrowserWindow.getAllWindows().find(win => win !== popup);
+  return BrowserWindow.getAllWindows().find(win => win !== popup && !win.getParentWindow());
 }
 
 export function installQuickAsk(appUrl, assertRenderer) {

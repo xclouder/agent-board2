@@ -31,6 +31,7 @@ import { TerminalSessions } from "./terminal.js";
 import { supportsHostDictation } from "./host-dictation.js";
 import { createWorkspaceEntry, git, workspaceDiff, workspaceEntries, workspaceStage, workspaceStatus } from "./workspace-inspection.js";
 import { downloadWorkspaceFile, openWorkspaceFile, openWorkspaceImage, saveWorkspaceFile, workspaceNativePath } from "./workspace-content.js";
+import { chatReadTarget } from "./chat-read-target.js";
 import { searchWorkspace, workspaceFileLinks } from "./workspace-search.js";
 import { workspaceBranchCompare, workspaceBranchDiff, workspaceBranches, workspaceCommit, workspaceGitActions, workspaceHistory, workspaceIdentity, workspacePush, workspaceSwitchBranch } from "./workspace-git.js";
 import { assertReviewVersions, removeReviewNotes, reviewNotes, saveReviewNote } from "./workspace-review.js";
@@ -42,6 +43,32 @@ const now = () => new Date().toISOString();
 const message = (role: Message["role"], text: string): Message => ({ id: randomUUID(), role, text, at: now() });
 const turnFileChangeBytes = 512 * 1024;
 const turnStopGrace = 10_000;
+
+// "agy models" can combine the model and thinking level in one ID. Only
+// split it when ACP offers the base model and not the exact ID.
+function splitAgyModel(providerId: string, value: string | undefined, option?: AgentOption) {
+  if (providerId !== "antigravity" || !value || !option || option.choices.some(({ id }) => id === value)) return;
+  const match = /^(.+)-(low|medium|high|xhigh)$/u.exec(value);
+  if (match && option.choices.some(({ id }) => id === match[1])) {
+    return { model: match[1], thought_level: match[2] };
+  }
+}
+
+async function selectAgyModel(session: AgentSession, option: AgentOption, selection: { model: string; thought_level: string }) {
+  if (!session.setOption) throw new Error("该 Provider 不支持在线调整");
+  // The target model may have different levels from the current model.
+  let controls = option.current === selection.model ? session.controls?.() : await session.setOption(option.id, selection.model);
+  const level = controls?.options.find(({ id }) => id === "thought_level");
+  if (!level?.choices.some(({ id }) => id === selection.thought_level)) {
+    throw new Error("此 Antigravity 模型不支持所选推理强度，请重新选择");
+  }
+  if (level.current !== selection.thought_level) controls = await session.setOption(level.id, selection.thought_level);
+  if (!controls || controls.options.find(({ id }) => id === option.id)?.current !== selection.model ||
+      controls.options.find(({ id }) => id === level.id)?.current !== selection.thought_level) {
+    throw new Error("Antigravity 未确认所选模型和推理强度，请重试");
+  }
+  return controls;
+}
 const nativeSearchProviders = ["codex", "antigravity", "cursor", "codebuddy", "claude"];
 
 function publishHistoryRow({ titleFromPreview, preview, ...row }: NativeHistoryRow, showPreview: boolean) {
@@ -478,8 +505,18 @@ export class Board {
     return workspaceEntries(this.chatWorkspace(taskId), folder);
   }
 
-  previewImage({ taskId, path }: Params<"chat.image">) {
-    return openWorkspaceImage(this.chatWorkspace(taskId), path);
+  private readTarget(taskId: string, path: string) {
+    const cwd = this.chatWorkspace(taskId);
+    if (isAbsolute(path) && !insideWorkspace(cwd, path) && insideWorkspace(this.home, path)) {
+      throw new Error("Agent 文件不能指向主机内部数据目录");
+    }
+    const { task, messages } = this.entry(taskId);
+    return chatReadTarget(cwd, path, task.createdAt, messages);
+  }
+
+  async previewImage({ taskId, path }: Params<"chat.image">) {
+    const target = await this.readTarget(taskId, path);
+    return openWorkspaceImage(target.cwd, target.path);
   }
 
   searchWorkspace({ taskId, query }: Params<"chat.workspace.search">, signal: AbortSignal) {
@@ -490,25 +527,28 @@ export class Board {
     return workspaceFileLinks(this.chatWorkspace(taskId), paths, signal, fresh);
   }
 
-  getWorkspaceNativePath({ taskId, path }: Params<"chat.workspace.nativePath">, local: boolean) {
+  async getWorkspaceNativePath({ taskId, path }: Params<"chat.workspace.nativePath">, local: boolean) {
     if (!local) throw new Error("此操作只能在本机打开文件");
     const { task } = this.entry(taskId);
     const project = this.project(task.projectId);
     if (!insideWorkspace(project.path, task.cwd)) throw new Error("请选择当前工作区内的路径");
     this.assertWorkspaceNotSwitching(task.cwd);
-    return workspaceNativePath(task.cwd, path);
+    const target = await this.readTarget(taskId, path);
+    return workspaceNativePath(target.cwd, target.path);
   }
 
-  openWorkspaceFile({ taskId, path }: Params<"chat.workspace.open">) {
-    return openWorkspaceFile(this.chatWorkspace(taskId), path);
+  async openWorkspaceFile({ taskId, path }: Params<"chat.workspace.open">) {
+    const target = await this.readTarget(taskId, path);
+    return openWorkspaceFile(target.cwd, target.path);
   }
 
   assertPreviewWorkspace(taskId: string) {
     this.chatWorkspace(taskId);
   }
 
-  downloadWorkspaceFile({ taskId, path, offset, revision, stream }: Params<"chat.workspace.download">) {
-    return downloadWorkspaceFile(this.chatWorkspace(taskId), path, offset, revision, stream);
+  async downloadWorkspaceFile({ taskId, path, offset, revision, stream }: Params<"chat.workspace.download">) {
+    const target = await this.readTarget(taskId, path);
+    return downloadWorkspaceFile(target.cwd, target.path, offset, revision, stream);
   }
 
   saveWorkspaceFile({ taskId, path, revision, text }: Params<"chat.workspace.save">) {
@@ -905,13 +945,17 @@ export class Board {
     const next = await plugin.open(launch, undefined, this.lifetime.signal);
     try {
       let controls = await next.refreshControls?.() ?? next.controls?.();
+      let selectedOptions = model ? { model } : undefined;
       if (model) {
         const option = controls?.options.find(({ id, category }) => id === "model" || category === "model");
-        if (!option?.choices.some(({ id }) => id === model) || !next.setOption) {
+        const split = splitAgyModel(plugin.id, model, option);
+        if (option && split) {
+          controls = await selectAgyModel(next, option, split);
+          selectedOptions = split;
+        } else if (!option?.choices.some(({ id }) => id === model) || !next.setOption) {
           throw new Error("所选模型在此会话中不可用，请选择其他模型");
-        }
-        if (option.current !== model) controls = await next.setOption(option.id, model);
-        if (controls?.options.find(({ id }) => id === option.id)?.current !== model) {
+        } else if (option.current !== model) controls = await next.setOption(option.id, model);
+        if (controls?.options.find(({ id }) => id === option.id)?.current !== selectedOptions?.model) {
           throw new Error("Provider 未确认所选模型，请重试");
         }
       }
@@ -939,7 +983,7 @@ export class Board {
         delete row.task.error;
         row.task.controls = controls;
         row.task.providerId = plugin.id;
-        row.task.selectedOptions = model ? { model } : undefined;
+        row.task.selectedOptions = selectedOptions;
       });
       this.sessions.set(taskId, next);
       this.sessionAccounts.set(taskId, { id: accountId, revision });
@@ -2047,12 +2091,17 @@ export class Board {
     const { task } = entry;
     if (task.active || this.adopting.has(taskId) || !task.providerId) throw new Error("请在会话空闲后更新设置");
     const matches = ({ id, category }: AgentOption) => id === option || option === "model" && category === "model";
-    const selectedOption = (controls: AgentControls, setting?: AgentOption) => {
+    const selectedOption = (controls: AgentControls, setting?: AgentOption, split?: ReturnType<typeof splitAgyModel>) => {
       const copy = structuredClone(controls);
       this.change(taskId, ({ task }) => {
         const selected = (task.selectedOptions ??= {});
         if (option === "model" || setting?.category === "model") {
-          selected.model = value;
+          selected.model = split?.model ?? value;
+          if (task.providerId === "antigravity") {
+            delete selected.effort;
+            if (split) selected.thought_level = split.thought_level;
+            else if (value !== setting?.current) delete selected.thought_level;
+          }
           if (option !== "model") delete selected[option];
           if (value !== setting?.current) {
             for (const key of ["effort", "speed"]) {
@@ -2079,9 +2128,12 @@ export class Board {
       if (!session.setOption) throw new Error("该 Provider 不支持在线调整");
       if (!session.controls?.().options.some(matches)) await session.refreshControls?.();
       const setting = session.controls?.().options.find(matches);
-      const controls = await session.setOption(setting?.id ?? option, value);
+      const split = option === "model" || setting?.category === "model"
+        ? splitAgyModel(task.providerId, value, setting) : undefined;
+      const controls = setting && split ? await selectAgyModel(session, setting, split)
+        : await session.setOption(setting?.id ?? option, value);
       if (this.stopping || session.closed || this.sessions.get(taskId) !== session) throw new Error("会话已重新连接，请再选一次");
-      return selectedOption(controls, setting);
+      return selectedOption(controls, setting, split);
     } finally { this.adopting.delete(taskId); }
   }
 
@@ -2863,9 +2915,14 @@ export class Board {
         if (status === "completed" || status === "failed" || status === "stopped" || row.timeline?.kind === "input") flushLateWorkers();
         else lateWorkerTimer ??= setTimeout(flushLateWorkers, 100);
       };
-      const selectedModel = entry.task.selectedOptions?.model;
+      const selected = this.entry(taskId).task.selectedOptions;
+      const selectedModel = selected?.model;
       if (!compact && selectedModel && session.controls?.().options.find(({ id, category }) => id === "model" || category === "model")?.current !== selectedModel) {
         throw new Error("当前会话无法使用已选模型，请重新选择模型后发送");
+      }
+      if (!compact && plugin.id === "antigravity" && selected?.thought_level &&
+          session.controls?.().options.find(({ id }) => id === "thought_level")?.current !== selected.thought_level) {
+        throw new Error("此 Antigravity 模型无法使用所选推理强度，请重新选择后发送");
       }
       if (!compact && plugin.id === "codex" && entry.task.selectedOptions?.effort === "persistent" &&
           session.controls?.().options.find(({ id }) => id === "effort")?.current !== "persistent") {
@@ -3102,8 +3159,16 @@ export class Board {
         session = await plugin.open(launch, undefined, this.lifetime.signal);
       }
       try {
-        const options = Object.entries(entry.task.selectedOptions ?? {}).sort(([a], [b]) => Number(b === "model") - Number(a === "model"));
-        if (options.length) await session.refreshControls?.();
+        const selection = { ...entry.task.selectedOptions };
+        if (Object.keys(selection).length) await session.refreshControls?.();
+        const split = splitAgyModel(plugin.id, selection.model,
+          session.controls?.().options.find(({ id, category }) => id === "model" || category === "model"));
+        if (split) {
+          selection.model = split.model;
+          selection.thought_level = selection.thought_level ?? selection.effort ?? split.thought_level;
+          delete selection.effort;
+        }
+        const options = Object.entries(selection).sort(([a], [b]) => Number(b === "model") - Number(a === "model"));
         for (const [key, value] of options) {
           const option = session.controls?.().options.find(({ id, category }) => id === key ||
             (key === "model" && category === "model") ||
@@ -3116,6 +3181,7 @@ export class Board {
         if (this.stopping) throw new Error("Daemon 已关闭");
         if (plugin.id === "antigravity" && revision !== this.antigravity.revision) throw new Error("Antigravity 主机登录方式已变更，请重试");
         this.change(taskId, (updated) => {
+          if (split) updated.task.selectedOptions = selection;
           updated.sessionId = session.id;
           updated.sessionAccountId = accountId;
           updated.sessionAuthority = this.sessionAuthority(plugin, updated.task.cwd);

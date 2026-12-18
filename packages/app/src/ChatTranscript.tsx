@@ -49,13 +49,12 @@ type PathReferences = { byToken: ReturnType<typeof chatPathReferences>["byToken"
 type MarkdownFileLinks = { path: string; open(target: ChatFileTarget): void };
 type FileOpener = ((path: string) => void) | MarkdownFileLinks | undefined;
 
-function fileLinkAction(openFile: FileOpener, href: string, desktop?: boolean) {
+function fileLinkAction(openFile: FileOpener, href: string) {
   if (!openFile || !href) return;
   if (typeof openFile === "object") {
     const target = markdownFileTarget(openFile.path, href);
     return target && (() => openFile.open(target));
   }
-  if (!desktop) return () => openFile(href);
   const target = parseChatFileLink(href);
   return target && (() => openFile(chatFileRequestPath(target)));
 }
@@ -68,7 +67,7 @@ function inline(tokens: Token[], openFile: FileOpener, nativeFontSize?: number,
   function link(key: string | number, destination: string, label: ReactNode, imageLabel?: string) {
     const media = showMedia && chatMedia(destination, imageLabel, imageLabel !== undefined);
     const web = isChatWebLink(destination);
-    const file = !web && fileLinkAction(openFile, destination, desktop);
+    const file = !web && fileLinkAction(openFile, destination);
     if (!web && !file && !media) return <Fragment key={key}>{label}</Fragment>;
     const direct = () => {
       if (media) showMedia?.(media);
@@ -352,7 +351,9 @@ export function MarkdownTabs({ source, select }: { source: boolean; select(sourc
   </View>;
 }
 
-export function AttachmentPreview({ attachment, close, links }: { attachment: ChatAttachment; close(): void; links?: MarkdownFileLinks }) {
+export function AttachmentPreview({ attachment, close, links, actions }: {
+  attachment: ChatAttachment; close(): void; links?: MarkdownFileLinks; actions?: ReactNode;
+}) {
   const [source, setSource] = useState<ChatAttachment>();
   const markdown = attachment.kind === "text" && isMarkdownFile(attachment.name);
   const tabs = markdown && <MarkdownTabs source={source === attachment} select={(raw) => setSource(raw ? attachment : undefined)} />;
@@ -367,6 +368,7 @@ export function AttachmentPreview({ attachment, close, links }: { attachment: Ch
           <ComposerIcon name="copy" size={15} /><Text style={styles.attachmentLabel}>复制</Text>
         </Pressable>
       </View>
+      {actions}
       <ScrollView key={document ? "preview" : "source"} contentContainerStyle={styles.selectBody}>
         {document || <Text selectable style={styles.attachmentText}>{text}</Text>}
       </ScrollView>

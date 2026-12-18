@@ -6,7 +6,7 @@ import { chatSelectionAtPoint, quotableChatSelection, readChatSelection } from "
 import { copyChatText, copyDesktopChatCode } from "./chatWorkspaceClipboard";
 import { ComposerIcon, ProviderIcon } from "./ComposerIcons";
 import { desktopBridge } from "./connectionStorage";
-import { chatFileRequestPath, chatWorkspaceFilePath, parseChatFileLink, resolveChatFilePath, type ChatFileTarget } from "./desktopChatFileLink";
+import { chatFileRequestPath, chatWorkspaceFilePath, isHtmlReport, parseChatFileLink, resolveChatFilePath, type ChatFileTarget } from "./desktopChatFileLink";
 import type { ChatFileLookup } from "./desktopChatFileLookup";
 import { useChatLinkPreviews, useChatLinksInApp } from "./chatDisplayPreferences";
 import { DesktopChatLinkPreview, type LoadGitHubPreview, type LoadLinkPreview } from "./DesktopChatLinkPreview";
@@ -165,14 +165,20 @@ export function DesktopChatContextMenu({ enabled, active = true, children, openF
     const workspaceRoot = !!cwd && chatWorkspaceFilePath(file.path, cwd, true)?.path === "";
     const folder = workspaceRoot || /[/\\]$/u.test(file.path);
     const openNative = nativeFileAction && (() => nativeFileAction("open", file));
+    const external = !!cwd && !chatWorkspaceFilePath(file.path, cwd, true);
+    const report = isHtmlReport(file.path);
+    const openExternal = external && !report && !folder;
     const openEditor = () => nativeFileAction ? nativeFileAction("prefer-editor", file)
       : openLinkedFile ? openLinkedFile(file) : openFile(chatFileRequestPath(file));
     const revealLabel = mac ? "在 Finder 中显示" : /Windows/u.test(navigator.userAgent) ? "在文件资源管理器中显示" : "在文件管理器中显示";
     return {
       destination: chatFileRequestPath({ ...file, path }), copy: path, copyLabel: "复制路径",
       action: folder && openNative ? { label: "打开文件夹", icon: "folder", shortcut, run: openNative }
+        : report ? { label: "内置浏览器预览", icon: "file", shortcut, run: () => openFile(file.path) }
+        : openExternal && openNative ? { label: "用默认应用打开", icon: "external", shortcut, run: openNative }
+        : openExternal && remoteFileAction ? { label: "下载并使用默认应用打开", icon: "external", shortcut, run: () => remoteFileAction("download-open", file) }
         : { label: "打开文件", icon: "file", shortcut, run: openEditor },
-      alternate: !folder && openNative ? { label: "用默认应用打开", icon: "external",
+      alternate: openExternal ? undefined : !folder && openNative ? { label: "用默认应用打开", icon: "external",
         shortcut: "Shift+" + shortcut, run: openNative }
         : !folder && remoteFileAction ? { label: "下载并使用默认应用打开", icon: "external",
           shortcut: "Shift+" + shortcut, run: () => remoteFileAction("download-open", file) } : undefined,

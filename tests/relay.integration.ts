@@ -161,8 +161,9 @@ test.skipIf(!process.env.AGENTBOARD2_TEST_RELAY_GROUPS)(
 );
 
 test("multiplexes large encrypted pages and isolates concurrent media reads", async () => {
-  const home = mkdtempSync(join(tmpdir(), "agentboard2-mux-"));
-  const path = join(home, "project");
+  const root = mkdtempSync(join(tmpdir(), "agentboard2-mux-"));
+  const home = join(root, "daemon");
+  const path = join(root, "project");
   mkdirSync(path);
   writeFileSync(join(path, "sample.txt"), "sample");
   const makeSocket = (url: string) => new WebSocket(url) as unknown as globalThis.WebSocket;
@@ -176,12 +177,15 @@ test("multiplexes large encrypted pages and isolates concurrent media reads", as
     const { id: taskId } = await client.call("chat.create", { projectId: project.id, providerId: "codex" });
     client.close();
     await daemon.close();
+    const report = join(root, "测试 report.html").replaceAll("\\", "/");
+    const contents = Buffer.alloc(987654, "abcdefg");
+    writeFileSync(report, contents);
     const db = new DatabaseSync(join(home, "board.db"));
     try {
       const insert = db.prepare("INSERT OR REPLACE INTO messages (task_id, sequence, data) VALUES (?, ?, ?)");
       for (let i = 0; i < 80; i++) {
         insert.run(taskId, i, JSON.stringify({ id: String(i), role: "assistant", at: new Date().toISOString(),
-          text: "a".repeat(i < 40 ? 22250 : 8650) }));
+          text: "a".repeat(i < 40 ? 22250 : 8650) + (i === 0 ? "\n\n[报告](<" + report + ">)" : "") }));
       }
     } finally { db.close(); }
     daemon = await startDaemon({ home, port: 0, relay: process.env.AGENTBOARD2_TEST_RELAY! });
@@ -241,6 +245,21 @@ test("multiplexes large encrypted pages and isolates concurrent media reads", as
     for (const file of await Promise.all([download(), download()])) {
       expect(Buffer.from(file.data, "base64").toString()).toBe("sample");
     }
+    const blocks: Buffer[] = [];
+    let revision: string | undefined;
+    for (let offset = 0; offset < contents.length;) {
+      const chunk = await client.call("chat.workspace.download", { taskId, path: report, offset, revision });
+      expect(chunk.offset).toBe(offset);
+      expect(chunk.bytes).toBeGreaterThan(0);
+      blocks.push(Buffer.from(chunk.data, "base64"));
+      offset += chunk.bytes;
+      revision = chunk.revision;
+    }
+    expect(blocks.length).toBeGreaterThan(1);
+    expect(Buffer.concat(blocks).equals(contents)).toBe(true);
+    await expect(client.call("chat.workspace.download", { taskId, path: join(home, "board.db"), offset: 0 }))
+      .rejects.toThrow("Agent");
+    await expect(client.call("chat.workspace.nativePath", { taskId, path: report })).rejects.toThrow("本机");
     expect(sockets).toBe(2);
     media = new BoardClient(connection, {}, makeSocket, undefined, "media");
     await media.connect();
@@ -249,6 +268,6 @@ test("multiplexes large encrypted pages and isolates concurrent media reads", as
     client.close();
     media?.close();
     await daemon.close();
-    rmSync(home, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
+    rmSync(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
   }
 }, 120_000);
