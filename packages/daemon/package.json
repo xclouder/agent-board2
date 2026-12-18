@@ -1,6 +1,6 @@
 {
   "name": "@agentboard2/daemon",
-  "version": "0.0.17",
+  "version": "0.0.18",
   "private": true,
   "type": "module",
   "exports": {
@@ -10,9 +10,9 @@
     }
   },
   "dependencies": {
-    "@agentboard2/protocol": "0.0.17",
-    "@agentboard2/providers": "0.0.17",
-    "@agentboard2/relay-wire": "0.0.17",
+    "@agentboard2/protocol": "0.0.18",
+    "@agentboard2/providers": "0.0.18",
+    "@agentboard2/relay-wire": "0.0.18",
     "@vscode/ripgrep-universal": "1.18.0",
     "cross-spawn": "^7.0.6",
     "koffi": "3.4.1",
