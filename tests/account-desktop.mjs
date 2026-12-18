@@ -15,9 +15,9 @@ const root = mkdtempSync(join(tmpdir(), "ab2-account-ui-"));
 const home = join(root, "home");
 mkdirSync(home);
 writeFileSync(join(home, "settings.json"), JSON.stringify({ name: "工作站 A", port: 0 }));
-const relay = await teamRelay(),
-  bootstrap = randomUUID();
-const server = accountServer({ file: join(root, "accounts.db"), bootstrap, relay: relay.url });
+const relay = await teamRelay();
+let bootstrap;
+const server = accountServer({ file: join(root, "accounts.db"), onBootstrap: result=>{bootstrap=result.credential}, relay: relay.url });
 server.listen(0, "127.0.0.1");
 await once(server, "listening");
 let app, page, remote;
@@ -41,6 +41,8 @@ try {
   await fill("账号服务器地址", "http://127.0.0.1:" + server.address().port);
   await shot("account-server");
   await button("检测并继续").click();
+  await page.getByText("首次部署 · 创建管理员",{exact:true}).waitFor();
+  await shot("bootstrap-admin");
   await fill("用户名", "Damon");
   await fill("邮箱", "damon@example.com");
   const password = randomUUID();

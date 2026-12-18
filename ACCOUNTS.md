@@ -16,11 +16,37 @@
 export AB2_ACCOUNT_DB=/var/lib/agentboard2/accounts.db
 export AB2_RELAY_URL=wss://ab.example.com
 export AB2_REGISTRATION=invite
-# 首次启动，从密钥管理器注入 AB2_BOOTSTRAP，至少 24 个随机字符。
 node account-server.mjs
 ```
 
-默认监听 127.0.0.1:4080，使用 `AB2_ACCOUNT_BIND` 和 `AB2_ACCOUNT_PORT` 覆盖。首次注册需要初始化凭证，成功后该账号成为管理员，后续重启可移除该环境变量。注册策略为 `invite`（默认）、`open` 或 `closed`（停止新注册）。邀请注册时管理员在「登录设备」生成一次性邀请码。邮箱用作登录名，不验证邮箱归属，请线下核对授权对象。建议私有部署保留邀请注册。
+默认监听 127.0.0.1:4080，使用 `AB2_ACCOUNT_BIND` 和 `AB2_ACCOUNT_PORT` 覆盖。首次注册成功后该账号成为管理员。邮箱仅用作登录名，当前不验证邮箱归属。
+
+### 初始化首个管理员
+
+空库首次启动会生成 30 分钟有效的一次性初始化凭证，数据库仅保存摘要与到期时间。前台运行时只在交互终端显示一次。打开客户端「账号与主机」，填写账号服务的 HTTPS 地址，选择「检测并继续」，填入管理员资料、密码、初始化凭证，创建账号并保存恢复密钥。
+
+- 后台进程不会将自动凭证输出到重定向日志。请在服务器交互终端执行下方的 `admin bootstrap` 重新签发。容器环境可以用 `docker exec -it` 进入容器执行。
+- 兼容首次启动前从密钥管理器注入的 `AB2_BOOTSTRAP`（至少 24 个随机字符，首尾无空白），同样有效 30 分钟。服务不会打印手动配置的凭证。初始化后可以移除此环境变量。
+- 重启不会重发、续期或修改凭证。数据库中已有用户时不能重新签发。初始化凭证与普通注册邀请码、组织邀请码分开使用。
+
+### 本机管理员命令
+
+使用账号服务的系统用户，确保 `AB2_ACCOUNT_DB` 指向同一个账号数据库。管理命令直接操作 SQLite，服务运行时即可执行。请限制账号数据库及目录的访问权限。执行重置前核对数据库和管理员邮箱。
+
+```sh
+node account-server.mjs admin status
+node account-server.mjs admin bootstrap
+node account-server.mjs admin registration
+node account-server.mjs admin registration invite
+node account-server.mjs admin reset-admin admin@example.com --confirm
+```
+
+- `status` 查看初始化状态和注册策略，不回显任何凭证。`bootstrap` 立即作废旧凭证并生成新的 30 分钟凭证。
+- `registration` 接受 `invite`（邀请）、`open`（开放）、`closed`（禁止注册）。修改即时生效并持久保存。使用 `default` 取消覆盖，恢复服务启动时的 `AB2_REGISTRATION`，未设置时为 `invite`。邀请注册由管理员在「登录设备」生成一次性邀请码。
+- `reset-admin` 仅针对已有管理员，生成新的随机密码和恢复密钥，同时撤销该账号全部会话、关联连接票据及未用的登录验证码。个人空间、已绑定的主机、团队和组织数据保留。重置后用新密码及新恢复密钥登录。
+- `bootstrap` 和 `reset-admin` 默认要求交互终端。也可附加 `--output <新文件>` 写入受保护的目录，拒绝覆盖。输出含明文凭证，请存入密码管理器后及时移除文件。文件写入失败会回滚此次变更。
+
+### 反向代理
 
 同域部署的 Caddy 示例，假设 Relay 在本机 4000 端口。若已有设备组，请保留其代理规则。
 

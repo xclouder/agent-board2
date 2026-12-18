@@ -214,6 +214,10 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                   更换服务器
                 </Button>
               </View>
+              {info.registration==="bootstrap"&&<View style={s.box}>
+                <Text style={s.title}>首次部署 · 创建管理员</Text>
+                <Text style={s.note}>请使用部署者提供的管理员初始化凭证。{info.bootstrapExpiresAt?"有效至 "+new Date(info.bootstrapExpiresAt).toLocaleString()+"。":""}凭证遗失或过期时，请部署者在服务器上执行 admin bootstrap 重新签发。</Text>
+              </View>}
               {register && <Field label="用户名" value={name} onChange={setName} />}
               <Field label="邮箱" value={email} onChange={setEmail} />
               <Field label="密码" value={password} onChange={setPass} secret placeholder="至少 12 位" />

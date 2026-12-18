@@ -932,7 +932,7 @@ export interface AccountHostStatus {
   bound:boolean; name:string; server?:string; email?:string; code?:string; expires?:number; backup?:string;
   online?:boolean; sync?:boolean; issue?:string; id?:string; fingerprint?:string; synced?:number;
 }
-export interface AccountInfo { service:"agentboard2"; relay:string; registration:"bootstrap"|"open"|"invite"|"closed" }
+export interface AccountInfo { bootstrapExpiresAt?:number; service:"agentboard2"; relay:string; registration:"bootstrap"|"open"|"invite"|"closed" }
 export const personalWorkspace=z.object({id:z.string().uuid(),email:z.string().email(),kind:z.literal("personal")});
 export type PersonalWorkspace=z.infer<typeof personalWorkspace>;
 export const orgSource=sourceConfig.pick({scope:true,location:true,ref:true}).extend({

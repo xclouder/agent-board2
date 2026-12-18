@@ -1,5 +1,17 @@
 import { createServer } from "node:http";
-import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
+import {
+  administer,
+  bootstrapMessage,
+  hash,
+  initialize,
+  key,
+  secret,
+  settings,
+  transaction,
+  usage,
+  type Policy,
+} from "./account-admin.js";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
@@ -14,8 +26,6 @@ import {
   type AccountDirectory,
 } from "@agentboard2/protocol";
 
-const hash = (s: string) => createHash("sha256").update(s).digest("hex");
-const secret = () => randomBytes(32).toString("base64url");
 const code = () => randomBytes(6).toString("hex").toUpperCase();
 const minute = 60000;
 class Failure extends Error {
@@ -29,14 +39,13 @@ class Failure extends Error {
 function deny(message = "未授权", status = 403): never {
   throw new Failure(message, status);
 }
-function key(password: string, salt: string) {
-  return new Promise<Buffer>((ok, fail) =>
-    scrypt(password, salt, 64, { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 }, (err, out) =>
-      err ? fail(err) : ok(out),
-    ),
-  );
-}
-type Options = { file: string; relay: string; bootstrap?: string; registration?: "open" | "invite" | "closed" };
+type Options = {
+  file: string;
+  relay: string;
+  bootstrap?: string;
+  registration?: Policy;
+  onBootstrap?: (value: { credential: string; expires: number }) => void;
+};
 export function accountServer(options: Options) {
   if (!accountOrigin.safeParse(options.relay.replace(/^ws(s?):/, "http$1:")).success || !/^wss?:/.test(options.relay))
     throw Error("请配置安全的 AB2_RELAY_URL");
@@ -60,15 +69,23 @@ export function accountServer(options: Options) {
   const run = (sql: string, ...args: (string | number)[]) => db.prepare(sql).run(...args);
   const one = (sql: string, ...args: (string | number)[]) => db.prepare(sql).get(...args);
   const all = (sql: string, ...args: (string | number)[]) => db.prepare(sql).all(...args);
-  const info = (): AccountInfo => ({
-    service: "agentboard2",
-    relay: options.relay,
-    registration: one("SELECT 1 FROM users") ? (options.registration ?? "invite") : "bootstrap",
-  });
-  if (info().registration === "bootstrap" && (!options.bootstrap || options.bootstrap.length < 24)) {
+  let issued: ReturnType<typeof initialize>;
+  try {
+    issued = initialize(db, options.registration, options.bootstrap);
+  } catch (error) {
     db.close();
-    throw Error("首次部署需要至少 24 字符的 AB2_BOOTSTRAP");
+    throw error;
   }
+  const info = (): AccountInfo => {
+    const { policy, expires } = settings(db);
+    return {
+      service: "agentboard2",
+      relay: options.relay,
+      ...(one("SELECT 1 FROM users")
+        ? { registration: policy }
+        : { registration: "bootstrap" as const, bootstrapExpiresAt: expires }),
+    };
+  };
   let running = 0;
   const attempts = new Map<string, number>();
   const throttle = (id: string, max: number) => {
@@ -107,40 +124,58 @@ export function accountServer(options: Options) {
       const salt = String(user?.salt ?? secret());
       running++;
       const result = await key(pass, salt).finally(() => running--);
-      let recovery;
-      const proof = String(input.proof ?? "").trim();
-      if (action === "register") {
-        const name = field("name", 80);
-        const mode = info().registration;
-        if (mode === "bootstrap" && proof !== options.bootstrap) deny("需要管理员初始化凭证");
-        if (mode === "closed" || (mode === "invite" && !consume("invite", proof))) deny("未开放注册或邀请码无效");
-        if (one("SELECT email FROM users WHERE email=?", email)) deny("该邮箱已注册");
-        recovery = secret();
+      // Re-read state after the async password derivation, serialized with local admin commands.
+      return transaction(db, () => {
+        let recovery;
+        const proof = String(input.proof ?? "").trim();
+        if (action === "register") {
+          const name = field("name", 80);
+          const mode = info().registration;
+          if (mode === "bootstrap") {
+            if (
+              !run(
+                "UPDATE account_settings SET digest=NULL,expires=NULL WHERE id=1 AND digest=? AND expires>?",
+                hash(proof),
+                Date.now(),
+              ).changes
+            )
+              deny("管理员初始化凭证无效或已过期，请向部署者获取最新凭证");
+          }
+          if (mode === "open" && proof) deny("注册方式已变更，请重新检测服务器");
+          if (mode === "closed" || (mode === "invite" && !consume("invite", proof))) deny("未开放注册或邀请码无效");
+          if (one("SELECT email FROM users WHERE email=?", email)) deny("该邮箱已注册");
+          recovery = secret();
+          run(
+            "INSERT INTO users(email,name,salt,password,recovery,admin) VALUES(?,?,?,?,?,?)",
+            email,
+            name,
+            salt,
+            result.toString("hex"),
+            hash(recovery),
+            Number(mode === "bootstrap"),
+          );
+        } else {
+          if (
+            !user ||
+            !one("SELECT 1 FROM users WHERE email=? AND salt=?", email, salt) ||
+            !timingSafeEqual(result, Buffer.from(String(user.password), "hex"))
+          )
+            deny("邮箱或密码错误");
+          if (hash(proof) !== user.recovery && !consume("login:" + email, proof))
+            deny("需要已登录设备生成的验证码或恢复密钥");
+        }
+        const session = secret();
         run(
-          "INSERT INTO users(email,name,salt,password,recovery,admin) VALUES(?,?,?,?,?,?)",
+          "INSERT INTO sessions VALUES(?,?,?,?,?,?)",
+          randomUUID(),
           email,
-          name,
-          salt,
-          result.toString("hex"),
-          hash(recovery),
-          Number(mode === "bootstrap"),
+          hash(session),
+          device,
+          Date.now(),
+          Date.now() + 30 * 1440 * minute,
         );
-      } else {
-        if (!user || !timingSafeEqual(result, Buffer.from(String(user.password), "hex"))) deny("邮箱或密码错误");
-        if (hash(proof) !== user.recovery && !consume("login:" + email, proof))
-          deny("需要已登录设备生成的验证码或恢复密钥");
-      }
-      const session = secret();
-      run(
-        "INSERT INTO sessions VALUES(?,?,?,?,?,?)",
-        randomUUID(),
-        email,
-        hash(session),
-        device,
-        Date.now(),
-        Date.now() + 30 * 1440 * minute,
-      );
-      return { token: session, recovery };
+        return { token: session, recovery };
+      });
     }
     if (action === "begin") {
       throttle("begin", 40);
@@ -531,6 +566,19 @@ export function accountServer(options: Options) {
       res.end(JSON.stringify({ error: e instanceof Failure ? e.message : "请求失败" }));
     }
   });
+  server.once("listening", () => {
+    if (info().registration === "bootstrap") {
+      if (issued && !options.bootstrap) {
+        if (options.onBootstrap) options.onBootstrap(issued);
+        else if (process.stdout.isTTY) console.log(bootstrapMessage(issued));
+        else
+          console.log(
+            "等待首个管理员。为避免凭证进入日志，请在服务器交互终端运行 node account-server.mjs admin bootstrap。",
+          );
+      } else console.log("等待首个管理员。凭证遗失或过期时，请在服务器上运行 admin bootstrap。");
+    }
+    issued = undefined;
+  });
   server.once("close", () => {
     clearInterval(clean);
     db.close();
@@ -540,13 +588,26 @@ export function accountServer(options: Options) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   process.umask(0o077);
   const env = process.env;
-  const server = accountServer({
-    file: resolve(env.AB2_ACCOUNT_DB ?? "accounts.db"),
-    bootstrap: env.AB2_BOOTSTRAP,
-    registration: env.AB2_REGISTRATION as Options["registration"],
-    relay: env.AB2_RELAY_URL ?? "",
-  });
-  server.listen(Number(env.AB2_ACCOUNT_PORT ?? 4080), env.AB2_ACCOUNT_BIND ?? "127.0.0.1", () =>
-    console.log("AgentBoard2 account service listening"),
-  );
+  const file = resolve(env.AB2_ACCOUNT_DB ?? "accounts.db");
+  const [command, ...args] = process.argv.slice(2);
+  try {
+    if (command === "--help" || command === "help" || (command === "admin" && (!args.length || args[0] === "--help")))
+      console.log(usage);
+    else if (command === "admin") console.log(await administer(file, args));
+    else {
+      if ((command && command !== "serve") || args.length) throw Error(usage);
+      const server = accountServer({
+        file,
+        bootstrap: env.AB2_BOOTSTRAP,
+        registration: env.AB2_REGISTRATION as Policy | undefined,
+        relay: env.AB2_RELAY_URL ?? "",
+      });
+      server.listen(Number(env.AB2_ACCOUNT_PORT ?? 4080), env.AB2_ACCOUNT_BIND ?? "127.0.0.1", () =>
+        console.log("AgentBoard2 account service listening"),
+      );
+    }
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "操作失败");
+    process.exitCode = 1;
+  }
 }
