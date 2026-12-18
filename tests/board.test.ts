@@ -2683,7 +2683,7 @@ test("team library pins Git packages, migrates roles and keeps running objective
   const git = (...args:string[])=>execFileSync("git",args,{cwd:location,stdio:"pipe"});
   git("init","-b","main");
   const publish=(version:string)=>{
-    writeFileSync(join(location,"SKILL.md"),"# Example "+version);
+    writeFileSync(join(location,"SKILL.md"),"---\nname: demo\ndescription: Example\n---\n# Example "+version);
     writeFileSync(join(location,"skill.json"),JSON.stringify({name:"@test/demo",version}));
     git("add",".");
     git("-c","user.name=test","-c","user.email=test@example.org","commit","-m",version);
@@ -2741,3 +2741,44 @@ test("team library detects local changes, missing dependencies, and conflicting 
   expect((await client.call("team.previewRole",{role})).warnings).toHaveLength(1);
   await expect(client.call("team.manage",{revision:1,change:{op:"role",role:{...role,servers:[server,server]}}})).rejects.toThrow();
 });
+
+test("role skills are native on first turn and require independently approved checks before review", async () => {
+  const client = await connect((await start()).connection.direct);
+  const path = scratch(), location = scratch(), providerId = "codex";
+  const project = await client.call("project.add", { path });
+  await client.call("provider.set", {providerId, config:{command:process.execPath,args:[fixture,providerId],env:{FIXTURE_TASK_OPTIONS:"1"}}});
+  writeFileSync(join(location,"SKILL.md"),"---\nname: native-demo\ndescription: Fixture\n---\n# Example");
+  let db = await client.call("team.manage",{revision:0,change:{op:"sync",source:{scope:"test",kind:"local",location}}});
+  const src = db.sources[0], { name, digest } = src.packages[0];
+  db = await client.call("team.manage",{revision:db.revision,change:{op:"select",sourceId:src.id,name,digest}});
+  const check = JSON.stringify([process.execPath,"check.cjs"]);
+  db = await client.call("team.manage",{revision:db.revision,change:{op:"role",role:{
+    name:"Developer",providerId,persona:"Be precise",manual:true,mode:"inherit",servers:[],
+    skills:[{name,range:"latest",optional:false,invocation:"verify",check}]
+  }}});
+  const {id:taskId} = await client.call("team.roleTask",{roleId:db.roles[0].id,projectId:project.id,title:"Role",description:"Role submission"});
+  const permission = async () => (await client.call("task.get",{taskId})).task.permission;
+  const approve = async (optionId:string) => {
+    await expect.poll(permission,{timeout:8000}).toMatchObject({context:{detail:check}});
+    await client.call("task.permission",{taskId,permissionId:(await permission())!.id,optionId});
+  };
+  const input = () => JSON.parse(readFileSync(join(path,".task-options"),"utf8")).input;
+  writeFileSync(join(path,"check.cjs"),'require("fs").writeFileSync("ran","1");process.exit(3)');
+  await client.call("task.start",{taskId});
+  await approve("deny");
+  expect((await waitTask(client,taskId,"running")).task.error).toContain("未获批准");
+  expect(existsSync(join(path,"ran"))).toBe(false);
+  expect(input()[1]).toMatchObject({type:"skill",name:"native-demo",path:expect.stringContaining(digest)});
+  expect(input()[0].text).not.toContain("capability-store");
+  expect(input()[0].text).toContain("$native-demo");
+  await client.call("task.message",{taskId,text:"Role submission"});
+  await approve("run");
+  expect((await waitTask(client,taskId,"running")).task.error).toContain("退出码 3");
+  expect(input()).toHaveLength(1);
+  await expect(client.call("task.finish",{taskId,fromWaiting:true})).rejects.toThrow("强制验收");
+  writeFileSync(join(path,"check.cjs"),"process.exit(0)");
+  await client.call("task.message",{taskId,text:"Role submission"});
+  await approve("run");
+  expect((await waitTask(client,taskId,"review")).messages.some(m=>m.text.includes("验收通过"))).toBe(true);
+  await client.call("task.finish",{taskId});
+},30000);

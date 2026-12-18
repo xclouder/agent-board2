@@ -1,4 +1,5 @@
-import { LibraryService, rolePrompt } from "./library.js";
+import { roleChecks, runCheck } from "./role-checks.js";
+import { LibraryService, rolePrompt, roleSkills } from "./library.js";
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
@@ -150,6 +151,7 @@ interface ActiveRun {
   updateTimer?: ReturnType<typeof setTimeout>;
   cancelled?: boolean;
   settling?: boolean;
+  checking?: AbortController;
   cancelTimer?: ReturnType<typeof setTimeout>;
   permission?: {
     detail: PermissionRequest;
@@ -2581,6 +2583,8 @@ export class Board {
         row.sessionOpenedEpoch = row.epoch = (row.epoch ?? 0) + 1;
         if (task.forkedFrom) task.forkedFrom.inheritedMessages = 0;
         delete row.sessionId;
+        delete row.roleSkillsStarted;
+        delete row.roleChecksPassed;
         delete row.sessionFromHistory;
         delete row.sessionTransport;
         delete row.sessionAccountId;
@@ -2807,7 +2811,7 @@ export class Board {
     const key = `${taskId}/${draft.id}`;
     const inFlight = this.queueSending.get(key);
     if (inFlight) return inFlight.result;
-    if (!run || run.cancelled || run.settling || run.permission || !session?.steer || run.command) throw new Error("当前轮次无法接收插话");
+    if (!run || run.cancelled || run.settling || run.checking || run.permission || !session?.steer || run.command) throw new Error("当前轮次无法接收插话");
     const result = (async () => {
       const nativeTurnId = await session.steer!(draft.text, draft.attachments ?? [], draft.id);
       this.change(taskId, (row) => {
@@ -2831,6 +2835,7 @@ export class Board {
     const run = this.active.get(taskId);
     if (!run || run.cancelled || run.settling || (expectedTurn !== undefined && run.id !== expectedTurn)) return this.visibleTask(entry);
     run.cancelled = true;
+    run.checking?.abort();
     run.permission?.reject(new Error("本轮已停止"));
     delete run.permission;
     const session = this.sessions.get(taskId);
@@ -2847,7 +2852,8 @@ export class Board {
   }
 
   finish({ taskId, fromWaiting }: Params<"task.finish">): Task {
-    const { task, queued, pendingRewind } = this.entry(taskId);
+    const { task, queued, pendingRewind, roleLock, roleChecksPassed } = this.entry(taskId);
+    if (roleChecks(roleLock).length && !roleChecksPassed) throw Error("角色强制验收尚未通过，请重新提交");
     if (task.kind === "chat" || task.stage !== (fromWaiting ? "running" : "review") || task.active) {
       throw new Error(fromWaiting ? "只能手动验收等待继续的任务" : "只能验收待审核的任务");
     }
@@ -2974,6 +2980,7 @@ export class Board {
       }
       task.providerId = providerId;
       task.stage = "running";
+      if (!command) delete row.roleChecksPassed;
       task.active = true;
       delete task.error;
       if (task.kind === "chat" && row.autoChatTitle !== false && task.title === "新对话" && messages.every(({ timeline }) => timeline?.kind === "context-clear")) {
@@ -3097,7 +3104,10 @@ export class Board {
           !session.controls?.().options.some(o => ["thought_level", "effort", "reasoning_effort", "reasoning"].includes(o.id) &&
             o.current === selected.effort)) throw new Error("该模型不支持指定的推理强度");
       const roleContext = entry.roleLock && !compact ? rolePrompt(this.home,entry.roleLock) : "";
-      const text = await session.run(roleContext ? roleContext + "\n\n" + firstPrompt : firstPrompt, {
+      const codexRole = plugin.id === "codex" && !!roleContext;
+      const text = await session.run(!codexRole && roleContext ? roleContext + "\n\n" + firstPrompt : firstPrompt, {
+        roleContext: codexRole ? roleContext : undefined,
+        firstRoleTurn: !entry.roleSkillsStarted,
         command,
         tokens: (usage, mode) => {
           if (!entry.teamId || this.active.get(taskId) !== run || this.stopping ||
@@ -3120,7 +3130,9 @@ export class Board {
         started: (nativeTurnId) => {
           run.nativeTurnId = nativeTurnId;
           let promptIndex: number | undefined;
-          this.change(taskId, ({ messages }) => {
+          this.change(taskId, (row) => {
+            if (codexRole && !compact) row.roleSkillsStarted = true;
+            const { messages } = row;
             const index = messages.findLastIndex(({ id }) => id === promptId);
             if (index >= 0) {
               messages[index].nativeTurnId = nativeTurnId;
@@ -3215,16 +3227,40 @@ export class Board {
           else updateLateWorkers({ ...row, nativeTurnId: run.nativeTurnId });
         },
       }, attachments);
+      const lines = text.trimEnd().split(/\r?\n/u);
+      const hasMarker = entry.task.kind !== "chat" && lines.at(-1)?.trim() === marker;
+      const summary = (hasMarker ? lines.slice(0, -1).join("\n") : text).trim();
+      const checks = roleChecks(entry.roleLock);
+      const shouldCheck = checks.length && !compact && !run.cancelled && !!summary && (hasMarker || restoreReview);
+      if (shouldCheck) {
+        run.checking = new AbortController();
+        for (const {name,args} of checks) {
+          if (this.stopping || run.cancelled) throw Error("已取消验收");
+          const cwd = entry.task.cwd;
+          const answer = await ask("角色强制验收 · " + name + "（在主机上执行，不经过执行器沙箱）", [
+            {id:"deny",label:"拒绝",approvalKind:"reject_once"},
+            {id:"run",label:"运行一次",approvalKind:"allow_once"},
+          ],"permission",false,{action:"command",detail:JSON.stringify(args),cwd});
+          if (answer !== "run") throw Error(name + " 验收未获批准，未提交");
+          this.validateWorkspace(entry.task);
+          const timeout = AbortSignal.timeout(600000);
+          try {
+            await runCheck(args,cwd,AbortSignal.any([timeout,this.lifetime.signal,run.checking.signal]));
+          } catch (error) {
+            throw Error(name + " 验收失败，请修复后重新提交。" + (timeout.aborted ? "超过 10 分钟" : (error as Error).message));
+          }
+          const passed = message("system",name + " 验收通过，退出码 0");
+          run.timeline.set(passed.id,passed);
+        }
+      }
       run.settling = true;
       const endedAt = now();
       await this.settleSteering(taskId);
       if (this.stopping) return;
-      const lines = text.trimEnd().split(/\r?\n/u);
-      const hasMarker = entry.task.kind !== "chat" && lines.at(-1)?.trim() === marker;
-      const summary = (hasMarker ? lines.slice(0, -1).join("\n") : text).trim();
       submitted = !run.cancelled && hasMarker && !!summary;
       this.change(taskId, (row) => {
         const { task, messages } = row;
+        if (shouldCheck && !run.cancelled) row.roleChecksPassed = true;
         messages.push(...settledTimeline(Boolean(run.cancelled)));
         if (summary) {
           const draft = run.draft ?? message("assistant", "");
@@ -3329,6 +3365,10 @@ export class Board {
         this.copyCodexThread(entry.sessionId, this.accounts.profile(plugin, entry.sessionAccountId), this.accounts.profile(plugin, accountId));
       }
       const launch = await this.prepareLaunch(plugin, provider, entry.task.cwd, accountId);
+      if (entry.roleLock) {
+        if (entry.roleLock.role.providerId !== plugin.id) throw Error("角色执行器与当前任务不匹配");
+        launch.roleSkills = roleSkills(this.home,entry.roleLock);
+      }
       if (entry.roleLock && entry.roleLock.role.mode !== "inherit") {
         if (plugin.id !== "codex") throw new Error("该执行器不支持角色 MCP 隔离");
         launch.roleMcp = { mode:entry.roleLock.role.mode, servers:entry.roleLock.servers };

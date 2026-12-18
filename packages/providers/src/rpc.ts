@@ -10,6 +10,7 @@ export function record(value: unknown): Record<string, unknown> {
 }
 
 export interface Launch {
+  roleSkills?: import("./role-skills.js").RoleSkills;
   roleMcp?: { mode: "only" | "extend"; servers: import("@agentboard2/protocol").RoleLock["servers"] };
   teamTools?: Array<{ type: "function"; name: string; description: string; inputSchema: unknown }>;
   command: string;

@@ -1,6 +1,7 @@
 import { useContext, useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
+import { skillCommand } from "@agentboard2/protocol";
 import type { Artifact, Catalog, Params, RoleConfig, Snapshot, SourceConfig } from "@agentboard2/protocol";
 import { SharedPicker, type TeamHost } from "./TeamSharing";
 import { TeamNavigation } from "./teamNavigation";
@@ -14,6 +15,7 @@ type Props = TeamHost & { client: BoardClient; snapshot: Snapshot; section: stri
 type Editor = Props & { db: Catalog; projectId: string; busy: boolean; save(c: Change, after?: () => void): void };
 const problem = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const size = (n: number) => (n / 1048576).toFixed(2) + " MB";
+const invocationLabels = { auto: "按需使用", first: "默认调用", verify: "强制验收" };
 const kinds = { local: "本地目录", git: "Git 仓库", codex: "Codex 全局", project: "当前工程" };
 const modes = { inherit: "继承执行器", only: "仅指定服务", extend: "继承并添加" };
 const owners = (db: Catalog, name: string) =>
@@ -623,7 +625,21 @@ function Health({
           .then((lock) => {
             if (!live) return;
             fail("");
-            set([...lock.packages.map((p) => p.name + "@" + p.version), ...lock.warnings].join("　") || "无需额外依赖");
+            set(
+              [
+                ...lock.packages.map(
+                  (p) =>
+                    p.name +
+                    "@" +
+                    p.version +
+                    (p.nativeName ? " · $" + p.nativeName : "") +
+                    (p.kind === "skill"
+                      ? " · " + invocationLabels[role.skills.find((r) => r.name === p.name)?.invocation ?? "auto"]
+                      : ""),
+                ),
+                ...lock.warnings,
+              ].join("　") || "无需额外依赖",
+            );
           })
           .catch((e) => {
             if (live) fail(problem(e));
@@ -635,7 +651,7 @@ function Health({
       clearTimeout(timer);
     };
   }, [client, role, projectId, revision]);
-  return error ? <ErrorText error={error} /> : <Text style={s.hint}>依赖预览　{result || "检查中…"}</Text>;
+  return error ? <ErrorText error={error} /> : <Text style={s.hint}>执行环境预览　{result || "检查中…"}</Text>;
 }
 
 export function RoleEditor({
@@ -650,6 +666,19 @@ export function RoleEditor({
   edit,
 }: Editor & { organization?: string; role: RoleConfig; edit(r?: RoleConfig): void }) {
   const change = (patch: Partial<RoleConfig>) => edit({ ...r, ...patch });
+  const native = r.providerId === "codex" && r.skillDelivery !== "prompt";
+  let invalid = "";
+  for (const ref of r.skills) {
+    if (!native && ref.invocation && ref.invocation !== "auto")
+      invalid = "请先将技能切换为按需使用，或恢复 Codex 原生模式";
+    if (ref.invocation === "verify") {
+      try {
+        skillCommand(ref.check);
+      } catch (e) {
+        invalid = problem(e);
+      }
+    }
+  }
   const approved = db.releases.filter(
     (pkg) =>
       !organization ||
@@ -703,6 +732,21 @@ export function RoleEditor({
             }
           />
         </View>
+        {r.providerId === "codex" && (
+          <View style={s.row}>
+            <Button kind={native ? "primary" : "secondary"} onPress={() => change({ skillDelivery: "native" })}>
+              原生加载
+            </Button>
+            <Button kind={!native ? "primary" : "secondary"} onPress={() => change({ skillDelivery: "prompt" })}>
+              提示词模式
+            </Button>
+          </View>
+        )}
+        <Text style={s.hint}>
+          {native
+            ? "启动时核对 Codex 技能目录。默认调用在首轮加载，强制验收还会在提交时检查结果。"
+            : "仅在提示词中提供文件路径，不保证模型读取。"}
+        </Text>
         <Text style={s.hint}>先在能力库批准引用。latest 跟随已批准版本，也可输入 ^2.0.0 或固定版本。</Text>
         {r.skills.map((ref, i) => {
           const patch = (values: Partial<typeof ref>) =>
@@ -711,9 +755,44 @@ export function RoleEditor({
             <View key={ref.name} style={s.sub}>
               <View style={s.row}>
                 <Text style={[s.body, s.flex]}>{ref.name}</Text>
-                <Button onPress={() => patch({ optional: !ref.optional })}>{ref.optional ? "可选" : "必需"}</Button>
+                <Button disabled={ref.invocation === "verify"} onPress={() => patch({ optional: !ref.optional })}>
+                  {ref.optional ? "可选" : "必需"}
+                </Button>
                 <Button onPress={() => change({ skills: r.skills.filter((v) => v !== ref) })}>解除引用</Button>
               </View>
+              {(native || (ref.invocation && ref.invocation !== "auto")) && (
+                <View style={s.row}>
+                  {(Object.keys(invocationLabels) as Array<keyof typeof invocationLabels>).map((invocation) => (
+                    <Button
+                      key={invocation}
+                      kind={(ref.invocation ?? "auto") === invocation ? "primary" : "secondary"}
+                      disabled={!native && invocation !== "auto"}
+                      onPress={() =>
+                        patch({
+                          invocation,
+                          optional: invocation === "verify" ? false : ref.optional,
+                          check: invocation === "verify" ? (ref.check ?? "") : undefined,
+                        })
+                      }
+                    >
+                      {invocationLabels[invocation]}
+                    </Button>
+                  ))}
+                </View>
+              )}
+              {ref.invocation === "verify" && (
+                <>
+                  <Field
+                    label="验收命令（JSON 参数数组）"
+                    value={ref.check ?? ""}
+                    placeholder={'["node","scripts/check.mjs"]'}
+                    onChange={(check) => patch({ check })}
+                  />
+                  <Text style={s.hint}>
+                    每次提交单独批准后在主机工程目录执行，限时 10 分钟。退出码须为 0。不要在共享配置中填写密钥。
+                  </Text>
+                </>
+              )}
               <Field label="版本范围" value={ref.range} onChange={(range) => patch({ range })} />
             </View>
           );
@@ -780,10 +859,14 @@ export function RoleEditor({
           </>
         )}
       </View>
-      <Health client={client} role={r} projectId={projectId} revision={db.revision} />
+      {invalid ? (
+        <ErrorText error={invalid} />
+      ) : (
+        <Health client={client} role={r} projectId={projectId} revision={db.revision} />
+      )}
       <View style={s.row}>
         <Button
-          disabled={busy || !r.name.trim()}
+          disabled={busy || !r.name.trim() || !!invalid}
           kind="primary"
           onPress={() =>
             save(

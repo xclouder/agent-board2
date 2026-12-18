@@ -1,3 +1,5 @@
+import { parse as yaml } from "yaml";
+import type { Launch } from "@agentboard2/providers";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { organizationReferences, authorizedSource } from "./organization-references.js";
 import { randomUUID } from "node:crypto";
@@ -36,23 +38,80 @@ function folder(home: string, hash: string) {
 
 function readPackage(root: string) {
   const files: Files = new Map();
+  let total = 0;
+  let entries = 0;
   function walk(dir: string) {
+    if (++entries > 20000 || dir.split("/").length > 17) throw Error("技能目录过大");
     const path = join(root, dir);
     if (lstatSync(path).isSymbolicLink()) throw new Error("缓存含符号链接");
     for (const item of readdirSync(path, { withFileTypes: true })) {
       const file = dir ? dir + "/" + item.name : item.name;
       if (item.isDirectory()) walk(file);
-      else if (item.isFile()) files.set(file, readFileSync(join(root, file)));
-      else throw new Error("缓存文件不受支持");
+      else if (item.isFile()) {
+        total += lstatSync(join(root, file)).size;
+        if (total > 32 * 1024 * 1024 || files.size >= 512) throw Error("技能文件超出包大小限制");
+        files.set(file, readFileSync(join(root, file)));
+      } else throw new Error("缓存文件不受支持");
     }
   }
   walk("");
   return files;
 }
 
+function skillName(dir: string, pkg: string): string {
+  const path = join(dir, "SKILL.md");
+  const stat = lstatSync(path);
+  if (!stat.isFile() || stat.size > 32 * 1024 * 1024 || lstatSync(dir).isSymbolicLink())
+    throw Error(pkg + " 无效的技能文件");
+  const front = readFileSync(path, "utf8").match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const meta = front && yaml(front[1], { maxAliasCount: 0, schema: "core" });
+  if (
+    typeof meta?.name !== "string" ||
+    !meta.name.trim() ||
+    typeof meta.description !== "string" ||
+    !meta.description.trim()
+  )
+    throw Error(pkg + " 需要 SKILL.md 中的 name 和 description 才能原生加载，请修复或选择提示词模式");
+  return meta.name.trim();
+}
+
+function nativeDelivery(lock: RoleLock) {
+  return lock.role.providerId === "codex" && lock.role.skillDelivery !== "prompt";
+}
+
+export function roleSkills(home: string, lock: RoleLock): Launch["roleSkills"] {
+  if (!nativeDelivery(lock)) return;
+  const items = lock.packages
+    .filter((p) => p.kind === "skill")
+    .map((p) => {
+      const dir = folder(home, p.digest);
+      const files = readPackage(dir);
+      if (digest(files) !== p.digest) throw Error(p.name + " 缓存已修改，请重新获取");
+      const name = skillName(dir, p.name);
+      if (p.nativeName && name !== p.nativeName) throw Error(p.name + " 技能名称已变化");
+      const ref = lock.role.skills.find((r) => r.name === p.name);
+      return {
+        name,
+        path: join(dir, "SKILL.md"),
+        digest: p.digest,
+        first: ref?.invocation === "first" || ref?.invocation === "verify",
+      };
+    });
+  return {
+    items,
+    matches(path, hash) {
+      try {
+        return digest(readPackage(dirname(path))) === hash;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
 export function rolePrompt(home: string, lock: RoleLock) {
   const skills = lock.packages
-    .filter((p) => p.kind === "skill")
+    .filter((p) => p.kind === "skill" && !nativeDelivery(lock))
     .map((p) => {
       const dir = folder(home, p.digest);
       if (!existsSync(dir) || digest(readPackage(dir)) !== p.digest)
@@ -66,6 +125,9 @@ export function rolePrompt(home: string, lock: RoleLock) {
       ? "执行前按需读取以下已锁定技能，使用其目录中的配套文件，勿修改技能目录。若无法读取请说明原因。\n" +
         skills.join("\n")
       : "",
+    ...lock.role.skills
+      .filter((r) => r.invocation === "verify")
+      .map((r) => "提交时主机将独立验收 " + r.name + "。无需代替主机执行该验收步骤。"),
     ...lock.warnings,
   ]
     .filter(Boolean)
@@ -404,6 +466,11 @@ export class LibraryService {
   }
   preview({ role: config, projectId, reference }: Params<"team.previewRole">): RoleLock {
     const db = this.db;
+    if (
+      (config.providerId !== "codex" || config.skillDelivery === "prompt") &&
+      config.skills.some((r) => r.invocation && r.invocation !== "auto")
+    )
+      throw Error("默认调用和强制验收需要 Codex 原生技能模式");
     const organization = reference ? this.refs?.references[reference] : undefined;
     if (reference?.startsWith("org:") && !organization) throw Error("组织角色已失效");
     const lock: RoleLock = {
@@ -457,7 +524,11 @@ export class LibraryService {
           if (current.missing || current.deprecated) lock.warnings.push(name + " 已下架或弃用，使用已批准版本");
           if (kind === "skill" && !existsSync(folder(this.home, pkg.digest))) throw new Error("缺少本机快照 " + name);
           const { version, digest, commit } = pkg;
-          lock.packages.push({ name, kind, version, digest, commit });
+          const nativeName =
+            kind === "skill" && nativeDelivery(lock) ? skillName(folder(this.home, digest), name) : undefined;
+          if (nativeName && lock.packages.some((p) => p.nativeName === nativeName && p.digest !== digest))
+            throw Error("角色内技能同名且内容不同，请保留一个版本：" + nativeName);
+          lock.packages.push({ name, kind, version, digest, commit, nativeName });
           active.add(name);
           try {
             for (const [dep, v] of Object.entries(pkg.dependencies)) resolve(dep, v, false, "skill");
@@ -496,6 +567,8 @@ export class LibraryService {
         });
       }
     }
+    if (lock.packages.some((p) => p.kind === "skill") && !nativeDelivery(lock))
+      lock.warnings.push("提示词模式仅提供技能文件路径，不保证加载");
     return lock;
   }
   plan(members: TeamMember[], projectId: string) {

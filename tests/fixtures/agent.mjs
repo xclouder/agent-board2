@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
+let roleSkills = [];
 const provider = process.argv[2];
 const codex = provider === "codex";
 const wire = codex ? {} : { jsonrpc: "2.0" };
@@ -110,7 +111,7 @@ function reply(prompt) {
     : prompt.startsWith("来自成员 2 的留言") ? `received\n${marker}`
     : provider === "antigravity" && prompt.startsWith("Verification fixture")
     ? "\n⚠ Verification Required\n"
-    : summary + (restored ? " [restored]" : "") + (/^(Submit|团队目标：Submit)/u.test(prompt) ? `\n${marker}` : "");
+    : summary + (restored ? " [restored]" : "") + ((/^(Submit|团队目标：Submit)/u.test(prompt) || prompt.includes("\nRole submission")) ? `\n${marker}` : "");
   const middle = Math.floor(result.length / 2);
   const chunks = [result.slice(0, middle), result.slice(middle)];
   if (codex) {
@@ -278,8 +279,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       } else respond(id, catalog);
       break;
     }
+    case "skills/extraRoots/set":
+      roleSkills = params.extraRoots.map(root => {
+        const path = join(root,"SKILL.md");
+        return {path,name:readFileSync(path,"utf8").match(/^name: (.+)$/m)[1],enabled:true};
+      });
+      respond(id,{});
+      break;
     case "skills/list":
-      respond(id, { data: [{ cwd: process.cwd(), skills: [{ name: "fixture-skill", path: join(process.cwd(), "SKILL.md") }] }] });
+      respond(id, { data: [{ cwd: process.cwd(), skills: [...roleSkills, { name: "fixture-skill", path: join(process.cwd(), "SKILL.md") }] }] });
       break;
     case "turn/interrupt":
       respond(id, {});

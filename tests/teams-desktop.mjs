@@ -100,7 +100,12 @@ try {
   await page.getByLabel("角色提示词").fill("审查 Android 客户端性能，列出可复现的证据和修复建议。");
   await button("添加技能").click();
   await menu("@android/trace-review").click();
-  await page.getByText(/依赖预览.*trace-review/u).waitFor();
+  await button("强制验收").click();
+  await page.getByLabel("验收命令（JSON 参数数组）").fill('["node","scripts/check.mjs"]');
+  await page.getByText(/执行环境预览.*trace-review.*强制验收/u).waitFor();
+  await shot("role-check");
+  await button("默认调用").click();
+  await page.getByText(/执行环境预览.*trace-review.*默认调用/u).waitFor();
   await shot("role-editor");
   await button("保存角色").click();
   await button("编辑角色").waitFor();
@@ -143,6 +148,9 @@ try {
   const active = (await client.call("team.list",{})).find(t=>t.goal==="分析首页启动卡顿");
   assert.ok(active?.rosterId);
   assert.equal(active.members[0].role,"客户端开发");
+  const task = await client.call("task.get",{taskId:active.members[0].taskId});
+  assert.equal(task.task.error,undefined);
+  assert.ok(task.messages.some(m=>m.role==="assistant"&&m.text.includes("客户端开发")));
   console.log("Library, role, reusable team and objective passed");
   relay = await teamRelay();
   const bootstrap=randomUUID(), email="owner@example.org";

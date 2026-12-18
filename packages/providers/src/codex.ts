@@ -1,3 +1,4 @@
+import { registerSkills, skillInput } from "./role-skills.js";
 import { mcpOverrides, verifyMcp } from "./role-mcp.js";
 import { open, realpath } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -265,6 +266,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
   const rpc = new JsonRpcProcess(configured, false, signal);
   try {
     await initializeCodex(rpc);
+    const roleSkills = await registerSkills(launch, rpc);
     const approval = launch.approval === "own" ? {} : {
       approvalPolicy: launch.approval === "full-access" ? "never" : "on-request",
       ...(launch.approval === "automatic" && { approvalsReviewer: "auto_review" }),
@@ -685,6 +687,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
             early.some(({ method, params }) => bindCompactTurn(method, params));
             return await completion.promise;
           }
+          await roleSkills?.verify();
           const skill = /^\/([\w-]+)(?=\s|$)/u.exec(prompt)?.[1];
           if (skill && !loadedSkills) await refreshControls();
           const skillPath = skill ? skills.get(skill) : undefined;
@@ -696,8 +699,8 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
                 " If a UI tool is unavailable, answer in text. Never use a form for secrets or permission approvals.",
             } } }),
             input: [
-              { type: "text", text: skillPath ? "$" + prompt.slice(1) : prompt, text_elements: [] },
-              ...(skillPath ? [{ type: "skill", name: skill, path: skillPath }] : []),
+              ...skillInput(prompt, hooks.roleContext, hooks.firstRoleTurn && roleSkills ? roleSkills.first : [],
+                skill && skillPath ? { name: skill, path: skillPath } : undefined),
               ...attachments.map(codexInput),
             ],
             ...(selectedModel ? { model: selectedModel } : {}),

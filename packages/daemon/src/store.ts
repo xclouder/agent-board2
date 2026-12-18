@@ -8,6 +8,8 @@ import { exportPublicKey, exportSecretKey, generateKeyPair } from "@agentboard2/
 import type { AntigravityChatAuth, ChatAttachment, ChatQuickCommand, Message, Project, ProviderAccount, ProviderConfig, ProviderDefaults, QueuedMessage, ResumeSearchHit, Task, WorkspacePullRequestTarget, WorkspaceReviewNote } from "@agentboard2/protocol";
 
 export interface StoredTask {
+  roleSkillsStarted?: boolean;
+  roleChecksPassed?: boolean;
   roleLock?: import("@agentboard2/protocol").RoleLock;
   teamId?: string;
   teamSummaryIndex?: number;
