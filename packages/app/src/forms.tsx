@@ -9,9 +9,9 @@ import { desktopBridge } from "./connectionStorage";
 import { cachedProviderModels, loadProviderModels, providerModelSignature } from "./providerModelsCache";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
 import { ProjectPicker, ProjectRow } from "./ProjectPicker";
-import { PairingEditor } from "./PairingEditor";
 
-export type FormName = "task" | "project" | "relay";
+
+export type FormName = "task" | "project";
 type Fleet = ReturnType<typeof import("./useFleet").useFleet>;
 
 export function ChoiceList({ options, selected, onChange }: {
@@ -152,8 +152,8 @@ export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, o
   return { execution, fields, reset };
 }
 
-export function BoardForm({ kind, fleet, machine: requested, project, task: draft, close, pairingLink, openChat }: {
-  kind: FormName; fleet: Fleet; machine?: Machine; project?: Project; task?: Task; close(): void; pairingLink?: string; openChat(machine: string, task: Task): void;
+export function BoardForm({ kind, fleet, machine: requested, project, task: draft, close, openChat }: {
+  kind: FormName; fleet: Fleet; machine?: Machine; project?: Project; task?: Task; close(): void; openChat(machine: string, task: Task): void;
 }) {
   const online = fleet.machines.filter((machine) => machine.status === "online");
   const [key, setKey] = useState((draft || requested?.status === "online" ? requested : online[0])?.key ?? "");
@@ -218,7 +218,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
 
   const canSave = !busy && !reading && !files.pending && !unsupported && !!machine && (!!selectedProject || unassigned) &&
     (!!body.trim() || !!files.items.length);
-  const labels = { task: draft ? "编辑任务" : "新建任务", project: "添加项目", relay: "连接远程机器" };
+  const labels = { task: draft ? "编辑任务" : "新建任务", project: "添加项目" };
 
   async function run(action: () => Promise<unknown> | unknown) {
     setBusy(true);
@@ -332,22 +332,6 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
         <Field label="显示名称（可选）" value={title} onChange={setTitle} />
         <Button kind="primary" disabled={busy || !path.trim()} onPress={() => void run(() =>
           fleet.clientFor(key).call("project.add", { path, name: title.trim() || undefined }))}>添加项目</Button>
-      </>}
-      {kind === "relay" && <>
-        <PairingEditor key={pairingLink ?? ""} initial={pairingLink} ready={fleet.storageReady} groupsReady={fleet.relayGroups.ready} busy={busy}
-          onConnect={(pair) => void run(() => fleet.addPair(pair))}
-          onJoin={(link, invite, name) => void run(() => fleet.relayGroups.join(link, invite, name))} />
-        <ErrorText error={fleet.storageError ?? fleet.relayGroups.storageError} />
-        {fleet.pairs.map(({ name, connection }) => {
-          const item = fleet.machines.find(({ key }) => key === connection.serverId);
-          return <View key={connection.serverId} style={style.machine}>
-          <View style={{ flex: 1 }}>
-            <Text style={style.choiceLabel}>{item?.name ?? name}</Text>
-            {!!item?.error && <Text style={style.hint}>{item.error}</Text>}
-          </View>
-          <Button disabled={busy} onPress={() => void run(() => fleet.removePair(connection.serverId))}>移除连接</Button>
-        </View>;
-        })}
       </>}
       <ErrorText error={error} />
     </ScrollView>

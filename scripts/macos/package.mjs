@@ -20,7 +20,7 @@ async function smoke(cwd) {
   const cli = join(cwd, "daemon.cjs");
   const run = (...args) => execFileSync(process.execPath, args, { cwd, env, encoding: "utf8", timeout: 12000 }).trim();
   assert.equal(run(cli, "--version"), version);
-  const child = spawn(process.execPath, [cli, "daemon", "start", "--port", "0", "--relay", "ws://127.0.0.1:1"],
+  const child = spawn(process.execPath, [cli, "daemon", "start", "--port", "0"],
     { cwd, env, stdio: ["ignore", "ignore", "inherit"] });
   const exited = once(child, "exit");
   try {
@@ -30,10 +30,8 @@ async function smoke(cwd) {
     }
     const manage = (...args) => run(join(cwd, "manage.cjs"), ...args);
     assert.ok(manage("status").includes("PID " + child.pid + " "));
-    assert.equal(manage("pair", "--link"), run(cli, "daemon", "pair", "--link"));
-    assert.ok(manage("pair", "--qr").split("\n").length > 10);
-    assert.deepEqual(JSON.parse(manage("group", "list")), []);
-    console.log("Local daemon status, pairing and groups verified");
+    assert.equal(JSON.parse(manage("host", "status")).bound, false);
+    console.log("Local daemon and unbound account host status verified");
   } finally {
     child.kill();
     await exited;

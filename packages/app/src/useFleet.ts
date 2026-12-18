@@ -2,11 +2,15 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useEffect, useRef, useState } from "react";
 import { BoardClient, ProtocolUpgradeError } from "@agentboard2/client";
 import {
-  relayPairingSchema, requestRelayGroup, type Connection, type ConversationPage, type Params, type RelayPairing, type Snapshot, type UpgradeSide,
+  type Connection,
+  type ConversationPage,
+  type Params,
+  type Snapshot,
+  type UpgradeSide,
 } from "@agentboard2/protocol";
-import { desktopBridge, readStoredPairs, writeStoredPairs } from "./connectionStorage";
+import { desktopBridge } from "./connectionStorage";
 import { useAccount } from "./useAccount";
-import { useRelayGroups } from "./useRelayGroups";
+
 import { diagnosticRecorder } from "./diagnostics";
 import { mergeConversationPage, prependPage, type LoadedConversation } from "./chatPages";
 
@@ -33,24 +37,13 @@ async function initialChats(snapshot: Snapshot) {
     const saved = value && JSON.parse(value);
     if (Array.isArray(saved) && saved.every((id) => typeof id === "string")) return new Set<string>(saved);
     await AsyncStorage.setItem(key, JSON.stringify(ids));
-  } catch { /* Keep the session baseline when local storage is unavailable. */ }
+  } catch {
+    /* Keep the session baseline when local storage is unavailable. */
+  }
   return new Set(ids);
 }
 
-const hostIdentity = (serverId: string, publicKey: string) => JSON.stringify([serverId, publicKey]);
-function decodePairs(saved: string | null): RelayPairing[] {
-  const values: unknown = JSON.parse(saved ?? "[]");
-  if (!Array.isArray(values)) throw new Error("配对记录格式不正确");
-  return values.flatMap((value) => {
-    const pair = relayPairingSchema.safeParse(value);
-    return pair.success ? [pair.data] : [];
-  });
-}
-
 export function useFleet() {
-  const [pairs, setPairs] = useState<RelayPairing[]>([]);
-  const [storageReady, setStorageReady] = useState(false);
-  const [storageError, setStorageError] = useState<string>();
   const [machines, setMachines] = useState<Machine[]>([]);
   const [conversations, setConversations] = useState<Record<string, LoadedConversation>>({});
   const clients = useRef(new Map<string, BoardClient>());
@@ -58,93 +51,107 @@ export function useFleet() {
   const connectionEpoch = useRef(0);
   const baselines = useRef(new Map<string, Promise<ReadonlySet<string>>>());
   const agents = useRef(new Map<string, { signature: string; stop(): void }>());
-  const relayGroups = useRelayGroups(clients.current.get("local"));
-  const groups = relayGroups.groups;
-  const account=useAccount();
-  const sessionInfo=account.session, directory=account.directory;
-
+  const account = useAccount();
+  const sessionInfo = account.session,
+    directory = account.directory;
+  const workspaceKey = !account.ready
+    ? "initial"
+    : sessionInfo
+      ? JSON.stringify([sessionInfo.server, directory?.workspace?.id ?? "pending"])
+      : "local";
+  const [activeKey, activate] = useState("");
+  const current = activeKey === workspaceKey;
   useEffect(() => {
-    let active = true;
-    void readStoredPairs().then(decodePairs).then((saved) => {
-      if (active) setPairs(saved);
-    }).catch(() => {
-      if (active) setStorageError("无法读取已保存的远程连接");
-    }).finally(() => {
-      if (active) setStorageReady(true);
-    });
-    return () => { active = false; };
-  }, []);
-
+    for (const agent of agents.current.values()) agent.stop();
+    agents.current.clear();
+    clients.current.clear();
+    baselines.current.clear();
+    pushedRevisions.current.clear();
+    setMachines([]);
+    setConversations({});
+    activate(workspaceKey);
+  }, [workspaceKey]);
   useEffect(() => {
+    if (!current || !account.ready || (sessionInfo && !directory?.workspace)) return;
     const desktop = desktopBridge;
     const sources: {
-      key: string; name: string; signature: string; offline?: boolean; group?: boolean;
+      key: string;
+      name: string;
+      signature: string;
+      offline?: boolean;
+      group?: boolean;
       relayEndpoint?: string;
       connection: (signal: AbortSignal) => Promise<Connection>;
     }[] = [
-      ...(desktop ? [{
-        key: "local",
-        name: "本机",
-        signature: "local",
-        connection: () => desktop.localConnection(),
-      }] : []),
-      ...pairs.map(({ name, connection }) => ({
-        key: connection.serverId, name, signature: JSON.stringify(connection),
-        relayEndpoint: connection.url,
-        connection: async () => connection,
-      })),
+      ...(desktop
+        ? [
+            {
+              key: "local",
+              name: "本机",
+              signature: workspaceKey,
+              connection: () =>
+                desktop.localConnection(
+                  sessionInfo && directory
+                    ? { server: sessionInfo.server, token: sessionInfo.token, workspaceId: directory.workspace.id }
+                    : undefined,
+                ),
+            },
+          ]
+        : []),
     ];
-    if(sessionInfo && directory) for(const host of directory.hosts){
-      const {relay}=sessionInfo;
-      sources.push({
-        key:(host.owner?"owner:":"member:")+host.id,name:host.name,offline:!host.enabled||!host.online,
-        signature:JSON.stringify([sessionInfo.server,sessionInfo.token,host.publicKey,relay]),
-        relayEndpoint:relay,connection:async()=>{
-          const {ticket}=await account.request<{ticket:string}>("ticket",{id:host.id});
-          return {kind:"relayGroup",groupId:"account-v1",url:relay,serverId:host.id,publicKey:host.publicKey,ticket};
-        }
-      });
-    }
-    const known = new Set(pairs.map(({ connection }) => hostIdentity(connection.serverId, connection.publicKey)));
-    for (const { session, directory } of groups) {
-      if (session.role === "viewer") continue;
-      const ownHost = directory?.members.find(({ memberId }) => memberId === session.memberId)?.host;
-      if (ownHost) known.add(hostIdentity(ownHost.serverId, ownHost.publicKey));
-    }
-    const grouped = groups.flatMap(({ session, directory }) =>
-      (directory?.members ?? []).flatMap(({ host, name }) => host ? [{ session, host, name }] : []))
-      .sort((a, b) => Number(b.host.online) - Number(a.host.online));
-    for (const { session, host, name } of grouped) {
-      const { endpoint, groupId, token } = session;
-      const { serverId, publicKey, online } = host;
-      const identity = hostIdentity(serverId, publicKey);
-      if (known.has(identity)) continue;
-      known.add(identity);
-      sources.push({
-        key: "group:" + encodeURIComponent(identity), name, group: true,
-        relayEndpoint: endpoint,
-        offline: !online, signature: JSON.stringify([endpoint, groupId, token, publicKey]),
-        connection: async (signal) => {
-          const { ticket } = await requestRelayGroup(endpoint, "ticket", { groupId, token, serverId }, signal);
-          return { kind: "relayGroup", url: endpoint, serverId, publicKey, groupId, ticket };
-        },
-      });
-    }
+    if (sessionInfo && directory)
+      for (const host of directory.hosts) {
+        if (!host.owner) continue;
+        const { relay } = sessionInfo;
+        sources.push({
+          key: "owner:" + host.id,
+          name: host.name,
+          offline: !host.enabled || !host.online,
+          signature: JSON.stringify([workspaceKey, host.publicKey, relay]),
+          relayEndpoint: relay,
+          connection: async () => {
+            const { ticket } = await account.request<{ ticket: string }>("ticket", { id: host.id });
+            return {
+              kind: "relayGroup",
+              groupId: "account-v1",
+              url: relay,
+              serverId: host.id,
+              publicKey: host.publicKey,
+              ticket,
+            };
+          },
+        });
+      }
     const keys = new Set(sources.map((source) => source.key));
     for (const [key, agent] of agents.current) {
       if (keys.has(key)) continue;
       agent.stop();
       agents.current.delete(key);
     }
-    setMachines((previous) => sources.map(({ key, name, group }) =>
-      previous.find((machine) => machine.key === key) ?? { key, name, group, status: "connecting" }));
+    setMachines((previous) =>
+      sources.map(
+        ({ key, name, group }) =>
+          previous.find((machine) => machine.key === key) ?? { key, name, group, status: "connecting" },
+      ),
+    );
     for (const source of sources) {
       const current = agents.current.get(source.key);
       if (source.offline) {
         current?.stop();
         agents.current.delete(source.key);
-        setMachines((previous) => previous.map((machine) => machine.key === source.key
-          ? { key: source.key, name: source.name, group: source.group, relayEndpoint: source.relayEndpoint, status: "offline" } : machine));
+        setMachines((previous) =>
+          previous.map((machine) =>
+            machine.key === source.key
+              ? {
+                  key: source.key,
+                  name: source.name,
+                  group: source.group,
+                  relayEndpoint: source.relayEndpoint,
+                  status: "offline",
+                }
+              : machine,
+          ),
+        );
         continue;
       }
       if (current?.signature === source.signature) continue;
@@ -155,8 +162,10 @@ export function useFleet() {
       let timer: ReturnType<typeof setTimeout> | undefined;
       let client: BoardClient | undefined;
       const update = (patch: Partial<Machine>) => {
-        if (!stopped) setMachines((previous) => previous.map((machine) =>
-          machine.key === source.key ? { ...machine, ...patch } : machine));
+        if (!stopped)
+          setMachines((previous) =>
+            previous.map((machine) => (machine.key === source.key ? { ...machine, ...patch } : machine)),
+          );
       };
       const diagnostic = diagnosticRecorder(source.key);
       const connect = async () => {
@@ -170,8 +179,16 @@ export function useFleet() {
             return key;
           };
           const next = new BoardClient(connection, {
+            mediaTicket: async (id) => (await account.request<{ ticket: string }>("ticket", { id })).ticket,
             diagnostic,
-            board: (snapshot) => update({ snapshot, name: source.key.startsWith("owner:")||source.key.startsWith("member:")?source.name:snapshot.host.name }),
+            board: (snapshot) =>
+              update({
+                snapshot,
+                name:
+                  source.key.startsWith("owner:") || source.key.startsWith("member:")
+                    ? source.name
+                    : snapshot.host.name,
+              }),
             conversation: (conversation) => {
               if (stopped || client !== next) return;
               const key = recordPush(conversation.task.id);
@@ -184,7 +201,9 @@ export function useFleet() {
                 return { ...previous, [key]: mergeConversationPage(previous[key], page) };
               });
             },
-            disconnected: () => { if (client === next) retry("连接已断开"); },
+            disconnected: () => {
+              if (client === next) retry("连接已断开");
+            },
           });
           client = next;
           const snapshot = await client.connect();
@@ -196,10 +215,21 @@ export function useFleet() {
           void baseline.then((initialChatIds) => {
             if (client === next) update({ initialChatIds });
           });
-          update({ status: "online", snapshot, name: source.key.startsWith("owner:")||source.key.startsWith("member:")?source.name:snapshot.host.name, error: undefined,
-            protocolVersion: snapshot.rpc?.version ?? 1, updateRequired: undefined, connectionEpoch: ++connectionEpoch.current });
+          update({
+            status: "online",
+            snapshot,
+            name:
+              source.key.startsWith("owner:") || source.key.startsWith("member:") ? source.name : snapshot.host.name,
+            error: undefined,
+            protocolVersion: snapshot.rpc?.version ?? 1,
+            updateRequired: undefined,
+            connectionEpoch: ++connectionEpoch.current,
+          });
         } catch (error) {
-          retry(error instanceof Error ? error.message : String(error), error instanceof ProtocolUpgradeError ? error.side : undefined);
+          retry(
+            error instanceof Error ? error.message : String(error),
+            error instanceof ProtocolUpgradeError ? error.side : undefined,
+          );
         }
       };
       const retry = (error: string, updateRequired?: UpgradeSide) => {
@@ -211,13 +241,20 @@ export function useFleet() {
         disconnected?.close();
         update({ status: "offline", error, ...(updateRequired && { updateRequired }) });
         const delay = Math.min(15_000, 1000 * 2 ** attempt++);
-        diagnostic?.({ at: Date.now(), kind: "retry", attempt, ms: delay,
-          route: source.group ? "relayGroup" : source.relayEndpoint ? "relay" : "direct" });
+        diagnostic?.({
+          at: Date.now(),
+          kind: "retry",
+          attempt,
+          ms: delay,
+          route: source.group ? "relayGroup" : source.relayEndpoint ? "relay" : "direct",
+        });
         timer = setTimeout(() => void connect(), delay);
       };
       agents.current.set(source.key, {
         signature: source.signature,
         stop() {
+          if (source.key.startsWith("owner:"))
+            void desktopBridge?.revokePortPreviews?.(source.key.slice(6)).catch(() => {});
           stopped = true;
           abort.abort();
           clearTimeout(timer);
@@ -225,36 +262,23 @@ export function useFleet() {
           clients.current.delete(source.key);
         },
       });
-      update({ status: "connecting", relayEndpoint: source.relayEndpoint, error: undefined, ...(current && { snapshot: undefined }) });
+      update({
+        status: "connecting",
+        relayEndpoint: source.relayEndpoint,
+        error: undefined,
+        ...(current && { snapshot: undefined }),
+      });
       void connect();
     }
-  }, [groups, pairs, sessionInfo, directory]);
+  }, [current, workspaceKey, account.ready, sessionInfo, directory]);
 
-  useEffect(() => () => {
-    for (const agent of agents.current.values()) agent.stop();
-    agents.current.clear();
-  }, []);
-
-  async function savePairs(next: RelayPairing[]) {
-    if (!storageReady) throw new Error("正在读取配对记录，请稍后重试");
-    await writeStoredPairs(next);
-    setPairs(next);
-    setStorageError(undefined);
-    for (const { connection } of pairs) {
-      const replacement = next.find((pair) => pair.connection.serverId === connection.serverId);
-      if (!replacement || JSON.stringify(replacement.connection) !== JSON.stringify(connection)) {
-        void desktopBridge?.revokePortPreviews?.(connection.serverId).catch(() => {});
-      }
-    }
-  }
-
-  async function addPair(pair: RelayPairing) {
-    await savePairs([...pairs.filter((item) => item.connection.serverId !== pair.connection.serverId), pair]);
-  }
-
-  async function removePair(key: string) {
-    await savePairs(pairs.filter((pair) => pair.connection.serverId !== key));
-  }
+  useEffect(
+    () => () => {
+      for (const agent of agents.current.values()) agent.stop();
+      agents.current.clear();
+    },
+    [],
+  );
 
   function clientFor(key: string) {
     const client = clients.current.get(key);
@@ -263,9 +287,21 @@ export function useFleet() {
   }
 
   async function openPortPreview(key: string, taskId: string, url: string) {
-    const match = pairs.find((pair) => pair.connection.serverId === key);
-    if (!match || !desktopBridge?.openPortPreview) throw new Error("该主机不支持系统浏览器预览转发");
-    return desktopBridge.openPortPreview({ connection: match.connection, taskId, url });
+    const host = directory?.hosts.find((h) => h.owner && "owner:" + h.id === key);
+    if (!host || !sessionInfo || !desktopBridge?.openPortPreview) throw Error("该主机不支持预览转发");
+    const { ticket } = await account.request<{ ticket: string }>("ticket", { id: host.id });
+    return desktopBridge.openPortPreview({
+      connection: {
+        kind: "relayGroup",
+        groupId: "account-v1",
+        url: sessionInfo.relay,
+        serverId: host.id,
+        publicKey: host.publicKey,
+        ticket,
+      },
+      taskId,
+      url,
+    });
   }
 
   async function openTask(key: string, taskId: string): Promise<void> {
@@ -285,33 +321,50 @@ export function useFleet() {
         });
       } else {
         const conversation = await client.call("task.get", { taskId });
-        if (!receivedPush()) setConversations((previous) => clients.current.get(key) === client
-          ? { ...previous, [conversationKey]: conversation } : previous);
+        if (!receivedPush())
+          setConversations((previous) =>
+            clients.current.get(key) === client ? { ...previous, [conversationKey]: conversation } : previous,
+          );
       }
     } catch (error) {
       if (clients.current.get(key) === client && !receivedPush()) throw error;
     }
   }
 
-  async function loadHistory(key: string, taskId: string, cursor: Pick<Params<"chat.page">, "before" | "beforeText">, beforePrepend?: (page: ConversationPage) => boolean | void): Promise<ConversationPage> {
+  async function loadHistory(
+    key: string,
+    taskId: string,
+    cursor: Pick<Params<"chat.page">, "before" | "beforeText">,
+    beforePrepend?: (page: ConversationPage) => boolean | void,
+  ): Promise<ConversationPage> {
     const client = clientFor(key);
     const page = await client.call("chat.page", { taskId, ...cursor });
     if (clients.current.get(key) !== client || beforePrepend?.(page) === false) return page;
     setConversations((previous) => {
       const conversationKey = `${key}/${taskId}`;
       return clients.current.get(key) === client
-        ? { ...previous, [conversationKey]: prependPage(previous[conversationKey], page, cursor) } : previous;
+        ? { ...previous, [conversationKey]: prependPage(previous[conversationKey], page, cursor) }
+        : previous;
     });
     return page;
   }
 
   const seen = new Set<string>();
   const visible = machines.filter(({ snapshot, key, group }) => {
-    const id = group ? key : snapshot?.host.id ?? key;
+    const id = group ? key : (snapshot?.host.id ?? key);
     if (seen.has(id)) return false;
     seen.add(id);
     return true;
   });
-  return { account, machines: visible, conversations, addPair, removePair, relayGroups, pairs, storageReady, storageError, clientFor,
-    connectedClient: (key: string) => clients.current.get(key), openTask, loadHistory, openPortPreview };
+  return {
+    account,
+    workspaceKey,
+    machines: current ? visible : [],
+    conversations: current ? conversations : ({} as typeof conversations),
+    clientFor,
+    connectedClient: (key: string) => (current ? clients.current.get(key) : undefined),
+    openTask,
+    loadHistory,
+    openPortPreview,
+  };
 }

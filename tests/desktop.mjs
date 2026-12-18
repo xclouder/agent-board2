@@ -7,8 +7,7 @@ import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { _electron } from "playwright-core";
 import { BoardClient } from "@agentboard2/client";
-import { createPairingLink, requestRelayGroup } from "@agentboard2/protocol";
-import { readConnection, startDaemon } from "@agentboard2/daemon";
+import { readConnection } from "@agentboard2/daemon";
 import { WebSocket } from "ws";
 
 const require = createRequire(import.meta.url);
@@ -21,9 +20,6 @@ mkdirSync(projectPath);
 const localHome = join(home, "local");
 mkdirSync(localHome);
 writeFileSync(join(localHome, "settings.json"), JSON.stringify({ port: 0, name: "Desktop fixture" }));
-const remote = process.env.AGENTBOARD2_TEST_RELAY
-  ? await startDaemon({ home: join(home, "remote"), port: 0, name: "Remote fixture", relay: process.env.AGENTBOARD2_TEST_RELAY })
-  : undefined;
 let app;
 let client;
 let pid;
@@ -120,85 +116,7 @@ try {
   await wait(page.getByText("Desktop fixture", { exact: true }));
   pid = readConnection(localHome).pid;
   assert.notEqual(pid, legacy.pid);
-  if (remote) {
-    await page.getByRole("button", { name: "设置", exact: true }).click();
-    await page.getByRole("button", { name: "Relay", exact: true }).click();
-    await wait(page.getByText("Relay 未启用"));
-    await page.getByLabel("Relay 地址", { exact: true }).fill("https://invalid.example");
-    await page.getByRole("button", { name: "保存并重启 daemon" }).click();
-    await wait(page.getByText(/请输入有效的/u));
-    assert.equal(readConnection(localHome).pid, pid);
-    await page.getByLabel("Relay 地址", { exact: true }).fill(process.env.AGENTBOARD2_TEST_RELAY);
-    const publicEndpoint = new URL(process.env.AGENTBOARD2_TEST_RELAY);
-    publicEndpoint.hostname = "localhost";
-    const publicField = page.getByLabel("客户端访问地址（可选）", { exact: true });
-    await publicField.fill(publicEndpoint.origin);
-    await page.getByRole("button", { name: "保存并重启 daemon" }).click();
-    try {
-      await page.getByText("Relay 已连接", { exact: true }).waitFor({ state: "visible", timeout: 35_000 });
-    } catch (error) {
-      const alerts = await page.getByRole("alert").allTextContents();
-      throw new Error(`Relay did not reconnect after reconfiguring: ${alerts.join(", ")}`, { cause: error });
-    }
-    assert.notEqual(readConnection(localHome).pid, pid);
-    assert.equal(readConnection(localHome).pairing?.connection.url, publicEndpoint.origin);
-    await page.getByRole("button", { name: "显示二维码", exact: true }).click();
-    await wait(page.getByLabel("Relay 配对二维码", { exact: true }));
-    if (process.env.AGENTBOARD2_TEST_RELAY_GROUPS) {
-      await page.getByLabel("设备组名称", { exact: true }).fill("Desktop group");
-      await page.getByLabel("Relay 创组密钥", { exact: true }).fill(process.env.AGENTBOARD2_RELAY_GROUPS_CREATE_KEY);
-      await page.getByRole("button", { name: "创建设备组", exact: true }).click();
-      await wait(page.getByText("Desktop group", { exact: true }));
-      await page.getByLabel("Relay 创组密钥", { exact: true }).waitFor({ state: "hidden" });
-      await page.getByRole("button", { name: "邀请主机", exact: true }).click();
-      await page.getByRole("button", { name: "显示邀请二维码", exact: true }).click();
-      await wait(page.getByLabel("设备组邀请二维码", { exact: true }));
-      const previousClipboard = await app.evaluate(({ clipboard }) => clipboard.readText());
-      let link;
-      try {
-        await page.getByRole("button", { name: "复制组邀请链接", exact: true }).click();
-        await wait(page.getByRole("button", { name: "已复制邀请", exact: true }));
-        link = await app.evaluate(({ clipboard }) => clipboard.readText());
-      } finally {
-        await app.evaluate(({ clipboard }, previous) => clipboard.writeText(previous), previousClipboard);
-      }
-      const split = await startDaemon({ home: join(home, "group-host"), port: 0, name: "Group fixture",
-        relay: process.env.AGENTBOARD2_TEST_RELAY, publicRelay: publicEndpoint.origin });
-      const splitClient = new BoardClient(split.connection.direct, {}, socket);
-      try {
-        await splitClient.connect();
-        const group = await splitClient.call("relay.group.join", { link });
-        await splitClient.call("project.add", { path: projectPath, name: "Group-only project" });
-        await wait(page.getByText("Group fixture", { exact: true }).first());
-        await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
-        await wait(page.getByRole("button", { name: "Group-only project", exact: true }));
-        assert.ok((await requestRelayGroup(group.endpoint, "list", { groupId: group.groupId, token: group.token }))
-          .members.some(({ name }) => name === "Desktop fixture"));
-      } finally {
-        splitClient.close();
-        await split.close();
-      }
-      await page.getByRole("button", { name: "设置", exact: true }).click();
-      await page.getByRole("button", { name: "Relay", exact: true }).click();
-      await page.getByRole("button", { name: "解散设备组", exact: true }).click();
-      await page.getByRole("button", { name: "确认解散设备组", exact: true }).click();
-      await page.getByText("Desktop group", { exact: true }).waitFor({ state: "hidden", timeout: 12_000 });
-      await wait(page.getByText("Relay 已连接", { exact: true }));
-      assert.equal(await page.getByLabel("Relay 创组密钥", { exact: true }).count(), 0);
-      await page.getByLabel("设备组名称", { exact: true }).fill("Another desktop group");
-      await page.getByRole("button", { name: "创建设备组", exact: true }).click();
-      await wait(page.getByText("Another desktop group", { exact: true }));
-      await page.getByRole("button", { name: "解散设备组", exact: true }).click();
-      await page.getByRole("button", { name: "确认解散设备组", exact: true }).click();
-      await page.getByText("Another desktop group", { exact: true }).waitFor({ state: "hidden" });
-    }
-    await page.getByLabel("Relay 地址", { exact: true }).fill("");
-    await publicField.fill("");
-    await page.getByRole("button", { name: "保存并重启 daemon" }).click();
-    await wait(page.getByText("Relay 未启用"));
-    assert.equal(readConnection(localHome).pairing, undefined);
-    await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
-  }
+  assert.equal(await page.getByRole("button", { name: "连接远程机器", exact: true }).count(), 0);
   const local = readConnection(localHome);
   pid = local.pid;
   assert.notEqual(pid, legacy.pid);
@@ -213,7 +131,6 @@ try {
   await client.call("provider.set", {
     providerId: "cursor", config: { command: process.execPath, args: [resolve("tests/fixtures/agent.mjs"), "cursor"] },
   });
-  // Relay reconfiguration can finish before the board reconnects to the new daemon.
   await wait(page.getByText("1 台在线", { exact: true }));
   await page.getByRole("button", { name: /全局看板/u }).click();
   const [taskFilterBox, createTaskBox] = await Promise.all([
@@ -225,7 +142,7 @@ try {
   assert.equal(taskFilterBox.height, createTaskBox.height);
   assert.ok(Math.abs(taskFilterBox.y + taskFilterBox.height / 2 - createTaskBox.y - createTaskBox.height / 2) <= 1);
   const addProject = page.getByRole("button", { name: "添加项目", exact: true });
-  const connectMachine = page.getByRole("button", { name: "连接远程机器", exact: true });
+  const connectMachine = page.getByRole("button", { name: "管理账号主机", exact: true });
   const settings = page.getByRole("button", { name: "设置", exact: true });
   for (const control of [addProject, connectMachine, settings]) {
     assert.equal((await control.textContent()).trim(), "");
@@ -665,23 +582,6 @@ try {
   await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
   await page.getByRole("button", { name: /全局看板/u }).click();
 
-  if (remote) {
-    const remoteClient = new BoardClient(remote.connection.direct, {}, socket);
-    try {
-      await remoteClient.connect();
-      const project = await remoteClient.call("project.add", { path: projectPath, name: "Remote UI Checkout" });
-      await remoteClient.call("task.create", { projectId: project.id, title: "Remote card", description: "Separate machine" });
-    } finally { remoteClient.close(); }
-    await page.getByRole("button", { name: "连接远程机器", exact: true }).click();
-    await page.getByLabel("配对链接", { exact: true }).fill(createPairingLink(remote.connection.pairing));
-    await page.getByRole("button", { name: "连接机器", exact: true }).click();
-    await wait(page.getByText("2 台在线"));
-    await wait(page.getByRole("button", { name: "Remote card", exact: true }));
-    await page.getByRole("button", { name: "Remote UI Checkout", exact: true }).click();
-    await wait(page.getByRole("heading", { name: "Remote UI Checkout", exact: true }));
-    assert.equal(await page.getByRole("button", { name: "Desktop workflow", exact: true }).count(), 0);
-    await page.getByRole("button", { name: /全局看板/u }).click();
-  }
   await closeApp(app);
   app = undefined;
   const snapshot = await client.call("board.get", {});
@@ -689,7 +589,6 @@ try {
   app = await launch();
   const reopened = await app.firstWindow();
   await wait(reopened.getByRole("button", { name: "Desktop workflow", exact: true }));
-  if (remote) await wait(reopened.getByRole("button", { name: "Remote card", exact: true }));
   assert.equal(readConnection(localHome).pid, pid);
   await reopened.getByRole("button", { name: "UI Checkout", exact: true }).click();
   await wait(reopened.getByRole("button", { name: "关闭页签 Desktop workflow", exact: true }));
@@ -733,7 +632,6 @@ try {
   } finally {
     client?.close();
     if (legacy?.exitCode === null && legacy.signalCode === null) legacy.kill();
-    await remote?.close();
     try { process.kill(pid ?? readConnection(localHome).pid); } catch { /* No test daemon to stop. */ }
     try { rmSync(home, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 }); }
     catch (error) {

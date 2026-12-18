@@ -1,35 +1,17 @@
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
-import type { Catalog, Params, SharedCatalog, TeamAccess } from "@agentboard2/protocol";
+import type { Catalog, Params, SharedCatalog } from "@agentboard2/protocol";
 import type { useFleet } from "./useFleet";
 import { SettingMenu } from "./ProviderSettings";
 import { Button, ErrorText, palette as p } from "./ui";
 
 export type TeamHost = { fleet: ReturnType<typeof useFleet>; hostKey: string };
-const levels = { off: "关闭", shared: "仅共享配置", manage: "允许远程管理" };
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export function TeamHostBar({ fleet, hostKey, select }: TeamHost & { select(key: string): void }) {
   const machine = fleet.machines.find((m) => m.key === hostKey);
   const local = hostKey === "local";
-  const access = hostKey.startsWith("owner:") ? "manage" : machine?.snapshot?.capabilities?.teamAccess;
-  const [pending, setPending] = useState<TeamAccess>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const offline = machine?.status !== "online";
-  const client = fleet.connectedClient("local");
-  async function apply() {
-    if (!local || !pending || !client) return;
-    setBusy(true);
-    try {
-      await client.call("team.access", { access: pending });
-      setPending(undefined);
-    } catch (e) {
-      setError(message(e));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const offline=machine?.status!=="online";
   return (
     <View style={s.bar}>
       <View style={s.row}>
@@ -37,68 +19,22 @@ export function TeamHostBar({ fleet, hostKey, select }: TeamHost & { select(key:
         <SettingMenu
           label="切换工程机"
           align="start"
-          disabled={busy}
+          disabled={false}
           value={machine ? machine.name + (local ? " · 本机" : "") : "请选择机器"}
           options={fleet.machines.map((m) => ({
             id: m.key,
             label: m.name + (m.key === "local" ? " · 本机" : "") + (m.status === "online" ? "" : " · 离线"),
           }))}
           onSelect={(id) => {
-            setPending(undefined);
-            setError("");
             if (id !== hostKey) select(id);
           }}
         />
         <Text style={[s.hint, { flex: 1 }]}>
-          {offline
-            ? "机器离线，请重新连接或切换机器"
-            : !access
-              ? "请更新工程机上的 AgentBoard2"
-              : local
-                ? "配置和任务保存在所选机器"
-                : access === "manage"
-                  ? "远程管理 · 目录和凭据使用工程机环境"
-                  : access === "shared"
-                    ? "仅可读取共享项。切换到目标机器后，选择「从其他机器导入」。"
-                    : "请在工程机上打开团队管理，允许远程管理"}
+          {offline?"机器离线，请重新连接或切换机器":local?"配置和任务保存在当前空间":"我的主机 · 使用工程机环境"}
         </Text>
-        {local && access && !offline && (
-          <>
-            <Text style={s.hint}>Relay 权限</Text>
-            <SettingMenu
-              label="团队共享权限"
-              value={levels[access]}
-              disabled={busy}
-              options={Object.entries(levels).map(([id, label]) => ({ id, label }))}
-              onSelect={(id) => {
-                setError("");
-                setPending(id === access ? undefined : (id as TeamAccess));
-              }}
-            />
-          </>
-        )}
       </View>
-      {local && pending && (
-        <View style={s.row}>
-          <Text style={[s.hint, { flex: 1 }]}>
-            {pending === "off"
-              ? "停止远程访问，已导入的副本仍保留。"
-              : "所有已授权的 Relay 客户端（含群组）" +
-                (pending === "shared"
-                  ? "可读取标为共享的角色和团队，含提示词。"
-                  : "可读写整个能力库、角色和团队，配置工具并启动任务。仅对可信设备开启。")}
-          </Text>
-          <Button disabled={busy} onPress={() => setPending(undefined)}>
-            取消
-          </Button>
-          <Button disabled={busy || offline} kind="primary" onPress={apply}>
-            确认{levels[pending]}
-          </Button>
-        </View>
-      )}
-      <ErrorText error={error} />
     </View>
-  );
+  )
 }
 
 type ImportProps = TeamHost & {
@@ -120,7 +56,7 @@ export function SharedPicker({ fleet, hostKey, db, section, busy, save }: Import
       m.status === "online" &&
       m.snapshot &&
       m.snapshot.host.id !== target?.snapshot?.host.id &&
-      (m.key === "local" || m.key.startsWith("owner:") || ["shared", "manage"].includes(m.snapshot.capabilities?.teamAccess ?? "")),
+      (m.key === "local" || m.key.startsWith("owner:")),
   );
   const source = sources.find((m) => m.key === key);
   async function load(id: string) {
@@ -149,7 +85,7 @@ export function SharedPicker({ fleet, hostKey, db, section, busy, save }: Import
       {open && (
         <>
           <Text style={s.hint}>
-            远程来源需开启共享权限。导入到 {target?.name} 后独立使用，更新时重新导入。编辑副本会断开来源关联。
+            仅限同一账号的主机。导入到 {target?.name} 后独立使用，更新时重新导入。编辑副本会断开来源关联。
           </Text>
           <Text style={s.hint}>
             常驻团队会同时导入或更新所引用的角色。Skill、MCP 仅传递引用，请在目标机器的能力管理中配置。
@@ -171,7 +107,7 @@ export function SharedPicker({ fleet, hostKey, db, section, busy, save }: Import
               )}
             </View>
           ) : (
-            <Text style={s.hint}>暂无其他可用来源，请检查连接和共享权限。</Text>
+            <Text style={s.hint}>暂无其他可用来源，请检查个人主机连接。</Text>
           )}
           <ErrorText error={error} />
           {!!notice && <Text style={s.title}>{notice}</Text>}

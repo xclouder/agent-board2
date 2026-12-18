@@ -1,4 +1,4 @@
-import type { Connection, RelayGroupSession, RelayPairing, RelaySettings, RelayStatus } from "@agentboard2/protocol";
+import type { Connection } from "@agentboard2/protocol";
 import type { UpdateState } from "./updates";
 
 export interface WorkspaceDownload {
@@ -12,14 +12,11 @@ export interface DesktopBridge {
   video?: import("./workspaceVideo").VideoBridge;
   loginStart?(enabled?:boolean):Promise<boolean|null>;
   account?(action:"protect"|"read",value:string):Promise<string|null>;
-  localConnection(): Promise<Connection>;
-  relaySettings(settings?: RelaySettings): Promise<RelayStatus>;
-  takePairingLink(): Promise<string | undefined>;
-  onPairingLink(listener: () => void): () => void;
+  localConnection(workspace?:import("@agentboard2/protocol").Params<"workspace.open">): Promise<Connection>;
   pickFolder(): Promise<string | null>;
   writeClipboardText?(text: string): Promise<void>;
   openExternal(url: string): Promise<void>;
-  openPortPreview?(request: { connection: RelayPairing["connection"]; taskId: string; url: string }):
+  openPortPreview?(request: { connection: Extract<Connection,{kind:"relayGroup"}>; taskId: string; url: string }):
     Promise<{ url: string; remotePort: number; localPort: number; created: boolean }>;
   revokePortPreviews?(serverId: string): Promise<void>;
   chatBrowserPartition?: string;
@@ -44,26 +41,7 @@ declare global {
   }
 }
 
-const key = "agentboard2:relay-connections";
-const groupsKey = "agentboard2:relay-groups";
-
 export const desktopBridge = typeof window === "undefined" ? undefined : window.agentboard2;
-
-export async function readStoredPairs(): Promise<string | null> {
-  return localStorage.getItem(key);
-}
-
-export async function writeStoredPairs(pairs: RelayPairing[]): Promise<void> {
-  localStorage.setItem(key, JSON.stringify(pairs));
-}
-
-export async function readStoredGroups(): Promise<string | null> {
-  return localStorage.getItem(groupsKey);
-}
-
-export async function writeStoredGroups(groups: RelayGroupSession[]): Promise<void> {
-  localStorage.setItem(groupsKey, JSON.stringify(groups));
-}
 
 const accountKey="agentboard2.account";
 export async function accountStorage(value?:string|null){

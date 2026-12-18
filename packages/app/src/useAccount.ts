@@ -3,6 +3,7 @@ import {
   accountRequest,
   AccountError,
   relayEndpointSchema,
+  personalWorkspace,
   type AccountDirectory,
   type AccountInfo,
   type AccountLogin,
@@ -20,6 +21,7 @@ export async function discover(server: string) {
   return info;
 }
 export function useAccount() {
+  const [ready, setReady] = useState(false);
   const [session, setSession] = useState<Session>();
   const [directory, setDirectory] = useState<AccountDirectory>();
   const [error, fail] = useState("");
@@ -38,6 +40,12 @@ export function useAccount() {
     try {
       const data = await accountRequest<AccountDirectory>(s.server, "directory", {}, s.token);
       if (active.current === s && seq === epoch.current) {
+        if (
+          !personalWorkspace.safeParse(data.workspace).success ||
+          data.workspace.email !== data.email ||
+          !Array.isArray(data.organizations)
+        )
+          throw Error("请升级账号服务器以使用个人空间");
         setDirectory(data);
         fail("");
       }
@@ -57,10 +65,18 @@ export function useAccount() {
         setSession(saved);
         void refresh(saved);
       })
-      .catch(() => fail("无法读取登录信息，请重新登录"));
+      .catch(() => fail("无法读取登录信息，请重新登录"))
+      .finally(() => {
+        if (live) setReady(true);
+      });
+    const storage = (event: StorageEvent) => {
+      if (event.key === "agentboard2.account") window.location.reload();
+    };
+    if (typeof document !== "undefined") window.addEventListener("storage", storage);
     const timer = setInterval(() => void refresh(), 15000);
     return () => {
       live = false;
+      if (typeof document !== "undefined") window.removeEventListener("storage", storage);
       clearInterval(timer);
     };
   }, []);
@@ -83,5 +99,5 @@ export function useAccount() {
     fail("");
     await pending.catch(() => fail("本机已退出，服务器暂不可用，请从其他登录设备撤销该会话"));
   }
-  return { session, directory, error, login, logout, request, refresh };
+  return { ready, session, directory, error, login, logout, request, refresh };
 }

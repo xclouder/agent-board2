@@ -19,6 +19,7 @@ import {
 export type { Connection, Conversation, Snapshot } from "@agentboard2/protocol";
 
 export interface ClientEvents {
+  mediaTicket?(hostId: string): Promise<string>;
   diagnostic?(event: DiagnosticEvent): void;
   board?(snapshot: Snapshot): void;
   conversation?(conversation: Conversation): void;
@@ -69,8 +70,8 @@ function mergeBoard(snapshot: Snapshot, delta: BoardDelta): Snapshot {
   return {
     ...(metadata ?? snapshot),
     rpc: snapshot.rpc,
-    capabilities: metadata && snapshot.capabilities?.relaySettings
-      ? { ...metadata.capabilities, relaySettings: true }
+    capabilities: metadata && snapshot.capabilities?.personalWorkspaces
+      ? { ...metadata.capabilities, personalWorkspaces: true }
       : (metadata ?? snapshot).capabilities,
     projects: mergeBoardCollection(snapshot.projects, delta.projects),
     tasks: mergeBoardCollection(snapshot.tasks, delta.tasks),
@@ -182,7 +183,8 @@ export class BoardClient {
           this.send = transport.send;
         }
         const auth = config.kind === "relayGroup"
-          ? { groupId: config.groupId, ticket: config.ticket } : { token: config.token };
+          ? { groupId: config.groupId, ticket: this.scope === "media" && this.events.mediaTicket
+              ? await this.events.mediaTicket(config.serverId) : config.ticket } : { token: config.token };
         const snapshot = await this.request("auth", { ...auth, rpc: this.versions, boardDelta: true,
           ...(this.activateMux && { relayMux: 1 }),
           ...(this.scope && { scope: this.scope }) }) as Snapshot;
@@ -204,7 +206,9 @@ export class BoardClient {
   call<M extends Method>(method: M, params: Params<M>): Promise<Results[M]> {
     if (this.protocol === undefined) return Promise.reject(new Error("Daemon is disconnected"));
     if (this.protocol < 2 && rpcV2Methods.has(method)) return Promise.reject(new ProtocolUpgradeError("daemon"));
-    if (this.mux && !this.scope && isMediaRequest(method)) return this.mediaCall(method, params);
+    // Account tickets are single-use. Without a ticket issuer, reuse the authenticated mux.
+    const singleUse = this.connection.kind === "relayGroup" && this.connection.groupId === "account-v1";
+    if (this.mux && !this.scope && (!singleUse || this.events.mediaTicket) && isMediaRequest(method)) return this.mediaCall(method, params);
     return this.request(method, params) as Promise<Results[M]>;
   }
 
@@ -212,6 +216,7 @@ export class BoardClient {
     if (!this.media) {
       const client = new BoardClient(this.connection, {
         diagnostic: this.events.diagnostic,
+        mediaTicket: this.events.mediaTicket,
         disconnected: () => { if (this.media?.client === client) this.media = undefined; },
       }, this.createSocket, this.versions, "media");
       this.media = { client, ready: client.connect() };

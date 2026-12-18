@@ -5,8 +5,8 @@ import { WebSocketServer } from "ws";
 import pino from "pino";
 import {
   isMediaRequest, legacyRpcVersions, negotiateRpc, protocolUpgradeMessage, rpcV2Methods, rpcVersionRange, rpcVersions,
-  connectionSchema, precedingChatPlans, previewLoopbackHost, relayEndpointSchema, relaySettingsSchema, requests, requestEnvelope,
-  type Connection, type Conversation, type RelayPairing, type RelayStatus, type ServerFrame,
+  precedingChatPlans, requests, requestEnvelope,
+  type Connection, type Conversation, type ServerFrame,
 } from "@agentboard2/protocol";
 import {
   RpcMux, importPublicKey, importSecretKey, openDaemonSecureChannel, SecureChannelRejectedError,
@@ -16,7 +16,7 @@ import { builtInProviders, type ProviderPlugin } from "@agentboard2/providers";
 import { startRelayTransport, type RelaySocketLike } from "./relay-transport.js";
 import { AccountHost } from "./account-host.js";
 export { restoreHost } from "./host-backup.js";
-import { RelayGroupHosts } from "./relay-groups.js";
+import { WorkspacePool, type WorkspaceAccess } from "./workspaces.js";
 import { PanelPlugins } from "./panel-plugins.js";
 import { Teams } from "./teams.js";
 import { Board } from "./board.js";
@@ -34,8 +34,7 @@ export interface DaemonOptions {
   home?: string;
   port?: number;
   name?: string;
-  relay?: string;
-  publicRelay?: string;
+  workspace?: WorkspaceAccess;
   browserRuntime?: BrowserRuntime;
 }
 
@@ -43,15 +42,12 @@ export interface DaemonConnection {
   pid: number;
   managedByDesktop?: true;
   direct: Extract<Connection, { kind: "direct" }>;
-  pairing?: RelayPairing;
 }
 
 interface Settings {
   plugins?: string[];
   name?: string;
   port?: number;
-  relay?: string;
-  publicRelay?: string;
 }
 
 const log = pino({ level: process.env.AGENTBOARD2_LOG_LEVEL ?? "warn" });
@@ -84,23 +80,18 @@ async function loadProviders(home: string, settings: Settings): Promise<Map<stri
   return providers;
 }
 
-function validateRelay(url: string, identity: { id: string; token: string; publicKey: string }): Extract<Connection, { kind: "relay" }> {
-  return connectionSchema.parse({
-    kind: "relay", url: relayEndpointSchema.parse(url), serverId: identity.id, publicKey: identity.publicKey, token: identity.token,
-  }) as Extract<Connection, { kind: "relay" }>;
-}
-
 export async function startDaemon(options: DaemonOptions = {}): Promise<{
   connection: DaemonConnection;
   closed: Promise<void>;
+  busy():boolean;
   close(): Promise<void>;
 }> {
   const home = resolve(options.home ?? defaultHome());
   const unlock = lockHome(home);
   let server: WebSocketServer | undefined;
-  let relay: ReturnType<typeof startRelayTransport> | undefined;
+  const pool=options.workspace?undefined:new WorkspacePool(home+".workspaces",(dir,workspace)=>startDaemon({home:dir,workspace,port:0}));
   let account: AccountHost | undefined;
-  let groups: RelayGroupHosts | undefined;
+
   let store: Store | undefined;
   let browser: ChatBrowserHost | undefined;
   let preview: PortPreviewHost | undefined;
@@ -108,22 +99,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
   const stopped = Promise.withResolvers<void>();
   void stopped.promise.catch(() => undefined);
   let shuttingDown = false;
-  const managedByDesktop = process.env.AGENTBOARD2_MANAGED_DAEMON === "1";
+  const managedByDesktop = !options.home && process.env.AGENTBOARD2_MANAGED_DAEMON === "1";
   try {
     const settingsFile = join(home, "settings.json");
     const settings = readJson<Settings>(settingsFile, () => ({}));
     const port = options.port ?? settings.port ?? 8765;
     const identity = loadIdentity(home, options.name ?? settings.name);
-    const relayEndpoint = options.relay ?? settings.relay;
-    const remote = relayEndpoint ? validateRelay(relayEndpoint, identity) : undefined;
-    const pairing = remote ? {
-      name: identity.name.trim().slice(0, 180) || "AgentBoard2",
-      connection: validateRelay(options.publicRelay ?? settings.publicRelay ?? remote.url, identity),
-    } : undefined;
-    if (remote && pairing) {
-      groups = new RelayGroupHosts(join(home, "relay-groups.json"), remote.url, pairing.connection.url,
-        identity, () => relay?.connected() ?? false);
-    }
     const keys = { publicKey: importPublicKey(identity.publicKey), secretKey: importSecretKey(identity.secretKey) };
     const providers = await loadProviders(home, settings);
     const sockets = new Set<RelaySocketLike>();
@@ -138,19 +119,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
     const board = new Board(store, { id: identity.id, name: identity.name }, providers, (frame) => {
       if ("event" in frame && frame.event === "board") teams?.schedule();
       for (const peer of peers) peer(frame);
-    }, home, !!browser, !!remote);
-    if (remote) {
-      const endpoint = new URL(remote.url);
-      const relayPort = previewLoopbackHost(endpoint.hostname) &&
-        (Number(endpoint.port) || (endpoint.protocol === "wss:" ? 443 : 80));
-      preview = new PortPreviewHost((taskId) => board.assertPreviewWorkspace(taskId), () => {
-        const listener = server?.address();
-        return new Set([
-          ...(listener && typeof listener === "object" ? [listener.port] : []),
-          ...(relayPort ? [relayPort] : []),
-        ]);
-      });
-    }
+    }, home, !!browser, true);
+    preview=new PortPreviewHost(taskId=>board.assertPreviewWorkspace(taskId),()=>{
+      const address=server?.address();
+      return new Set(address&&typeof address==="object"?[address.port]:[]);
+    });
     teams = new Teams(store, board, error => log.error({ err: error }, "Team scheduling failed"));
     board.teamRuntime = teams;
     const plugins = new PanelPlugins(home, board);
@@ -163,12 +136,18 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       logger:log,serverId,relayEndpoint,attachSocket:socket=>attach(socket,true,serverId)
     }));
     const methods = {
-      "account.host": (input:unknown)=>account!.command(requests["account.host"].parse(input)),
-      "team.access": (input: unknown) => {
-        const { access } = requests["team.access"].parse(input);
-        store!.update(state => { state.teamAccess = access; });
-        board.refreshTeams();
-        return access;
+      "workspace.open": (input:unknown)=>{
+        if(!pool)throw Error("不可从个人空间切换其他账号");
+        return pool.open(requests["workspace.open"].parse(input));
+      },
+      "account.host": (input:unknown)=>{
+        const command=requests["account.host"].parse(input);
+        if(command.op==="begin"){
+          const owner=options.workspace?.owner;
+          if(owner && (owner.server!==command.server||owner.email!==command.email.toLowerCase()))throw Error("只能绑定到当前个人空间");
+          if(!owner&&managedByDesktop)throw Error("请登录个人空间后注册主机");
+        }
+        return account!.command(command);
       },
       "team.shared": () => board.library.shared(),
       "team.library": () => board.library.list(),
@@ -187,7 +166,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "plugin.refresh": (input: unknown) => plugins.refresh(requests["plugin.refresh"].parse(input)),
       "plugin.start": (input: unknown, _owner: string, signal: AbortSignal) => plugins.start(requests["plugin.start"].parse(input), signal),
       "diagnostics.upload": (input: unknown) => diagnostics.upload(input),
-      "diagnostics.ping": () => ({ relayMs: relay?.latency() }),
+      "diagnostics.ping": () => ({ relayMs: account?.latency() }),
       "chat.linkPreview": (input: unknown) => getLinkPreview(requests["chat.linkPreview"].parse(input).url),
       "chat.githubReference": (input: unknown) => board.getGitHubReference(requests["chat.githubReference"].parse(input)),
       "chat.githubLinkPreview": (input: unknown) => board.getGitHubLinkPreview(requests["chat.githubLinkPreview"].parse(input)),
@@ -463,7 +442,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         if (!parsed.success) return;
         const { id, method, params } = parsed.data;
         const finish = version !== undefined && parsed.data.trace
-          ? diagnostics.begin(parsed.data.trace, method, protectedRelay ? relay?.latency() : undefined) : undefined;
+          ? diagnostics.begin(parsed.data.trace, method, protectedRelay ? account?.latency() : undefined) : undefined;
         const send = (frame: ServerFrame) => {
           if (finish && "id" in frame) frame.daemonMs = finish("error" in frame);
           enqueue(frame, method);
@@ -476,14 +455,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           let checkSession: (() => Promise<unknown>) | undefined;
           if(accountId && method==="auth" && groupId==="account-v1" && typeof ticket==="string" && ticket.length<=256){
             const grant=await account?.authorize(accountId,ticket).catch(()=>undefined);
-            checkSession=grant?.check;
+            checkSession=grant?.owner?grant.check:undefined;
             accountOwner=grant?.owner===true;
-          } else if (!accountId && method === "auth" && protectedRelay && groups &&
-              typeof groupId === "string" && groupId.length <= 128 && typeof ticket === "string" && ticket.length <= 2048) {
-            checkSession = await groups.authorize(groupId, ticket, peer.signal).catch(() => undefined);
+          } else if(!protectedRelay && options.workspace && method==="auth"){
+            checkSession=await options.workspace.redeem(auth.token).catch(()=>undefined);
           }
           if (peer.signal.aborted) return;
-          if (method !== "auth" || ((accountId || !sameToken(identity.token, auth.token)) && !checkSession)) {
+          if (method !== "auth" || (!checkSession && (protectedRelay || options.workspace || !sameToken(identity.token,auth.token)))) {
             send({ id, error: "认证失败" });
             void queue.then(() => socket.close(1008, "Authentication failed"));
             return;
@@ -505,7 +483,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           const multiplex = protectedRelay && selected >= 2 && auth.relayMux === 1 && scope !== "preview";
           if (scope !== undefined && !(scope === "media" && multiplex) &&
               !(scope === "preview" && protectedRelay && preview && selected >= 2)) {
-            send({ id, error: "预览转发需要已配对的 Relay 连接" });
+            send({ id, error: "预览转发需要个人主机连接" });
             void queue.then(() => socket.close(1008, "Unsupported connection scope"));
             return;
           }
@@ -525,7 +503,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             sessionTimer = setTimeout(() => void monitor(), 10_000);
           }
           if (previewOnly) {
-            send({ id, result: { host: { id: identity.id, name: identity.name }, capabilities: { remotePortPreview: true },
+            send({ id, result: { host: { id: accountId??identity.id, name: identity.name }, capabilities: { remotePortPreview: true },
               rpc: { version, supported: rpcVersions } } });
             return;
           }
@@ -547,7 +525,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           const snapshot = updates?.snapshot ?? initial;
           send({ id, result: {
             ...snapshot,
-            capabilities: protectedRelay ? snapshot.capabilities : { ...snapshot.capabilities, relaySettings: true },
+            capabilities: protectedRelay ? snapshot.capabilities : { ...snapshot.capabilities, personalWorkspaces: true },
             rpc,
           } });
           enableMux();
@@ -568,56 +546,17 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             send({ id, error: protocolUpgradeMessage("client"), upgrade: "client" });
             return;
           }
-          if(protectedRelay && method==="account.host")throw Error("仅本机可绑定主机");
-          if (protectedRelay && method.startsWith("team.")) {
-            const access = store!.state.teamAccess;
-            if (method === "team.access" || !(accountOwner || access === "manage" || (access === "shared" && method === "team.shared")))
-              throw new Error("请在工程机本机设置团队共享权限");
-          }
+          if(protectedRelay && (method==="account.host"||method==="workspace.open"))throw Error("仅本机可绑定主机");
+          if(protectedRelay&&!accountOwner)throw Error("仅主机所有者可访问");
           if (protectedRelay && method.startsWith("plugin.")) throw new Error("仅本机可使用面板插件");
           if (protectedRelay && method.startsWith("speech.cleanup.")) {
             throw new Error("请在本机使用 AI 语音修订");
           }
-          if (method === "relay.settings" && !protectedRelay) {
-            const status: RelayStatus = {
-              endpoint: remote?.url,
-              publicEndpoint: (options.publicRelay ?? settings.publicRelay) ? pairing?.connection.url : undefined,
-              managed: managedByDesktop,
-              connected: relay?.connected() ?? false,
-              groupCreationAuthorized: groups?.hasCreationAccess,
-              pairing,
-            };
-            send({ id, result: status });
-            return;
-          }
-          if (method === "relay.groups" && !protectedRelay) {
-            send({ id, result: groups?.list() ?? [] });
-            return;
-          }
-          if (!protectedRelay && (method === "relay.group.create" || method === "relay.group.join" || method === "relay.group.leave")) {
-            if (!groups) throw new Error("请先配置 Relay");
-            let result: Promise<unknown>;
-            if (method === "relay.group.create") {
-              const { name, creationKey } = requests[method].parse(params);
-              result = groups.create(name, creationKey);
-            } else if (method === "relay.group.join") {
-              result = groups.join(requests[method].parse(params).link);
-            } else {
-              result = groups.leave(requests[method].parse(params).groupId);
-            }
-            void result.then((value) => send({ id, result: value }),
-              (error: unknown) => send({ id, error: error instanceof Error ? error.message : String(error) }));
-            return;
-          }
-          if ((method === "daemon.shutdown" || method === "relay.configure") && !protectedRelay && managedByDesktop) {
+          if(method.startsWith("relay.")||method==="team.access")throw Error("配对模式已停用，请使用个人空间");
+          if (method === "daemon.shutdown" && !protectedRelay && !options.workspace && managedByDesktop) {
+            if(pool?.busy())throw Error("个人空间仍有运行中的任务");
             if (board.busy) throw new Error("请先结束正在运行的 Agent 与终端，再重启 daemon");
             if (dictation.activeRecording) throw new Error("请先结束语音输入，再重启 daemon");
-            if (method === "relay.configure") {
-              const { endpoint, publicEndpoint } = relaySettingsSchema.parse(params);
-              writeJson(settingsFile, {
-                ...readJson<Settings>(settingsFile, () => ({})), relay: endpoint, publicRelay: publicEndpoint,
-              });
-            }
             shuttingDown = true;
             send({ id, result: true });
             void queue.then(() => closeDaemon?.()).catch((error) => log.error({ err: error }, "Daemon shutdown error"));
@@ -737,15 +676,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       pid: process.pid,
       ...(managedByDesktop && { managedByDesktop: true as const }),
       direct: { kind: "direct", url: `ws://127.0.0.1:${address.port}/ws`, token: identity.token },
-      pairing,
     };
-    if (remote) {
-      relay = startRelayTransport({
-        logger: log, serverId: identity.id, relayEndpoint: remote.url,
-        attachSocket: (socket) => attach(socket, true),
-      });
-    }
-    writeJson(join(home, "connection.json"), connection);
+    if(!options.workspace)writeJson(join(home,"connection.json"),connection);
+    pool?.resume();
     let closing: Promise<void> | undefined;
     closeDaemon = () => closing ??= (async () => {
       shuttingDown = true;
@@ -755,9 +688,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       preview?.close();
       for (const socket of sockets) socket.terminate();
       await account?.stop();
-      await groups?.stop();
+      await pool?.stop();
       await Promise.all([board.stop(), dictation.close(), cleanup.close()]);
-      await relay?.stop();
+
       await new Promise<void>((done) => listener.close(() => done()));
     })().finally(() => {
       try { store?.close(); } finally { unlock(); }
@@ -765,16 +698,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       stopped.reject(error);
       throw error;
     });
-    void account.start();
+    if (!managedByDesktop) void account.start();
     plugins.startPolling();
     teams.schedule();
-    return { connection, closed: stopped.promise, close: closeDaemon };
+    return { connection, closed: stopped.promise, close: closeDaemon,busy:()=>board.busy||dictation.activeRecording };
   } catch (error) {
     browser?.close();
     preview?.close();
     await account?.stop();
-    await groups?.stop();
-    await relay?.stop();
+    await pool?.stop();
     server?.close();
     try { store?.close(); } finally { unlock(); }
     throw error;

@@ -703,7 +703,7 @@ export function ChatResumeHistory({ request, machine, machines, clientFor, conne
       failed={Boolean(catalogue?.issues.length || [...(catalogue?.progress.values() ?? [])].some(({ failed }) => failed > 0))}
       agents={nativeProviders.map((id) => ({ id, name: providerName(id), progress: catalogue?.progress.get(id) }))} />}
     {!!trimmed && local?.snapshot?.resumeSearch && !local.snapshot.resumeSearch.enabled && <View style={styles.searchNotice}>
-      <Text style={styles.detail}>搜索会话详情和消息预览。开启全文搜索后，可查找应用会话和本机支持的 CLI 会话正文，已配对设备也可搜索。</Text>
+      <Text style={styles.detail}>搜索会话详情和消息预览。开启全文搜索后，可查找应用会话和本机支持的 CLI 会话正文，本人已连接的设备也可搜索。</Text>
       <View style={styles.noticeAction}>
         <Button disabled={enabling} onPress={() => void enableContentSearch()}>{enabling ? "正在建立索引…" : "启用全文搜索"}</Button>
       </View>

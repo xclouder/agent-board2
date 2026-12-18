@@ -3,7 +3,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { BoardClient } from "./index.js";
 import { connectionSchema, parsePreviewUrl, previewChunkBytes, type Connection } from "@agentboard2/protocol";
 
-type RelayConnection = Extract<Connection, { kind: "relay" }>;
+type RelayConnection = Extract<Connection, { kind: "relay"|"relayGroup" }>;
 type Destination = { host: string; port: number; taskId: string };
 type Channel = { client: BoardClient; ready: Promise<BoardClient> };
 type Entry = {
@@ -143,8 +143,8 @@ export class DesktopPortPreviews {
   async prepare({ connection: raw, taskId, url: rawUrl }: { connection: unknown; taskId: string; url: string }) {
     const connection = connectionSchema.parse(raw);
     const address = typeof rawUrl === "string" && parsePreviewUrl(rawUrl);
-    if (connection.kind !== "relay" || !address || typeof taskId !== "string" || !taskId || taskId.length > 256) {
-      throw new Error("预览转发需要已配对的主机网址");
+    if ((connection.kind !== "relay" && !(connection.kind==="relayGroup" && connection.groupId==="account-v1")) || !address || typeof taskId !== "string" || !taskId || taskId.length > 256) {
+      throw new Error("预览转发需要已授权的主机网址");
     }
     const { url, host, port } = address;
     const signature = createHash("sha256").update(JSON.stringify(connection)).digest("hex");

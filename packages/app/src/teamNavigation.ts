@@ -2,7 +2,7 @@ import { createContext } from "react";
 import type { Machine } from "./useFleet";
 
 export function canManageTeams(machine?: Machine) {
-  return machine?.key === "local" || machine?.key.startsWith("owner:") || machine?.snapshot?.capabilities?.teamAccess === "manage";
+  return machine?.key === "local" || machine?.key.startsWith("owner:");
 }
 export interface TeamTarget {
   machineKey?: string;

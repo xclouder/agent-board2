@@ -6,14 +6,13 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { BoardClient } from "@agentboard2/client";
-import { createPairingLink } from "@agentboard2/protocol";
+import { enroll } from "./fixtures/account-host.mjs";
 import { startDaemon } from "@agentboard2/daemon";
 
 const appVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const apk = resolve(process.env.AGENTBOARD2_TEST_APK ?? `artifacts/AgentBoard2-android-${appVersion}.apk`);
 const relay = process.env.AGENTBOARD2_TEST_RELAY;
-const androidRelay = process.env.AGENTBOARD2_TEST_ANDROID_RELAY;
-assert.ok(relay && androidRelay, "Set AGENTBOARD2_TEST_RELAY and AGENTBOARD2_TEST_ANDROID_RELAY");
+assert.ok(relay?.startsWith("wss://"), "Set AGENTBOARD2_TEST_RELAY to a WSS endpoint reachable by PC and Android");
 
 const devices = execFileSync("adb", ["devices"], { encoding: "utf8" })
   .split(/\r?\n/u).filter((line) => /\sdevice$/u.test(line)).map((line) => line.split(/\s+/u)[0]);
@@ -98,6 +97,7 @@ async function fill(label, value) {
     await sleep(140);
   }
   await shell("input", "keyevent", "KEYCODE_BACK");
+  if (["密码", "设备验证码或恢复密钥"].includes(label)) return;
   let received;
   await until(async () => {
     received = (await elements()).find((node) => matches(node, label) && node.class === "android.widget.EditText")?.text ?? received;
@@ -140,8 +140,10 @@ async function openChatTabs() {
 }
 
 const daemon = await startDaemon({
-  home: join(home, "daemon"), name: "PC Android test", port: 0, relay, publicRelay: androidRelay,
+  home: join(home, "daemon"), name: "PC Android test", port: 0,
 });
+const fixture = await enroll(daemon, relay);
+let forwarded = false;
 const pc = new BoardClient(daemon.connection.direct);
 
 try {
@@ -156,11 +158,18 @@ try {
   } else {
     await shell("am", "force-stop", appId);
   }
-  const link = createPairingLink(daemon.connection.pairing);
-  const launched = await shell("am", "start", "-a", "android.intent.action.VIEW", "-d", `'${link}'`, appId);
-  assert.ok(!launched.includes("Error:"), "The APK must register the AgentBoard2 pairing link");
-  await find(`连接到 ${daemon.connection.pairing.name} · ${daemon.connection.pairing.connection.url}`);
-  await tap("连接机器");
+  await adb(["reverse", "--no-rebind", "tcp:" + fixture.port, "tcp:" + fixture.port]);
+  forwarded = true;
+  await openApp();
+  await tap("账号与主机");
+  await fill("账号服务器地址",fixture.server);
+  await tap("检测并继续");
+  await fill("邮箱",fixture.email);
+  await fill("密码",fixture.password);
+  await fill("设备验证码或恢复密钥",await fixture.loginCode());
+  await tap("登录");
+  await find("我的主机");
+  await tap("关闭弹窗");
   await openWindowsProject();
   console.log("Android authenticated the Windows daemon through the relay");
 
@@ -328,6 +337,8 @@ try {
 } finally {
   pc.close();
   await daemon.close();
+  fixture.close();
+  if (forwarded) await adb(["reverse","--remove","tcp:" + fixture.port]).catch(() => {});
   try { await shell("rm", "-f", dump); } catch { /* Device may already be offline. */ }
   try { rmSync(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 }); }
   catch (error) {

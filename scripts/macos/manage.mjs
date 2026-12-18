@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { BoardClient } from "@agentboard2/client";
-import { createPairingLink, relayEndpointSchema } from "@agentboard2/protocol";
+
 import QRCode from "qrcode";
 import { WebSocket } from "ws";
 
@@ -45,14 +45,13 @@ async function probe() {
   const client = new BoardClient(direct, {}, url => new WebSocket(url));
   try {
     await client.connect();
-    return { pid, ...await client.call("relay.settings", {}) };
+    return { pid, ...await client.call("account.host", {op:"status"}) };
   } finally { client.close(); }
 }
 
 async function status() {
-  const { pid, connected, endpoint, pairing } = await probe();
-  console.log("Daemon", version, "PID", pid, pairing?.name ?? "", "Relay:",
-    !endpoint ? "unconfigured" : connected ? "connected" : "disconnected");
+  const { pid, name, bound, online } = await probe();
+  console.log("Daemon",version,"PID",pid,name,bound?(online?"online":"offline"):"local");
 }
 
 async function stop() {
@@ -76,7 +75,7 @@ async function start() {
 function agent(options) {
   const xml = s => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   const args = [join(current, "bin/node"), join(current, "daemon.cjs"), "daemon", "start"];
-  for (const key of ["relay", "public-relay", "name"]) {
+  for (const key of ["name"]) {
     if (options[key]) args.push("--" + key, options[key]);
   }
   const path = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", dirname(launcher), join(current, "bin")].join(":");
@@ -96,7 +95,7 @@ function agent(options) {
 
 async function install(args) {
   const { values } = parseArgs({ args, options: {
-    name: { type: "string" }, relay: { type: "string" }, "public-relay": { type: "string" }, update: { type: "boolean" },
+    name: { type: "string" }, update: { type: "boolean" },
   } });
   const old = linkTarget(current);
   const previous = read(plist);
@@ -113,11 +112,6 @@ async function install(args) {
   const saved = read(config);
   const options = { ...JSON.parse(saved ?? "{}"), ...values };
   delete options.update;
-  if (values.relay && !values["public-relay"]) delete options["public-relay"];
-  for (const key of ["relay", "public-relay"]) {
-    if (options[key] !== undefined) relayEndpointSchema.parse(options[key]);
-  }
-  if (options["public-relay"] && !options.relay) throw new Error("--public-relay requires --relay");
   execFileSync(process.execPath, ["--input-type=module", "-e",
     "import 'node-pty';import 'koffi';import '@vscode/ripgrep-universal';import 'transcribe-cpp'"], { cwd: here });
   for (const path of [home, dirname(plist), dirname(launcher)]) mkdirSync(path, { recursive: true });
@@ -128,7 +122,7 @@ async function install(args) {
     if (!existing) symlinkSync(target, launcher);
     await start();
     writeFileSync(config, JSON.stringify(options));
-    console.log("Installed. Run", launcher, options.relay ? "pair --qr" : "status");
+    console.log("Installed. Run", launcher, "status");
   } catch (error) {
     console.error(error.message);
     if (loaded()) launch("bootout", service);
@@ -152,16 +146,10 @@ async function run([command, ...args]) {
     case "restart": await stop(); return start();
     case "version": case "--version": return console.log(version);
     case "status": return status();
-    case "pair": {
-      const { pairing } = await probe();
-      if (!pairing) throw new Error("Configure --relay with the installer first");
-      const link = createPairingLink(pairing);
-      return console.log(args.includes("--link") ? link : await QRCode.toString(link, { type: "terminal", small: true }));
-    }
-    case "logs": case "group": case "cli": {
+    case "logs": case "host": case "cli": {
       const logs = command === "logs";
       const params = logs ? ["-n", "100", ...(args.includes("-f") ? ["-f"] : []), log]
-        : [cli, ...(command === "group" ? ["daemon", "group"] : []), ...args];
+        : [cli, ...(command === "host" ? ["host"] : []), ...args];
       const child = spawnSync(logs ? "/usr/bin/tail" : process.execPath, params,
         { stdio: "inherit", env: { ...process.env, AGENTBOARD2_HOME: home } });
       if (child.error) throw child.error;
@@ -169,7 +157,7 @@ async function run([command, ...args]) {
       return;
     }
     default:
-      console.log("agentboard2-daemon start|stop|restart|status|logs [-f]|pair [--qr|--link]|group ...|cli ...|version|update");
+      console.log("agentboard2-daemon start|stop|restart|status|logs [-f]|host ...|cli ...|version|update");
       if (command && !["help", "--help"].includes(command)) process.exitCode = 1;
   }
 }

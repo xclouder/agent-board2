@@ -86,7 +86,7 @@ export function DictationSettings({ client, scope, afterSelect }: { client?: Boa
   }
 
   return <View style={styles.content}>
-      <Text style={styles.subtitle}>{desktop ? "通过此电脑上的模型转写语音。" : "下载或选择模型，即可在配对的电脑上启用语音输入。"}</Text>
+      <Text style={styles.subtitle}>{desktop ? "通过此电脑上的模型转写语音。" : "下载或选择模型，即可在已连接的个人主机上启用语音输入。"}</Text>
       <ErrorText error={client ? error ?? loadError : desktop ? "本机 daemon 离线，转写暂不可用。" : "电脑离线，请连接后重试"} />
       {client && !setup && !loadError && <ActivityIndicator color="#555" />}
       {client && setup && (

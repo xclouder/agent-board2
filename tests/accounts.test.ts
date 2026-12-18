@@ -31,8 +31,12 @@ test("self-hosted account, device proofs, explicit enrollment, encrypted access,
     accountRequest<T>(server, op, body, token);
   const clients: BoardClient[] = [];
   const daemons: Awaited<ReturnType<typeof startDaemon>>[] = [];
-  const connect = async (connection: Connection) => {
-    const c = new BoardClient(connection, {}, (url) => new WebSocket(url) as unknown as globalThis.WebSocket);
+  const connect = async (connection: Connection, mediaTicket?: () => Promise<string>) => {
+    const c = new BoardClient(
+      connection,
+      { mediaTicket },
+      (url) => new WebSocket(url) as unknown as globalThis.WebSocket,
+    );
     clients.push(c);
     await c.connect();
     return c;
@@ -58,6 +62,53 @@ test("self-hosted account, device proofs, explicit enrollment, encrypted access,
     const other = await call<AccountLogin>("register", { ...credentials, email, proof: invite.code });
     const daemon = await start();
     const c = await connect(daemon.connection.direct);
+    const directory = (token: string) => call<AccountDirectory>("directory", {}, token);
+    const first = await directory(owner.token),
+      next = await directory(other.token);
+    const open = (token: string, workspaceId: string) => c.call("workspace.open", { server, token, workspaceId });
+    await expect(open(other.token, first.workspace.id)).rejects.toThrow("无权");
+    const ticketA = await open(owner.token, first.workspace.id);
+    const a = await connect(ticketA);
+    await expect(connect(ticketA)).rejects.toThrow();
+    const b = await connect(await open(other.token, next.workspace.id));
+    const personal = await a.call("project.add", { path: root, name: "A-only" });
+    await a.call("task.create", { projectId: personal.id, title: "private", description: "A task" });
+    const ownRole = {
+      name: "my-role",
+      skills: [],
+      servers: [],
+      providerId: "codex",
+      persona: "private",
+      manual: false,
+      mode: "inherit" as const,
+    };
+    await a.call("team.manage", { revision: 0, change: { op: "role", role: ownRole } });
+    await expect(a.call("account.host", { op: "begin", server, name: "wrong", email, sync: false })).rejects.toThrow(
+      "个人空间",
+    );
+    for (const client of [b, c]) {
+      expect((await client.call("team.library", {})).roles).toEqual([]);
+      expect((await client.call("board.get", {})).tasks).toEqual([]);
+    }
+    const again = await connect(await open(second.token, first.workspace.id));
+    expect((await again.call("team.library", {})).roles[0].name).toBe("my-role");
+    expect((await again.call("board.get", {})).tasks[0].title).toBe("private");
+    const org = await call<{ id: string }>("org-create", { name: "Research" }, owner.token);
+    const orgCode = await call<{ code: string }>("org-invite", org, owner.token);
+    await call("org-join", orgCode, other.token);
+    await expect(call("org-join", orgCode, other.token)).rejects.toThrow();
+    await expect(open(owner.token, org.id)).rejects.toThrow();
+    const source = { kind: "git", scope: "team", location: "https://example.com/dev/tools.git", ref: "main" };
+    const push = (token: string, item: unknown) => call("org-source", { id: org.id, source: item, revision: 0 }, token);
+    await expect(push(other.token, source)).rejects.toThrow();
+    await expect(push(owner.token, { ...source, location: "https://secret@example.com/a.git" })).rejects.toThrow();
+    await expect(push(owner.token, { ...source, roles: [ownRole] })).rejects.toThrow();
+    await push(owner.token, source);
+    await expect(push(owner.token, source)).rejects.toThrow("刷新");
+    const member = await directory(other.token);
+    expect(member.organizations[0].sources).toEqual([source]);
+    expect(member.catalog.roles).toEqual([]);
+    expect(member.hosts).toEqual([]);
     const project = await c.call("project.add", { path: root, name: "existing" });
     const task = await c.call("task.create", { projectId: project.id, title: "keep", description: "safe" });
     const role = {
@@ -104,14 +155,21 @@ test("self-hosted account, device proofs, explicit enrollment, encrypted access,
       url: relay.url,
       ticket: await getTicket(second.token),
     };
-    const remote = await connect(connection);
+    const remote = await connect(connection, () => getTicket(second.token));
+    writeFileSync(join(root, "sample.txt"), "sample");
+    const file = await remote.call("chat.workspace.download", { taskId: task.id, path: "sample.txt", offset: 0 });
+    expect(Buffer.from(file.data, "base64").toString()).toBe("sample");
     expect((await remote.call("board.get", {})).tasks[0].id).toBe(task.id);
     await expect(connect(connection)).rejects.toThrow();
     await expect(remote.call("account.host", { op: "unlink" })).rejects.toThrow("仅本机");
-    await call("grant", { id, email }, owner.token);
-    const guest = await connect({ ...connection, ticket: await getTicket(other.token) });
-    await expect(guest.call("team.library", {})).rejects.toThrow("权限");
-    await call("ungrant", { id, email }, owner.token);
+    await expect(call("grant", { id, email }, owner.token)).rejects.toThrow();
+    await expect(call("ticket", { id }, other.token)).rejects.toThrow();
+    await expect(
+      remote.call("workspace.open", { server, token: other.token, workspaceId: randomUUID() }),
+    ).rejects.toThrow("仅本机");
+    expect((await directory(other.token)).hosts).toEqual([]);
+    await call("org-remove", { id: org.id, member: next.workspace.id }, owner.token);
+    expect((await directory(other.token)).organizations).toEqual([]);
     await call("logout", {}, second.token);
     await expect(getTicket(second.token)).rejects.toThrow();
     await expect
@@ -130,6 +188,9 @@ test("self-hosted account, device proofs, explicit enrollment, encrypted access,
     await call("enable", { id }, owner.token);
     await c.call("account.host", { op: "unlink" });
     expect(await hosts(owner.token)).toEqual([]);
+    await expect(c.call("account.host", { op: "begin", server, name: "wrong", email, sync: false })).rejects.toThrow(
+      "另一个个人空间",
+    );
     await expect(
       c.call("account.host", {
         op: "begin",

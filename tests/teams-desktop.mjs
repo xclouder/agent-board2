@@ -5,15 +5,21 @@ import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { _electron } from "playwright-core";
 import { BoardClient } from "@agentboard2/client";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { accountServer } from "../packages/daemon/dist/account-server.js";
+import { accountRequest } from "@agentboard2/protocol";
 import { teamRelay } from "./fixtures/team-relay.mjs";
 import { readConnection, startDaemon } from "@agentboard2/daemon";
 import { WebSocket } from "ws";
 
-const home = mkdtempSync(join(tmpdir(), "agentboard2-teams-"));
+const root = mkdtempSync(join(tmpdir(), "agentboard2-teams-"));
+const home = join(root, "home");
+mkdirSync(home);
 const checkout = join(home, "project");
 mkdirSync(checkout);
 writeFileSync(join(home, "settings.json"), JSON.stringify({ port: 0, name: "Teams fixture" }));
-let app, client, relay, remote, admin;
+let app, client, relay, remote, admin, service;
 try {
   app = await _electron.launch({
     executablePath: createRequire(import.meta.url)("electron"),
@@ -98,10 +104,6 @@ try {
   await shot("role-editor");
   await button("保存角色").click();
   await button("编辑角色").waitFor();
-  await button("团队共享权限").click();
-  await menu("仅共享配置").click();
-  await button("确认仅共享配置").click();
-  await button("确认仅共享配置").waitFor({state:"hidden"});
   await button("设为共享").click();
   await button("取消共享").waitFor();
   await shot("roles");
@@ -143,21 +145,37 @@ try {
   assert.equal(active.members[0].role,"客户端开发");
   console.log("Library, role, reusable team and objective passed");
   relay = await teamRelay();
-  remote = await startDaemon({home: join(home,"remote"),name:"工程机 B",port:0,relay:relay.url});
+  const bootstrap=randomUUID(), email="owner@example.org";
+  service=accountServer({file:join(home,"test-account.db"),bootstrap,relay:relay.url});
+  service.listen(0,"127.0.0.1"); await once(service,"listening");
+  const server="http://127.0.0.1:"+service.address().port;
+  const {token}=await accountRequest(server,"register",{name:"Owner",device:"PC",email,password:randomUUID(),proof:bootstrap});
+  const {workspace}=await accountRequest(server,"directory",{},token);
+  const local=new BoardClient(await client.call("workspace.open",{server,token,workspaceId:workspace.id}),{},url=>new WebSocket(url));
+  const snapshot=await local.connect();
+  assert.equal(snapshot.tasks.length,0);
+  const shared=await client.call("team.shared",{});
+  await local.call("team.manage",{revision:0,change:{op:"role",role:shared.roles[0]}});
+  await local.call("team.manage",{revision:1,change:{op:"roster",roster:shared.rosters[0]}});
+  local.close();
+  remote = await startDaemon({home: join(home,"remote"),name:"工程机 B",port:0});
   admin = new BoardClient(remote.connection.direct,{},url=>new WebSocket(url));
   await admin.connect();
-  await admin.call("team.access",{access:"manage"});
+  const {code}=await admin.call("account.host",{op:"begin",name:"工程机 B",server,email,sync:false});
+  const {id}=await accountRequest(server,"inspect",{code},token);
+  await accountRequest(server,"approve",{code,id},token);
+  await admin.call("account.host",{op:"finish"});
   const remoteProject=await admin.call("project.add",{path:checkout,name:"远端工程"});
   await admin.call("provider.set",{providerId:"codex",config:{command:process.execPath,args:[resolve("tests/fixtures/agent.mjs"),"codex"]}});
-  await page.evaluate(pair=>localStorage.setItem("agentboard2:relay-connections",JSON.stringify([pair])),remote.connection.pairing);
+  await page.evaluate(async s=>localStorage.setItem("agentboard2.account",await window.agentboard2.account("protect",JSON.stringify(s))),{token,server,relay:relay.url});
   await page.reload();
-  await page.getByText("远端工程",{exact:true}).first().waitFor();
+  await page.getByText("远端工程",{exact:true}).first().waitFor({timeout:35000});
   await button("团队管理").click();
   await button("切换工程机").click();
   await menu("工程机 B").click();
   await button("从其他机器导入").click();
   await button("共享来源").click();
-  await menu("Teams fixture").click();
+  await menu(snapshot.host.name).click();
   await button("导入").click();
   await button("已导入").waitFor();
   await shot("shared-rosters");
@@ -178,17 +196,17 @@ try {
   await page.getByText(/fixture session .*团队目标：Submit 远端团队测试/u).first().waitFor();
   await button("查看团队").first().click();
   await button("查看汇总").waitFor();
-  await admin.call("team.access",{access:"off"});
-  await page.getByText(/请在工程机上打开团队管理/u).waitFor();
+  await accountRequest(server,"disable",{id},token);
+  await page.getByText(/机器离线/u).first().waitFor({timeout:25000});
   console.log("Remote import, dependency checks and live revocation passed");
 } finally {
   admin?.close();
   await remote?.close();
-  relay?.close();
+  relay?.close();service?.closeAllConnections();service?.close();
   client?.close();
   if (app) await Promise.race([app.close().catch(() => {}), new Promise(resolve => setTimeout(resolve, 5000))]);
   try { process.kill(readConnection(home).pid); } catch { /* Test daemon already exited. */ }
-  try { rmSync(home, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 }); }
+  try { rmSync(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 }); }
   catch (error) {
     if (process.platform !== "win32" || !["EPERM", "EBUSY"].includes(error.code)) throw error;
     console.warn("Windows still holds the isolated Electron test profile:", home);

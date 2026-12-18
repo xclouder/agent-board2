@@ -49,6 +49,15 @@ export class AccountHost {
       this.issue = "账号主机配置读取失败，请检查 account-host.json";
     }
   }
+  latency() {
+    return this.link?.latency();
+  }
+  private owner() {
+    return readJson<{ server: string; email: string; id?: string } | undefined>(
+      join(this.home, "personal-owner.json"),
+      () => undefined,
+    );
+  }
   private status(): AccountHostStatus {
     const b = this.binding;
     return {
@@ -85,6 +94,9 @@ export class AccountHost {
       }
       if (input.op === "begin") {
         if (b || this.issue) throw Error("请先处理已有绑定");
+        const prior = this.owner();
+        if (prior && (prior.server !== input.server || prior.email !== input.email.toLowerCase()))
+          throw Error("此数据目录已属于另一个个人空间，请使用独立目录");
         const backup = backupHost(this.home);
         const token = randomBytes(32).toString("base64url");
         const email = input.email.toLowerCase();
@@ -109,14 +121,20 @@ export class AccountHost {
         this.binding = pending;
       } else if (input.op === "finish") {
         if (!b || b.id) throw Error("无待确认的绑定");
-        const result = await accountRequest<{ id: string; relay: string; email: string; pending?: boolean }>(
-          b.server,
-          "poll",
-          {},
-          b.token,
-        );
+        const result = await accountRequest<{
+          id: string;
+          relay: string;
+          email: string;
+          workspaceId: string;
+          pending?: boolean;
+        }>(b.server, "poll", {}, b.token);
         if (result.pending) return this.status();
         if (result.email !== b.email || !result.id) throw Error("绑定身份不匹配");
+        const prior =
+          this.owner() ?? readJson<{ id: string } | undefined>(join(this.home, "workspace.json"), () => undefined);
+        if (!result.workspaceId || (prior?.id && prior.id !== result.workspaceId))
+          throw Error("个人空间不匹配，请检查账号服务");
+        writeJson(join(this.home, "personal-owner.json"), { id: result.workspaceId, email: b.email, server: b.server });
         const bound = {
           ...b,
           id: result.id,
@@ -129,6 +147,8 @@ export class AccountHost {
         await this.start();
       } else if (b) {
         if (input.op === "cancel" && b.id) throw Error("主机已绑定");
+        if (b.id && !this.owner())
+          writeJson(join(this.home, "personal-owner.json"), { email: b.email, server: b.server });
         rmSync(this.file, { force: true });
         this.binding = undefined;
         this.issue = undefined;

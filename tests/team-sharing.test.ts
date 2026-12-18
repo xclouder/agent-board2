@@ -6,11 +6,11 @@ import { BoardClient } from "@agentboard2/client";
 import { startDaemon } from "@agentboard2/daemon";
 import type { Connection, Params, RoleConfig } from "@agentboard2/protocol";
 import { WebSocket } from "ws";
-import { teamRelay } from "./fixtures/team-relay.mjs";
 
-test("Relay separates publication from management and imports portable teams atomically", async () => {
+
+test("Private team imports remain atomic with legacy pairing disabled", async () => {
   const root = mkdtempSync(join(tmpdir(), "ab2-share-"));
-  const relay = await teamRelay();
+
   const clients: BoardClient[] = [];
   const daemons: Awaited<ReturnType<typeof startDaemon>>[] = [];
   async function connect(connection: Connection) {
@@ -20,18 +20,16 @@ test("Relay separates publication from management and imports portable teams ato
     return c;
   }
   try {
-    const source = await startDaemon({ home: join(root, "a"), name: "PC-A", port: 0, relay: relay.url });
+    const source = await startDaemon({ home: join(root, "a"), name: "PC-A", port: 0 });
     daemons.push(source);
     const dest = await startDaemon({ home: join(root, "b"), name: "PC-B", port: 0 });
     daemons.push(dest);
     const local = await connect(source.connection.direct);
-    const remote = await connect(source.connection.pairing!.connection);
+    expect(source.connection).not.toHaveProperty("pairing");
     const target = await connect(dest.connection.direct);
-    const { host, capabilities } = await remote.call("board.get", {});
-    expect(capabilities?.teamAccess).toBe("off");
-    await expect(remote.call("team.shared", {})).rejects.toThrow("权限");
-    await expect(remote.call("team.access", { access: "manage" })).rejects.toThrow("权限");
-    await local.call("team.access", { access: "manage" });
+    const {host}=await local.call("board.get",{});
+    await expect(local.call("relay.settings",{})).rejects.toThrow("停用");
+    await expect(local.call("team.access",{access:"manage"})).rejects.toThrow("停用");
     const role: RoleConfig = {
       name: "开发",
       providerId: "codex",
@@ -42,7 +40,7 @@ test("Relay separates publication from management and imports portable teams ato
       persona: "",
     };
     const change = (revision: number, change: Params<"team.manage">["change"]) =>
-      remote.call("team.manage", { revision, change });
+      local.call("team.manage", { revision, change });
     const first = await change(0, { op: "role", role });
     const member = first.roles[0];
     const roster = {
@@ -60,11 +58,7 @@ test("Relay separates publication from management and imports portable teams ato
     await change(2, { op: "roster", roster });
     await change(3, { op: "role", role: { ...role, name: "私有" } });
     await expect(change(4, { op: "role", role: member })).rejects.toThrow("取消");
-    await local.call("team.access", { access: "shared" });
-    await expect(remote.call("team.access", { access: "off" })).rejects.toThrow("权限");
-    await expect(remote.call("team.library", {})).rejects.toThrow("权限");
-    await expect(remote.call("team.manage", { revision: 4, change: { op: "role", role } })).rejects.toThrow("权限");
-    const shared = await remote.call("team.shared", {});
+    const shared=await local.call("team.shared",{});
     expect(Object.keys(shared).sort()).toEqual(["roles", "rosters"]);
     expect(shared.roles.map((r) => r.name)).toEqual(["开发"]);
     const config = { roles: shared.roles, roster: shared.rosters[0] };
@@ -106,12 +100,10 @@ test("Relay separates publication from management and imports portable teams ato
       }),
     ).rejects.toThrow("团队名称已存在");
     expect((await target.call("team.library", {})).roles).toHaveLength(1);
-    await local.call("team.access", { access: "off" });
-    await expect(remote.call("team.shared", {})).rejects.toThrow("权限");
   } finally {
     for (const c of clients) c.close();
     for (const d of daemons) await d.close();
-    relay.close();
+
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }, 20000);

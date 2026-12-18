@@ -97,7 +97,7 @@ export function LibraryPanel(props: Props) {
       {db && section !== "library" && !role && <SharedPicker {...args} />}
       {db && section !== "library" && !role && (
         <Text style={s.hint}>
-          标记共享后，已授权设备可读取配置和提示词。请勿填写密钥和私有路径。取消共享不会删除已导入的副本。
+          标记共享后，本人其他主机可导入配置和提示词。请勿填写密钥和私有路径。取消共享不会删除已导入的副本。
         </Text>
       )}
       {db &&

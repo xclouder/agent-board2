@@ -1,0 +1,265 @@
+import { useEffect, useState } from "react";
+import { StyleSheet, Text, View } from "react-native";
+import { orgSource, type Organization, type OrgSource, type AccountDirectory } from "@agentboard2/protocol";
+import { Button, ErrorText, Field, palette as p } from "./ui";
+import { SettingMenu } from "./ProviderSettings";
+import type { useFleet } from "./useFleet";
+type Fleet = ReturnType<typeof useFleet>;
+export function OrganizationPanel({ fleet }: { fleet: Fleet }) {
+  const { account } = fleet;
+  const orgs = account.directory?.organizations ?? [];
+  const [selected, select] = useState("");
+  const org = orgs.find((o) => o.id === selected) ?? orgs[0];
+  const [name, rename] = useState("");
+  const [code, enter] = useState("");
+  const [error, fail] = useState("");
+  const [busy, wait] = useState(false);
+  async function submit(join: boolean) {
+    wait(true);
+    fail("");
+    try {
+      const result = await account.request<{ id: string }>(
+        join ? "org-join" : "org-create",
+        join ? { code } : { name },
+      );
+      await account.refresh();
+      select(result.id);
+      enter("");
+      rename("");
+    } catch (e) {
+      fail(String(e));
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <>
+      <Text style={s.note}>
+        组织只同步 Skill 和 MCP 的 Git 来源。主机、工程、任务、角色、团队及凭据仅属于个人空间。
+      </Text>
+      <View style={s.row}>
+        <View style={{ flex: 1 }}>
+          <Field label="新组织名称" value={name} onChange={rename} />
+        </View>
+        <Button disabled={busy || !name.trim()} onPress={() => submit(false)}>
+          创建组织
+        </Button>
+      </View>
+      <View style={s.row}>
+        <View style={{ flex: 1 }}>
+          <Field label="组织邀请码" value={code} onChange={enter} />
+        </View>
+        <Button disabled={busy || !code.trim()} onPress={() => submit(true)}>
+          加入组织
+        </Button>
+      </View>
+      <ErrorText error={error} />
+      {org && (
+        <>
+          <SettingMenu
+            label="切换组织"
+            align="start"
+            options={orgs.map((o) => ({ id: o.id, label: o.name }))}
+            value={org.name}
+            onSelect={select}
+          />
+          <Library key={org.id} org={org} fleet={fleet} />
+        </>
+      )}
+    </>
+  );
+}
+function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
+  const { account } = fleet;
+  const local = fleet.connectedClient("local");
+  const [available, set] = useState<OrgSource[]>([]);
+  const [error, fail] = useState("");
+  const [notice, show] = useState("");
+  const [busy, wait] = useState(false);
+  const [confirm, ask] = useState<{ label: string; run: () => Promise<void> }>();
+  const [invite, setInvite] = useState("");
+  async function run(fn: () => Promise<void>) {
+    wait(true);
+    fail("");
+    show("");
+    try {
+      await fn();
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e));
+    } finally {
+      wait(false);
+    }
+  }
+  async function mutate(op: string, body: object = {}) {
+    await account.request(op, { id: org.id, revision: org.revision, ...body });
+    await account.refresh();
+  }
+  useEffect(() => {
+    ask(undefined);
+  }, [org.revision]);
+  const label = (v: OrgSource) => "@" + v.scope + " · " + (v.ref || "HEAD") + "\n" + v.location;
+  async function subscribe(source: OrgSource) {
+    if (!local) return;
+    const directory = await account.request<AccountDirectory>("directory");
+    const current = directory.organizations.find((item) => item.id === org.id);
+    if (
+      !current ||
+      current.revision !== org.revision ||
+      !current.sources.some((s) => s.scope === source.scope && s.location === source.location && s.ref === source.ref)
+    )
+      throw Error("成员权限或来源已变更，请刷新");
+    const db = await local.call("team.library", {});
+    const old = db.sources.find((item) => item.scope === source.scope);
+    if (old && (old.kind !== "git" || old.location !== source.location || old.ref !== source.ref))
+      throw Error("个人空间已有不同的同名来源，未覆盖");
+    await local.call("team.manage", {
+      revision: db.revision,
+      change: { op: "sync", source: { ...orgSource.parse(source), id: old?.id } },
+    });
+    show("已同步到本机个人空间。请在能力管理中审查并批准需要的版本。");
+  }
+  return (
+    <View style={s.box}>
+      <Text style={s.title}>
+        {org.name} · {org.owner ? "所有者" : "成员"} · {org.sources.length} 个来源
+      </Text>
+      {org.owner ? (
+        <>
+          <Button
+            disabled={busy}
+            onPress={() =>
+              run(async () => setInvite((await account.request<{ code: string }>("org-invite", { id: org.id })).code))
+            }
+          >
+            生成组织邀请码
+          </Button>
+          {!!invite && (
+            <Text selectable style={s.title}>
+              {invite}　10 分钟内有效，仅限一次
+            </Text>
+          )}
+          {org.members.map((m) => (
+            <View key={m.id} style={s.row}>
+              <Text style={[s.note, { flex: 1 }]}>
+                {m.name} · {m.id.slice(0, 8)}
+              </Text>
+              <Button
+                disabled={busy}
+                onPress={() =>
+                  ask({
+                    label: "移除 " + m.name + " 的访问权限？已下载的个人副本会保留。",
+                    run: () => mutate("org-remove", { member: m.id }),
+                  })
+                }
+              >
+                移除成员
+              </Button>
+            </View>
+          ))}
+          {local && (
+            <Button
+              disabled={busy}
+              onPress={() =>
+                run(async () => {
+                  const db = await local.call("team.library", {});
+                  const sources = db.sources.flatMap(({ kind, scope, location, ref }) => {
+                    const parsed = orgSource.safeParse({ kind, scope, location, ref });
+                    return parsed.success ? [parsed.data] : [];
+                  });
+                  set(sources);
+                  if (!sources.length) show("请先在个人能力管理中订阅不含凭据的 Git 仓库。");
+                })
+              }
+            >
+              选择本机 Git 来源
+            </Button>
+          )}
+          {available.map((v) => (
+            <View key={v.scope} style={s.row}>
+              <Text style={[s.note, { flex: 1 }]}>{label(v)}</Text>
+              <Button
+                disabled={busy}
+                onPress={() =>
+                  ask({
+                    label: "将下列来源发布给组织成员并替换同名条目？\n" + label(v),
+                    run: async () => {
+                      await mutate("org-source", { source: v });
+                      set([]);
+                    },
+                  })
+                }
+              >
+                发布到组织
+              </Button>
+            </View>
+          ))}
+        </>
+      ) : (
+        <Button
+          disabled={busy}
+          onPress={() =>
+            ask({ label: "退出组织后将停止接收更新，已订阅的个人来源仍保留。", run: () => mutate("org-leave") })
+          }
+        >
+          退出组织
+        </Button>
+      )}
+      {org.sources.map((v) => (
+        <View key={v.scope} style={s.row}>
+          <Text selectable style={[s.note, { flex: 1 }]}>
+            {label(v)}
+          </Text>
+          {local && (
+            <Button
+              disabled={busy}
+              onPress={() =>
+                ask({
+                  label: "使用本机 Git 凭据扫描此来源？不会自动安装或批准工具。\n" + label(v),
+                  run: () => subscribe(v),
+                })
+              }
+            >
+              同步到个人空间
+            </Button>
+          )}
+          {org.owner && (
+            <Button
+              disabled={busy}
+              onPress={() =>
+                ask({ label: "停止向组织发布 @" + v.scope + "？", run: () => mutate("org-drop", { scope: v.scope }) })
+              }
+            >
+              撤下
+            </Button>
+          )}
+        </View>
+      ))}
+      {confirm && (
+        <>
+          <Text style={s.note}>{confirm.label}</Text>
+          <View style={s.row}>
+            <Button onPress={() => ask(undefined)}>取消</Button>
+            <Button
+              disabled={busy}
+              kind="primary"
+              onPress={() => {
+                ask(undefined);
+                void run(confirm.run);
+              }}
+            >
+              确认
+            </Button>
+          </View>
+        </>
+      )}
+      {!!notice && <Text style={s.note}>{notice}</Text>}
+      <ErrorText error={error} />
+    </View>
+  );
+}
+const s = StyleSheet.create({
+  row: { flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" },
+  title: { color: p.ink, fontSize: 15, fontWeight: "600" },
+  note: { color: p.secondary, fontSize: 13, lineHeight: 20 },
+  box: { backgroundColor: p.canvas, borderRadius: 12, padding: 12, gap: 10 },
+});

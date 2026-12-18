@@ -10,6 +10,7 @@ import {
 } from "@agentboard2/protocol";
 import { Button, Dialog, Field, ErrorText, palette as p } from "./ui";
 import { desktopBridge } from "./connectionStorage";
+import { OrganizationPanel } from "./OrganizationPanel";
 import { discover } from "./useAccount";
 import type { useFleet } from "./useFleet";
 type Fleet = ReturnType<typeof useFleet>;
@@ -48,8 +49,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
   const [sync, toggle] = useState(false);
   const [code, enter] = useState("");
   const [pending, inspect] = useState<Pending>();
-  const [grant, share] = useState("");
-  const [member, invite] = useState("");
+
   const [publish, preview] = useState<SharedCatalog>();
   const [danger, ask] = useState<{ label: string; run: () => Promise<void> }>();
   const [tab, choose] = useState("hosts");
@@ -87,6 +87,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
     return result;
   }
   useEffect(() => {
+    setHost(undefined);
     let live = true;
     if (local)
       void local
@@ -116,7 +117,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
     preview(undefined);
     ask(undefined);
     enter("");
-    share("");
+    toggle(false);
     choose("hosts");
     configure(false);
   }
@@ -186,7 +187,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
               <Text style={s.step}>账号模式　·　1 / 2</Text>
               <Field label="账号服务器地址" value={server} onChange={address} placeholder="https://ab.example.com" />
               <Text style={s.note}>
-                支持自建部署。请填写可信的账号服务地址，系统会自动发现 Relay。此步骤不会更改本机配对。
+                支持自建部署。请填写可信的账号服务地址。登录后使用独立的个人空间，本地空间保留在原处。
               </Text>
               {action("检测并继续", connect, true)}
               <Button kind="ghost" onPress={close}>
@@ -201,7 +202,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                   {server}
                 </Text>
                 <Text selectable style={s.note}>
-                  Relay　{info.relay}
+                  远程连接服务　{info.relay}
                 </Text>
                 <Button
                   kind="ghost"
@@ -272,6 +273,15 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                 await account.refresh();
                 if (local) await hostOp({ op: "status" });
               })}
+              {action("切换账号", async () => {
+                address(session.server);
+                await account.logout();
+                reset();
+                setRecovery("");
+                setEmail("");
+                found(undefined);
+                signup(false);
+              })}
               {action("退出账号", async () => {
                 await account.logout();
                 setRecovery("");
@@ -284,7 +294,8 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                 <View style={s.row}>
                   {[
                     ["hosts", "我的主机"],
-                    ["configs", "账号配置"],
+                    ["configs", "个人配置"],
+                    ["organizations", "组织能力库"],
                     ["devices", "登录设备"],
                   ].map(([key, label]) => (
                     <Button
@@ -301,6 +312,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                     </Button>
                   ))}
                 </View>
+                {tab === "organizations" && <OrganizationPanel key={user.workspace.id} fleet={fleet} />}
                 {tab === "hosts" && (
                   <>
                     {local && host && (
@@ -344,7 +356,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                             <ErrorText error={host.issue} />
                             {sensitive(
                               host.bound ? "解除本机绑定" : "取消注册",
-                              "将停止本机账号连接，保留本地任务、配置及原有配对。",
+                              "将停止本机账号连接，个人空间内的任务和配置继续保留。",
                               async () => {
                                 await hostOp({ op: host.bound ? "unlink" : "cancel" });
                                 await account.refresh();
@@ -357,7 +369,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                             <Field label="主机名称" value={hostName} onChange={rename} />
                             <Text style={s.note}>
                               绑定给 {user.email}
-                              。该账号的已验证客户端可访问本机工程、管理团队并运行命令。其他原有访问权限不变。绑定前自动备份。
+                              。仅本人已验证的客户端可访问此个人空间的工程、管理团队并运行命令。绑定前自动备份。
                             </Text>
                             <Button onPress={() => toggle(!sync)}>{sync ? "✓ " : ""}自动接收账号角色和团队</Button>
                             {sync && (
@@ -370,7 +382,9 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                           </>
                         ) : (
                           <>
-                            <Text style={s.note}>登录账号不会自动开放远程访问。已有的配对和本地任务保持不变。</Text>
+                            <Text style={s.note}>
+                              个人空间独立保存工程、会话和角色。退出登录可返回原本地空间。主机仅本人可用。
+                            </Text>
                             <View style={s.row}>
                               <Button onPress={close}>仅作为客户端</Button>
                               <Button kind="primary" onPress={() => configure(true)}>
@@ -387,54 +401,20 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                           <Text style={[s.title, { flex: 1 }]}>{h.name}</Text>
                           <Text style={s.step}>{!h.enabled ? "停用" : h.online ? "在线" : "离线"}</Text>
                         </View>
-                        {h.owner ? (
-                          <>
-                            <Text style={s.note}>
-                              {h.members.length ? "共享给 " + h.members.join("、") : "仅本人可通过账号访问"}
-                            </Text>
-                            <View style={s.row}>
-                              {action(h.enabled ? "停用" : "启用", () =>
-                                mutate(h.enabled ? "disable" : "enable", { id: h.id }),
-                              )}
-                              <Button
-                                onPress={() => {
-                                  share(grant === h.id ? "" : h.id);
-                                  invite("");
-                                }}
-                              >
-                                访问权限
-                              </Button>
-                              {sensitive(
-                                "解绑",
-                                "解绑 " + h.name + " 后需在主机上重新注册。工程和任务会保留。",
-                                async () => {
-                                  await mutate("remove", { id: h.id });
-                                  if (host?.id === h.id) await hostOp({ op: "unlink" });
-                                },
-                              )}
-                            </View>
-                            {grant === h.id && (
-                              <>
-                                <Field label="授权已注册账号" value={member} onChange={invite} placeholder="成员邮箱" />
-                                {sensitive(
-                                  "授权访问",
-                                  "允许 " + member + " 访问 " + h.name + " 的工程、会话及命令执行。请核实账号归属。",
-                                  async () => {
-                                    await mutate("grant", { id: h.id, email: member });
-                                    invite("");
-                                  },
-                                )}
-                                {h.members.map((m) => (
-                                  <Button key={m} onPress={() => run(() => mutate("ungrant", { id: h.id, email: m }))}>
-                                    撤销 {m}
-                                  </Button>
-                                ))}
-                              </>
-                            )}
-                          </>
-                        ) : (
-                          <Text style={s.note}>其他账号授权</Text>
-                        )}
+                        <Text style={s.note}>仅本人 · 个人空间</Text>
+                        <View style={s.row}>
+                          {action(h.enabled ? "停用" : "启用", () =>
+                            mutate(h.enabled ? "disable" : "enable", { id: h.id }),
+                          )}
+                          {sensitive(
+                            "解绑",
+                            "解绑 " + h.name + " 后需在主机上重新注册。工程和任务会保留。",
+                            async () => {
+                              await mutate("remove", { id: h.id });
+                              if (host?.id === h.id) await hostOp({ op: "unlink" });
+                            },
+                          )}
+                        </View>
                       </View>
                     ))}
                     <View style={s.box}>
@@ -513,7 +493,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                         },
                       )}
                     {local &&
-                      action("预览迁移本机配置", async () => {
+                      action("预览上传当前个人空间配置", async () => {
                         const { roles, rosters } = await local.call("team.library", {});
                         preview({ roles, rosters });
                       })}

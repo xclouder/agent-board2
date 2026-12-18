@@ -13,14 +13,7 @@ contextBridge.exposeInMainWorld("agentboard2", {
   },
   loginStart: enabled => ipcRenderer.invoke("agentboard2:login-start", enabled),
   account: (action,value) => ipcRenderer.invoke("agentboard2:account",action,value),
-  localConnection: () => ipcRenderer.invoke("agentboard2:local"),
-  relaySettings: (settings) => ipcRenderer.invoke("agentboard2:relay", settings),
-  takePairingLink: () => ipcRenderer.invoke("agentboard2:pairing-link"),
-  onPairingLink: (listener) => {
-    const handler = () => listener();
-    ipcRenderer.on("agentboard2:pairing-link", handler);
-    return () => ipcRenderer.removeListener("agentboard2:pairing-link", handler);
-  },
+  localConnection: workspace => ipcRenderer.invoke("agentboard2:local",workspace),
   pickFolder: () => ipcRenderer.invoke("agentboard2:folder"),
   writeClipboardText: (text) => ipcRenderer.invoke("agentboard2:clipboard-text", text),
   openExternal: (url) => ipcRenderer.invoke("agentboard2:external", url),

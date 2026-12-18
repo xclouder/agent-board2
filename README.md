@@ -2,9 +2,9 @@
 
 AgentBoard2 在一个桌面看板里管理多台机器上的 Agent 任务。每台机器安装自己的 Provider CLI，daemon 在机器上运行 Agent 并保存任务和会话。
 
-## 账号模式（可选）
+## 个人空间与组织
 
-打开「账号与主机」，首先填写自建账号服务器地址。检测成功后自动显示 Relay 地址，再注册或登录。默认仅作为客户端，工程机需显式确认绑定。绑定前自动创建备份，保留本地数据和旧配对。[部署、无界面主机注册与回滚](ACCOUNTS.md)
+未登录时继续使用原有本地空间。远程使用请在「账号与主机」填写自建账号服务器地址，登录后在工程机上显式绑定个人主机。组织只能同步能力库。新版停止使用配对和设备组，升级前请确保可直接操作工程机，参见[部署、备份与回滚](ACCOUNTS.md)。
 
 ## 能力库、角色和团队
 
@@ -12,7 +12,7 @@ AgentBoard2 在一个桌面看板里管理多台机器上的 Agent 任务。每�
 
 在「新建任务 → 执行设置」选定工程机和项目，然后选择单个 Agent、角色或团队。团队执行可选择常驻配置或临时组队，审批前可调整本次计划。本机和已开放远程管理的工程机在全局看板上按目标展示一张主卡，点卡片进入控制台。成员会话、依赖和负责人汇总仍然保留。
 
-通过 Relay 复用角色和常驻团队时，在来源机器「团队管理 → Relay 权限」选择「仅共享配置」，将角色和团队设为共享。在目标机器选择「从其他机器导入」。远程直接维护工程机需在该机开启「允许远程管理」。详见[跨机器配置共享](CAPABILITIES.md#跨机器配置共享)。
+同一账号的不同主机可复用个人角色和常驻团队。加入组织后可按需同步 Git 能力源。详见[跨机器配置共享](CAPABILITIES.md#跨机器配置共享)。
 
 ## 团队协作
 
@@ -173,9 +173,9 @@ AgentBoard2 通过 Codex 的应用上下文传递偏好，原始消息保持不�
 
 在配置好 Android SDK 和 JDK 的机器上运行 `npm run build:android`，得到 `artifacts/AgentBoard2-android-<版本>.apk`。默认同时包含 arm64-v8a 和 x86_64，支持主流 Android 真机和 x86_64 模拟器。开发构建使用调试证书。发布构建通过 `AGENTBOARD2_ANDROID_KEYSTORE`、`AGENTBOARD2_ANDROID_STORE_PASSWORD` 和 `AGENTBOARD2_ANDROID_KEY_ALIAS` 指定签名凭据。后续发布使用同一签名，并递增 `packages/app/app.json` 的 Android `versionCode`。
 
-安装后在 Android 点「连接远程机器」，扫描主机的配对二维码或粘贴配对链接。也可以直接打开 `agentboard2://pair` 配对链接，再确认连接。Android 将连接凭据存入系统安全存储。
+在 Android 的「账号与主机」填写可信的账号服务地址，登录与工程机相同的账号，选择已绑定的主机。
 
-### Android 调试与诊断
+### 连接诊断
 
 复现问题后进入「设置 → 调试与诊断」，选择对应主机，点击「检测连接」。手机到 Relay 的 HTTP 探测、主机到 Relay 的最近一次 WebSocket 心跳和完整 RPC 往返是独立样本，不能直接相减计算 Relay 内部排队时间。主机处理耗时从收到完整请求算到准备响应。
 
@@ -187,60 +187,43 @@ AgentBoard2 通过 Codex 的应用上下文传递偏好，原始消息保持不�
 
 ## macOS daemon
 
-Mac 可以只安装主机服务，无需桌面端、源码或系统 Node.js。安装器按架构选择 Apple Silicon 或 Intel 包，校验 SHA-256 后注册当前用户的 LaunchAgent。用登录桌面的普通用户运行，勿用 sudo。先把示例地址换成实际 Relay 地址。
+Mac 可以只安装主机服务，无需桌面端、源码或系统 Node.js。安装器按架构选择 Apple Silicon 或 Intel 包，校验 SHA-256 后注册当前用户的 LaunchAgent。用登录桌面的普通用户运行，勿用 sudo。
 
 ```sh
 (set -e
   script=$(mktemp)
   trap 'rm -f "$script"' EXIT
   curl -fsSL https://github.com/xclouder/agent-board2/releases/latest/download/install-agentboard2-daemon.sh -o "$script"
-  /bin/sh "$script" --relay wss://relay.example.com --name "Mac"
+  /bin/sh "$script" --name "Mac"
 )
 ```
 
-服务安装后立即启动，之后随用户登录启动。可用 `--public-relay` 指定客户端使用的地址。省略 `--relay` 时沿用已保存配置，首次未配置时仅在本机运行。要更换地址，重新运行安装命令即可。需要使用的 Provider CLI 仍需在 Mac 上安装和登录，服务会保留安装时的 PATH。
+服务安装后立即启动，之后随用户登录启动。需要使用的 Provider CLI 仍需在 Mac 上安装和登录，服务会保留安装时的 PATH。
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
 agentboard2-daemon status
-agentboard2-daemon pair --qr         # 用手机扫码，或用 pair --link 获取配对链接
-agentboard2-daemon group join ~/host-invite.txt
+agentboard2-daemon host register --server https://ab.example.com --email me@example.com --name Mac
+agentboard2-daemon host status
 agentboard2-daemon cli provider detect
 agentboard2-daemon logs -f
 agentboard2-daemon restart           # 也支持 stop 和 start
 agentboard2-daemon update            # 更新到最新正式版，会重启服务
 ```
 
-二维码和链接包含访问凭据，请勿公开。服务使用 `~/.agentboard2` 保存身份、配对、项目和任务，日志位于 `~/.agentboard2/daemon.log`。升级前请先等待运行中的任务完成。不要与其他 daemon 共用正在使用的数据目录。
+请在已登录客户端确认授权码和指纹。服务使用 `~/.agentboard2` 保存身份、项目和任务，日志位于 `~/.agentboard2/daemon.log`。升级前请先等待运行中的任务完成。不要与其他 daemon 共用正在使用的数据目录。
 
 离线安装时，将同一版本的安装脚本和对应架构的压缩包放在一起，在该目录运行以下命令（替换文件名中的架构和版本号）。安装包未经 Apple 公证。
 
 ```sh
-/bin/sh install-agentboard2-daemon.sh --archive "AgentBoard2-daemon-macos-arm64-<版本号>.tgz" --relay wss://relay.example.com
+/bin/sh install-agentboard2-daemon.sh --archive "AgentBoard2-daemon-macos-arm64-<版本号>.tgz"
 ```
 
 开发者在仓库根目录执行 `npm run package:daemon:mac` 即可生成两种架构的压缩包与安装脚本，输出位于 `artifacts/`。
 
 ## 连接远程机器
 
-1. 用 [Relay npm 包](relay/README.md) 安装独立服务，或用 Docker 部署。公网使用 `wss://`。
-2. 在主机的 Windows 客户端打开「设置 → Relay」，填写地址并保存。客户端会重启本机 daemon。若内网和外网使用不同地址，在「客户端访问地址」中填手机和其他电脑能访问的地址。
-3. 等待显示「Relay 已连接」，复制配对链接或显示二维码。在其他 Windows 客户端打开或粘贴该链接。在 Android 可打开或粘贴链接，也可以从「连接远程机器」扫码。
-
-独立运行的 daemon 可以用 `npm run cli -- daemon start --relay wss://relay.example.com` 启动，并用 `npm run --silent cli -- daemon pair --link` 输出配对链接。原有配对 JSON 仍可导入。CLI 的 `--pair <file>` 接受保存为文件的配对链接或 JSON。链接和二维码含连接凭据，请仅发给需要访问主机的人。
-
-默认数据目录为用户目录下的 `.agentboard2`，可用环境变量 `AGENTBOARD2_HOME` 修改。常用的本机启动选项可以写入数据目录的 `settings.json`，包括 `name`、`port`、`relay`、`publicRelay`。项目、任务和对话保存在同目录的 SQLite 文件 `board.db`。daemon 默认监听本机回环地址 127.0.0.1:8765。
-
-### Relay 设备组
-
-在[单节点 Relay](relay/README.md#device-groups) 上启用设备组后，到 Windows 的「设置 → Relay」输入运营者提供的创组密钥并创建设备组。本机自动加入并保存该 Relay 的创组权限。之后在同一台电脑上创建更多组时，只需填写组名。管理员可以生成两种邀请。
-
-- **邀请主机**用于把另一台运行 daemon 的机器加入组。在那台机器配置同一个 Relay 后，打开邀请链接，或在「连接远程机器」中粘贴。
-- **邀请客户端**用于从手机或电脑访问组内主机。扫一次组二维码或打开邀请链接，组内在线主机会自动出现在看板侧栏，设备组设置里也能看到离线主机。发出邀请的主机关机后，其他在线主机仍可连接。
-
-应用生成的邀请有效期为 24 小时，每条邀请可使用一次。可以撤销尚未使用的邀请，也可以移除已加入的成员以收回访问权限。单机配对链接继续可用。
-
-无桌面界面的主机可用 `npm run --silent cli -- daemon group join <邀请文件>` 加入。文件里保存完整的主机邀请链接。运行 `npm run cli -- daemon group --help` 查看创建组、生成邀请及退出命令。
+[账号服务](ACCOUNTS.md)负责认证与主机发现，Relay 只转发连接。仅主机所属账号能连接。原本地目录默认为 `~/.agentboard2`，可通过 `AGENTBOARD2_HOME` 修改。登录后桌面端按账号服务器和个人空间 ID 分开保存数据库，退出后回到本地空间。
 
 ## 配置 Provider
 
@@ -282,8 +265,6 @@ npm run build
 npm run test:desktop
 ```
 
-部署 relay 后，将 `AGENTBOARD2_TEST_RELAY` 设为测试服务的 WebSocket 地址再运行 `npm test` 和 `npm run test:desktop`。这会验证真实 relay 上的加密配对和跨机器看板。桌面端用实际 Electron 窗口验证交互。可将 `AGENTBOARD2_TEST_DESKTOP` 指向已打包的可执行文件。Provider 的自动化测试使用讲对应协议的 CLI 测试进程。
-
-用 `npm run test:android` 验证 APK。设置 `AGENTBOARD2_TEST_RELAY` 为测试 PC 能访问的 Relay 地址，设置 `AGENTBOARD2_TEST_ANDROID_RELAY` 为 Android 能访问的同一 Relay 地址。测试需要已连接的 ADB 设备以及能处理请求的 Codex CLI，任务在临时 Git 目录中运行。如果 Codex 发出权限请求，可以在 Android 会话里审阅和处理。连接了多个 ADB 设备时，通过 `AGENTBOARD2_TEST_ANDROID_SERIAL` 指定设备。专用模拟器可设置 `AGENTBOARD2_TEST_RESET_ANDROID=1` 清空测试应用的存储后重跑。
+桌面端可运行 `node tests/account-desktop.mjs` 和 `node tests/teams-desktop.mjs`，分别验证账号与组织、跨主机团队配置与会话。设置 `AGENTBOARD2_TEST_RELAY` 为测试 Relay 的 WSS 地址后，`npm test` 会追加远程账号连接测试。Android 真机使用 `npm run test:android`，需要双方可访问同一 WSS 地址、ADB 反向端口转发和独立的未登录测试配置。通过 `AGENTBOARD2_TEST_ANDROID_SERIAL` 指定设备。专用模拟器可设置 `AGENTBOARD2_TEST_RESET_ANDROID=1` 清空测试应用的存储后重跑。
 
 [一期规格](spec.md) · [第三方代码归属](THIRD_PARTY.md)

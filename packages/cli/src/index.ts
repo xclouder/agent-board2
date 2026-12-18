@@ -4,8 +4,7 @@ import { Command, Option } from "commander";
 import { BoardClient } from "@agentboard2/client";
 import { defaultHome, readConnection, restoreHost, runDaemon } from "@agentboard2/daemon";
 import {
-  requests, createPairingLink, createRelayGroupLink, parsePairingInput, providerConfig, requestRelayGroup,
-  type Method, type Params, type RelayGroupRole, type Results,
+  requests, providerConfig, type Method, type Params, type Results,
 } from "@agentboard2/protocol";
 import { WebSocket } from "ws";
 
@@ -13,8 +12,7 @@ const program = new Command()
   .name("agentboard2")
   .description("Manage AgentBoard2 machines, projects and tasks")
   .version("0.0.20")
-  .option("--home <folder>", "Local daemon data directory", defaultHome())
-  .option("--pair <file>", "Connect using a relay pairing JSON file");
+  .option("--home <folder>", "Local daemon data directory", defaultHome());
 
 function write(value: unknown): void { console.log(JSON.stringify(value, null, 2)); }
 
@@ -25,11 +23,7 @@ async function call<M extends Method>(method: M, params: Params<M>): Promise<voi
 }
 
 async function request<M extends Method>(method: M, params: Params<M>, localOnly = false): Promise<Results[M]> {
-  const pair = program.opts<{ pair?: string }>().pair;
-  if (localOnly && pair) throw new Error("Use the local daemon to manage its Relay groups");
-  const connection = pair
-    ? parsePairingInput(readFileSync(pair, "utf8")).connection
-    : readConnection(home()).direct;
+  const connection=readConnection(home()).direct;
   const client = new BoardClient(connection, {}, (url) => new WebSocket(url) as unknown as globalThis.WebSocket);
   try {
     await client.connect();
@@ -58,7 +52,7 @@ host.command("register").requiredOption("--server <origin>").requiredOption("--e
     throw Error("授权已过期，请执行 host unlink --confirm 后重新注册");
   });
 
-const daemon = program.command("daemon").description("Run and pair a daemon");
+const daemon = program.command("daemon").description("Run a daemon");
 daemon.command("start")
   .description("Run the daemon in the foreground")
   .option("--port <n>", "Local loopback WebSocket port", (port) => {
@@ -66,44 +60,8 @@ daemon.command("start")
     return Number(port);
   })
   .option("--name <name>", "Display name of the machine")
-  .option("--relay <url>", "Relay connection URL, e.g. wss://relay.example.com")
-  .option("--public-relay <url>", "Alternate URL for connecting clients")
   .action(async (options) => runDaemon({ ...options, home: home() }));
 daemon.command("status").description("Show daemon and board status").action(() => call("board.get", {}));
-daemon.command("pair").description("Print the running daemon's relay pairing information")
-  .option("--link", "Print a link that opens in AgentBoard2").action(({ link }) => {
-  const pair = readConnection(home()).pairing;
-  if (!pair) throw new Error("Start the daemon with --relay to generate relay pairing information");
-  if (link) console.log(createPairingLink(pair));
-  else write(pair);
-});
-
-const group = daemon.command("group").description("Manage the local daemon's Relay groups");
-const groupInfo = ({ token: _, ...session }: Results["relay.group.create"]) => session;
-group.command("list").action(async () => write((await request("relay.groups", {}, true)).map(groupInfo)));
-group.command("create <name>").description("Create a group; set AGENTBOARD2_RELAY_GROUPS_CREATE_KEY for first use")
-  .action(async (name) => {
-    const creationKey = process.env.AGENTBOARD2_RELAY_GROUPS_CREATE_KEY;
-    write(groupInfo(await request("relay.group.create", { name, creationKey }, true)));
-  });
-group.command("join <file>").description("Join as a host using an invitation link saved in a file")
-  .action(async (file) => write(groupInfo(await request("relay.group.join", { link: readFileSync(file, "utf8") }, true))));
-group.command("leave <groupId>").option("--delete", "Delete the group if this daemon owns it")
-  .action(async (groupId: string, options: { delete?: boolean }) => {
-    const session = (await request("relay.groups", {}, true)).find((item) => item.groupId === groupId);
-    if (session?.role === "owner" && !options.delete) throw new Error("Use --delete to delete a group you own");
-    write(await request("relay.group.leave", { groupId }, true));
-  });
-group.command("invite <groupId>")
-  .addOption(new Option("--role <role>", "Invitation role").choices(["host", "viewer"]).default("viewer"))
-  .action(async (groupId: string, { role }: { role: RelayGroupRole }) => {
-    const session = (await request("relay.groups", {}, true)).find((item) => item.groupId === groupId);
-    if (session?.role !== "owner") throw new Error("Only the group owner can create invitations");
-    const { endpoint, token } = session;
-    const { invite } = await requestRelayGroup(endpoint, "invite", { groupId, token, role, ttlSeconds: 86_400 });
-    console.log(createRelayGroupLink({ endpoint, groupId, invite, role }));
-  });
-
 program.command("board").description("Show the board snapshot").action(() => call("board.get", {}));
 const project = program.command("project").description("Manage projects on the selected machine");
 project.command("add <path>").option("--name <name>").action((path, options) => call("project.add", { path, name: options.name }));

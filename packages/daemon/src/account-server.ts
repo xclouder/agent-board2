@@ -4,7 +4,14 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
-import { accountCatalog, accountOrigin, type AccountInfo, type AccountDirectory } from "@agentboard2/protocol";
+import {
+  orgSource,
+  type OrgSource,
+  accountCatalog,
+  accountOrigin,
+  type AccountInfo,
+  type AccountDirectory,
+} from "@agentboard2/protocol";
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const secret = () => randomBytes(32).toString("base64url");
@@ -40,6 +47,9 @@ export function accountServer(options: Options) {
  PRAGMA foreign_keys=ON;
  PRAGMA busy_timeout=5000;
  CREATE TABLE IF NOT EXISTS users(email TEXT PRIMARY KEY,name TEXT,salt TEXT,password TEXT,recovery TEXT,admin INTEGER,revision INTEGER DEFAULT 0,catalog TEXT DEFAULT '{"roles":[],"rosters":[]}');
+ CREATE TABLE IF NOT EXISTS personal(email TEXT PRIMARY KEY REFERENCES users(email),id TEXT UNIQUE NOT NULL);
+ CREATE TABLE IF NOT EXISTS organizations(id TEXT PRIMARY KEY,owner TEXT REFERENCES personal(id),name TEXT,revision INTEGER DEFAULT 0,sources TEXT DEFAULT '[]');
+ CREATE TABLE IF NOT EXISTS memberships(org TEXT REFERENCES organizations(id),member TEXT REFERENCES personal(id),PRIMARY KEY(org,member));
  CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,email TEXT,token TEXT UNIQUE,name TEXT,created INTEGER,expires INTEGER);
  CREATE TABLE IF NOT EXISTS codes(digest TEXT PRIMARY KEY,purpose TEXT,expires INTEGER);
  CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY,email TEXT,name TEXT,key TEXT,digest TEXT UNIQUE,code TEXT UNIQUE,expires INTEGER,enabled INTEGER DEFAULT 0,seen INTEGER DEFAULT 0, members TEXT DEFAULT '[]', sync INTEGER);
@@ -136,7 +146,7 @@ export function accountServer(options: Options) {
         name = field("name", 100),
         publicKey = field("publicKey"),
         digest = field("digest");
-      if (!/^[a-f0-9]{64}$/.test(digest)) deny();
+      if (input.organizationId || input.workspaceId || !/^[a-f0-9]{64}$/.test(digest)) deny();
       const pending = code(),
         expires = Date.now() + 10 * minute;
       run(
@@ -152,8 +162,7 @@ export function accountServer(options: Options) {
       );
       return { code: pending, expires };
     }
-    const allowed = (host: Record<string, unknown>, email: string) =>
-      host.email === email || JSON.parse(String(host.members)).includes(email);
+    const allowed = (host: Record<string, unknown>, email: string) => host.email === email;
     if (["poll", "heartbeat", "redeem", "check", "detach", "sync"].includes(action)) {
       const host = one("SELECT * FROM hosts WHERE digest=?", hash(token));
       if (!host) deny("绑定已失效", 401);
@@ -163,7 +172,13 @@ export function accountServer(options: Options) {
       }
       if (host.code)
         return action === "poll" && Number(host.expires) > Date.now() ? { pending: true } : deny("未完成授权");
-      if (action === "poll") return { id: host.id, email: host.email, relay: options.relay };
+      if (action === "poll")
+        return {
+          id: host.id,
+          email: host.email,
+          relay: options.relay,
+          workspaceId: one("SELECT id FROM personal WHERE email=?", String(host.email))?.id,
+        };
       if (action === "sync") {
         run("UPDATE hosts SET sync=? WHERE digest=?", Number(input.enabled === true), hash(token));
         return {};
@@ -203,6 +218,68 @@ export function accountServer(options: Options) {
     if (!session) deny("请重新登录", 401);
     const email = String(session.email);
     const user = one("SELECT * FROM users WHERE email=?", email)!;
+    // Existing installations get a permanent personal ID on first authenticated use.
+    run("INSERT OR IGNORE INTO personal(email,id) VALUES(?,?)", email, randomUUID());
+    const workspace = {
+      kind: "personal" as const,
+      email,
+      id: String(one("SELECT id FROM personal WHERE email=?", email)!.id),
+    };
+    const me = workspace.id;
+    if (action === "workspace") return workspace;
+    if (action === "org-create") {
+      const id = randomUUID();
+      run("INSERT INTO organizations(id,owner,name) VALUES(?,?,?)", id, me, field("name", 80));
+      return { id };
+    }
+    if (action === "org-join") {
+      throttle("join:" + email, 15);
+      const value = field("code").toUpperCase();
+      const purpose = String(one("SELECT purpose FROM codes WHERE digest=?", hash(value))?.purpose);
+      if (!purpose.startsWith("org:") || !consume(purpose, value)) deny("组织邀请码无效或已过期");
+      const id = purpose.slice(4);
+      if (one("SELECT owner FROM organizations WHERE id=?", id)?.owner !== me)
+        run("INSERT OR IGNORE INTO memberships VALUES(?,?)", id, me);
+      return { id };
+    }
+    if (action.startsWith("org-")) {
+      const id = field("id");
+      const org = one("SELECT * FROM organizations WHERE id=?", id);
+      if (!org) deny();
+      if (action === "org-leave") {
+        if (org.owner === me) deny("所有者无法退出");
+        run("DELETE FROM memberships WHERE org=? AND member=?", id, me);
+        return {};
+      }
+      if (org.owner !== me) deny("仅组织所有者可操作");
+      if (action === "org-remove") {
+        run("DELETE FROM memberships WHERE org=? AND member=?", id, field("member"));
+        return {};
+      }
+      if (action === "org-invite") {
+        const value = code();
+        run("INSERT INTO codes VALUES(?,?,?)", hash(value), "org:" + id, Date.now() + 10 * minute);
+        return { code: value };
+      }
+      if (action !== "org-source" && action !== "org-drop") deny();
+      const parsed = orgSource.safeParse(input.source);
+      if (action === "org-source" && !parsed.success) deny("只允许不含凭据的 Git 仓库、命名空间和分支或标签");
+      const scope = parsed.data?.scope ?? field("scope");
+      const sources: OrgSource[] = JSON.parse(String(org.sources)).filter((s: OrgSource) => s.scope !== scope);
+      if (action === "org-source" && parsed.data) sources.push(parsed.data);
+      if (sources.length > 128) deny("组织能力源过多");
+      if (
+        typeof input.revision !== "number" ||
+        !run(
+          "UPDATE organizations SET sources=?,revision=revision+1 WHERE id=? AND revision=?",
+          JSON.stringify(sources),
+          id,
+          input.revision,
+        ).changes
+      )
+        deny("组织能力库已更新，请刷新", 409);
+      return {};
+    }
     if (action === "directory") {
       const hosts = all("SELECT * FROM hosts WHERE code IS NULL")
         .filter((h) => allowed(h, email))
@@ -213,10 +290,28 @@ export function accountServer(options: Options) {
           enabled: !!h.enabled,
           online: !!h.enabled && Number(h.seen) > Date.now() - 35000,
           lastSeen: Number(h.seen),
-          owner: h.email === email,
-          members: h.email === email ? JSON.parse(String(h.members)) : [],
+          owner: true as const,
         }));
       return {
+        workspace,
+        organizations: all(
+          "SELECT * FROM organizations WHERE owner=? OR id IN (SELECT org FROM memberships WHERE member=?)",
+          me,
+          me,
+        ).map((org) => ({
+          id: String(org.id),
+          name: String(org.name),
+          owner: org.owner === me,
+          revision: Number(org.revision),
+          sources: JSON.parse(String(org.sources)),
+          members:
+            org.owner === me
+              ? all(
+                  "SELECT p.id,u.name FROM memberships m JOIN personal p ON p.id=m.member JOIN users u ON u.email=p.email WHERE m.org=?",
+                  String(org.id),
+                ).map((row) => ({ id: String(row.id), name: String(row.name) }))
+              : [],
+        })),
         email,
         name: String(user.name),
         admin: !!user.admin,
@@ -303,16 +398,6 @@ export function accountServer(options: Options) {
     else if (action === "disable" || action === "enable") {
       run("UPDATE hosts SET enabled=? WHERE id=?", Number(action === "enable"), id);
       if (action === "disable") run("DELETE FROM tickets WHERE host=?", id);
-    } else if (action === "grant" || action === "ungrant") {
-      const member = emailField();
-      if (member === email || !one("SELECT email FROM users WHERE email=?", member)) deny("请指定其他已注册账号");
-      const members = new Set<string>(JSON.parse(String(host.members)));
-      if (action === "grant") members.add(member);
-      else {
-        members.delete(member);
-        run("DELETE FROM tickets WHERE host=? AND session IN (SELECT id FROM sessions WHERE email=?)", id, member);
-      }
-      run("UPDATE hosts SET members=? WHERE id=?", JSON.stringify([...members]), id);
     } else deny();
     return {};
   }

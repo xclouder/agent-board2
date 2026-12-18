@@ -21,9 +21,6 @@ const bundledPreview = app.isPackaged
   ? pathToFileURL(join(process.resourcesPath, "port-preview.cjs"))
   : new URL("../dist/port-preview.cjs", import.meta.url);
 const home = process.env.AGENTBOARD2_HOME || join(homedir(), ".agentboard2");
-const pairingLink = (args) => args.find((arg) => arg.length <= 16_384 &&
-  (arg.startsWith("agentboard2://pair#offer=") || arg.startsWith("agentboard2://group#invite=")));
-let pendingPairing = pairingLink(process.argv);
 const ownsInstance = !app.isPackaged || process.env.AGENTBOARD2_TEST_DESKTOP || app.requestSingleInstanceLock();
 if (!ownsInstance) app.quit();
 
@@ -83,7 +80,7 @@ function daemonRequest({ url, token }, method, params = {}) {
   }
   return new Promise((done, fail) => {
     const socket = new WebSocket(url);
-    const timeout = setTimeout(() => finish(undefined, new Error("本机 daemon 无响应")), 1500);
+    const timeout = setTimeout(() => finish(undefined, new Error("本机 daemon 无响应")), method==="workspace.open"?15000:1500);
     function finish(result, error) {
       clearTimeout(timeout);
       if (socket.readyState < 2) socket.close();
@@ -121,7 +118,7 @@ async function waitForDaemonExit(pid) {
 }
 
 function supportsCurrentDesktop(snapshot) {
-  return snapshot.capabilities?.providerSettings === true && snapshot.capabilities?.relaySettings === true &&
+  return snapshot.capabilities?.providerSettings === true && snapshot.capabilities?.personalWorkspaces === true &&
     snapshot.capabilities?.providerModels === true;
 }
 
@@ -217,24 +214,9 @@ function withDaemon(action) {
 
 function startDaemon() { return withDaemon(async () => (await ensureDaemon()).direct); }
 
-function showPairing(link) {
-  if (!link) return;
-  pendingPairing = link;
-  if (!app.isReady()) return;
-  const window = mainWindow() ?? createWindow();
-  if (window.isMinimized()) window.restore();
-  window.show();
-  window.focus();
-  window.webContents.send("agentboard2:pairing-link");
-}
-
-app.on("second-instance", (_event, args) => showPairing(pairingLink(args)));
-app.on("open-url", (event, url) => { event.preventDefault(); showPairing(pairingLink([url])); });
+app.on("second-instance",()=>{const window=mainWindow()??createWindow();if(window.isMinimized())window.restore();window.show();window.focus()});
 
 if (ownsInstance) void app.whenReady().then(() => {
-  if (process.platform === "win32" && app.isPackaged && !process.env.AGENTBOARD2_TEST_DESKTOP) {
-    app.setAsDefaultProtocolClient("agentboard2");
-  }
   const assets = app.isPackaged ? join(process.resourcesPath, "app") : repoApp;
   protocol.handle("agentboard2", (request) => {
     const url = new URL(request.url);
@@ -261,29 +243,13 @@ if (ownsInstance) void app.whenReady().then(() => {
     const decoded = safeStorage.decryptString(Buffer.from(value,"base64"));
     return decoded.startsWith(prefix) ? decoded.slice(prefix.length) : null;
   });
-  ipcMain.handle("agentboard2:local", (event) => {
+  const activeWorkspaces=new WeakMap();
+  ipcMain.handle("agentboard2:local", async (event,workspace) => {
     assertRenderer(event);
-    return startDaemon();
-  });
-  ipcMain.handle("agentboard2:relay", (event, settings) => {
-    assertRenderer(event);
-    return withDaemon(async () => {
-      let saved = await ensureDaemon();
-      if (!saved.snapshot.capabilities?.relaySettings) throw new Error("本机 daemon 版本过旧，请更新后重试");
-      if (settings !== undefined) {
-        if (!saved.managedByDesktop) throw new Error("请通过启动命令配置独立运行的 daemon");
-        await daemonRequest(saved.direct, "relay.configure", settings);
-        await waitForDaemonExit(saved.pid);
-        saved = await ensureDaemon();
-      }
-      return daemonRequest(saved.direct, "relay.settings");
-    });
-  });
-  ipcMain.handle("agentboard2:pairing-link", (event) => {
-    assertRenderer(event);
-    const link = pendingPairing;
-    pendingPairing = undefined;
-    return link;
+    if(workspace)activeWorkspaces.set(event.sender,workspace);
+    else activeWorkspaces.delete(event.sender);
+    const direct=await startDaemon();
+    return workspace?daemonRequest(direct,"workspace.open",workspace):direct;
   });
   ipcMain.handle("agentboard2:folder", async (event) => {
     assertRenderer(event);
@@ -354,9 +320,13 @@ if (ownsInstance) void app.whenReady().then(() => {
       throw new Error("文件操作参数无效");
     }
     const local = await findDaemon();
-    if (!local || hostId !== local.snapshot.host.id) throw new Error("本机无法打开其他主机上的文件");
+    const workspace=activeWorkspaces.get(event.sender);
+    if(!local)throw new Error("本机服务未连接");
+    if (!workspace && hostId !== local.snapshot.host.id) throw new Error("本机无法打开其他主机上的文件");
     if (!local.snapshot.capabilities?.workspaceNativePaths) throw new Error("本机 daemon 版本过旧，请更新后重试");
-    const source = await daemonRequest(local.direct, "chat.workspace.nativePath", { taskId, path });
+    const open=()=>daemonRequest(local.direct,"workspace.open",workspace);
+    if(workspace&&(await daemonRequest(await open())).host?.id!==hostId)throw new Error("当前个人空间无法访问该文件");
+    const source = await daemonRequest(workspace?await open():local.direct, "chat.workspace.nativePath", { taskId, path });
     return withWorkspaceShellTarget(source, path, action, async (target) => {
       assertRenderer(event);
       if (target.action === "editor") return false;

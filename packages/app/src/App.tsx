@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { BackHandler, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions, type PressableProps } from "react-native";
+import { BackHandler, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions, type PressableProps } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
-import { internalTaskProjectId, pairingLinkPrefix, relayGroupLinkPrefix, type Project, type Task } from "@agentboard2/protocol";
+import { internalTaskProjectId, type Project, type Task } from "@agentboard2/protocol";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { ComposerIcon } from "./ComposerIcons";
 import { desktopBridge } from "./connectionStorage";
@@ -86,10 +86,16 @@ function AskWindow() {
   return <QuickAskDialog standalone fleet={fleet} close={() => desktopBridge?.hideQuickAsk?.()} configure={() => setConfigure(true)} />;
 }
 
-function Workspace() {
-  const fleet = useFleet();
-  const plugins = usePanelPlugins(fleet);
+function Workspace(){
+  const fleet=useFleet();
   const [showAccount,setShowAccount]=useState(false);
+  return <>
+    <WorkspaceBoard key={fleet.workspaceKey} fleet={fleet} setShowAccount={setShowAccount}/>
+    {showAccount&&<AccountPanel fleet={fleet} close={()=>setShowAccount(false)}/>}
+  </>;
+}
+function WorkspaceBoard({fleet,setShowAccount}:{fleet:Fleet;setShowAccount(show:boolean):void}){
+  const plugins=usePanelPlugins(fleet);
   const [teamTarget, setTeamTarget] = useState<TeamTarget>();
   const [panelKey, setPanelKey] = useState<string>();
   const selectedPanel = plugins.panels.find(p => p.key === panelKey);
@@ -128,7 +134,7 @@ function Workspace() {
   const [taskAction, setTaskAction] = useState<{ kind: "edit" | "delete"; item: Card }>();
   const [focus, setFocus] = useState<string>();
   const [form, setForm] = useState<FormName>();
-  const [pairingLink, setPairingLink] = useState<string>();
+
   const [asking, setAsking] = useState(false);
   const [settings, setSettings] = useState<"providers" | "updates" | "ask" | "plugins">();
   const [filter, setFilter] = useState("");
@@ -147,25 +153,6 @@ function Workspace() {
       window.removeEventListener("keydown", cancelStartupRestore, true);
     };
   }, [startupProject, cancelStartupRestore]);
-  useEffect(() => {
-    let active = true;
-    const receive = (url?: string | null) => {
-      if (!active || !url || url.length > 16_384 ||
-          ![pairingLinkPrefix, relayGroupLinkPrefix].some((prefix) => url.startsWith(prefix))) return;
-      cancelStartupRestore();
-      setSettings(undefined);
-      setShowProjects(false);
-      setPairingLink(url);
-      setForm("relay");
-    };
-    const desktop = desktopBridge;
-    const readDesktop = () => void desktop?.takePairingLink().then(receive).catch(() => {});
-    const detach = desktop?.onPairingLink(readDesktop);
-    const subscription = Platform.OS === "android" ? Linking.addEventListener("url", ({ url }) => receive(url)) : undefined;
-    if (desktop) readDesktop();
-    else if (subscription) void Linking.getInitialURL().then(receive).catch(() => {});
-    return () => { active = false; detach?.(); subscription?.remove(); };
-  }, [cancelStartupRestore]);
   useEffect(() => desktopBridge?.onNewTask(() => {
     cancelStartupRestore();
     setSettings(undefined);
@@ -245,7 +232,7 @@ function Workspace() {
 
   function openForm(next: FormName) {
     setShowProjects(false);
-    setPairingLink(undefined);
+
     setForm(next);
   }
 
@@ -260,7 +247,7 @@ function Workspace() {
         {compact && <SidebarAction icon="close" label="关闭侧边栏" onPress={() => setShowProjects(false)} />}
       </View>
       <Pressable accessibilityRole="button" accessibilityLabel="账号与主机" style={styles.navItem} onPress={()=>{setShowProjects(false);setShowAccount(true)}}>
-        <ComposerIcon name="user" color="#b7b2ff"/><Text numberOfLines={1} style={styles.navText}>{fleet.account.directory?.name ?? "账号模式"} · 账号与主机</Text>
+        <ComposerIcon name="user" color="#b7b2ff"/><Text numberOfLines={1} style={styles.navText}>{fleet.account.directory ? fleet.account.directory.name+" · 个人空间" : "账号与主机"}</Text>
       </Pressable>
       <Pressable accessibilityRole="button" onPress={() => changeScope()}
         style={[styles.navItem, !scope && !selectedPanel && !library && !showTeams && styles.navCurrent]}>
@@ -289,7 +276,7 @@ function Workspace() {
         <Text style={styles.railLabel}>机器与项目</Text>
         <View style={styles.railActions}>
           <SidebarAction icon="addProject" label="添加项目" onPress={() => openForm("project")} />
-          <SidebarAction icon="plus" label="连接远程机器" onPress={() => openForm("relay")} />
+          <SidebarAction icon="plus" label="管理账号主机" onPress={() => setShowAccount(true)} />
         </View>
       </View>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 6, paddingBottom: 12 }}>
@@ -392,7 +379,7 @@ function Workspace() {
         </View>
         {compact ? (
           fleet.machines.length === 0
-            ? <Button kind="primary" onPress={() => openForm("relay")}>连接远程机器</Button>
+            ? <Button kind="primary" onPress={() => setShowAccount(true)}>账号与主机</Button>
             : <Button kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>
         ) : <Field label="筛选任务" value={filter} onChange={setFilter} placeholder="标题或项目" inputStyle={[styles.search, styles.toolbarControl]}
           trailing={<Button style={styles.toolbarControl} kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>} />}
@@ -450,13 +437,11 @@ function Workspace() {
         setSelection(undefined);
         setTaskAction({ kind: "edit", item });
       }} openChat={(task) => openChat(selection.machine, task)} />}
-    {form && <BoardForm key={`${form}:${pairingLink ?? ""}`} kind={form} openChat={openChat} fleet={fleet} machine={scopedMachine} project={scopedProject}
-      pairingLink={pairingLink} close={() => { setForm(undefined); setPairingLink(undefined); }} />}
+    {form && <BoardForm key={form} kind={form} openChat={openChat} fleet={fleet} machine={scopedMachine} project={scopedProject}
+      close={() => setForm(undefined)} />}
     {asking && <QuickAskDialog fleet={fleet} close={() => setAsking(false)}
       configure={() => { setAsking(false); setSettings("ask"); }} />}
-    {showAccount && <AccountPanel fleet={fleet} close={()=>setShowAccount(false)}/>}
     {settings && <SettingsPanel key={settings} plugins={plugins} pluginId={selectedPanel?.plugin.id} fleet={fleet} close={() => setSettings(undefined)}
-      connect={() => { setSettings(undefined); openForm("relay"); }}
       primaryMachine={scopedMachine?.key} project={scopedProject} updates={updates} initial={settings} />}
   </SafeAreaView></TeamNavigation.Provider>;
 }

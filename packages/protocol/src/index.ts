@@ -1,6 +1,6 @@
 import { Buffer } from "buffer";
 import { z } from "zod";
-import { libraryChange, type Library, type RoleLock, roleConfig } from "./library.js";
+import { sourceConfig, libraryChange, type Library, type RoleLock, roleConfig } from "./library.js";
 export * from "./library.js";
 import { makeTeamTools } from "./team-tools.js";
 export * from "./agent-ui.js";
@@ -676,7 +676,7 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { teamAccess?: TeamAccess; providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskReviewActions?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
+  capabilities?: { teamAccess?: TeamAccess; providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; personalWorkspaces?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskReviewActions?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
   projectParent?: string;
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
@@ -930,9 +930,19 @@ export interface AccountHostStatus {
   online?:boolean; sync?:boolean; issue?:string; id?:string; fingerprint?:string; synced?:number;
 }
 export interface AccountInfo { service:"agentboard2"; relay:string; registration:"bootstrap"|"open"|"invite"|"closed" }
+export const personalWorkspace=z.object({id:z.string().uuid(),email:z.string().email(),kind:z.literal("personal")});
+export type PersonalWorkspace=z.infer<typeof personalWorkspace>;
+export const orgSource=sourceConfig.pick({scope:true,location:true,ref:true}).extend({
+ kind:z.literal("git"),
+ location:z.string().max(2048).regex(/^https:\/\/[a-zA-Z0-9.-]+(?::\d+)?\/[\w./-]+$|^git@[\w.-]+:[\w./-]+$|^ssh:\/\/git@[\w.-]+(?::\d+)?\/[\w./-]+$/),
+ ref:z.string().max(200).regex(/^[a-zA-Z0-9_][\w./-]*$/).optional()
+}).strict();
+export type OrgSource=z.infer<typeof orgSource>;
+export interface Organization {id:string;name:string;owner:boolean;revision:number;sources:OrgSource[];members:{id:string;name:string}[]}
 export interface AccountDirectory {
+  workspace:PersonalWorkspace;organizations:Organization[];
   email:string; name:string; admin:boolean; revision:number; catalog:SharedCatalog;
-  hosts:{id:string;name:string;publicKey:string;online:boolean;enabled:boolean;lastSeen:number;owner:boolean;members:string[]}[];
+  hosts:{id:string;name:string;publicKey:string;online:boolean;enabled:boolean;lastSeen:number;owner:true}[];
   sessions:{id:string;name:string;current:boolean;created:number}[];
 }
 export interface AccountLogin { token:string; recovery?:string }
@@ -949,6 +959,7 @@ export async function accountRequest<T>(server:string,action:string,body:unknown
   }finally{clearTimeout(timer)}
 }
 export const requests = {
+  "workspace.open":z.object({server:accountOrigin,token:z.string().min(1).max(256),workspaceId:z.string().uuid()}),
   "account.host":z.discriminatedUnion("op",[
     z.object({op:z.literal("status")}),z.object({op:z.literal("backup")}),z.object({op:z.literal("sync"),enabled:z.boolean()}),z.object({op:z.literal("cancel")}),z.object({op:z.literal("unlink")}),
     z.object({op:z.literal("begin"),server:accountOrigin,name:z.string().trim().min(1).max(100),email:z.string().email().max(200),sync:z.boolean()}),
@@ -1237,6 +1248,7 @@ export type Params<M extends Method> = z.input<(typeof requests)[M]>;
 export interface Results {
   "team.plan": Task;
   "team.list": Team[];
+  "workspace.open": Extract<Connection,{kind:"direct"}>;
   "account.host": AccountHostStatus;
   "team.access": TeamAccess;
   "team.shared": SharedCatalog;

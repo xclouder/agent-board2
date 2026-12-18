@@ -10,7 +10,7 @@ import { setChatDiffVisible, setChatLinkPreviews, setChatLinksInApp, setChatMark
   useChatDiffVisible, useChatLinkPreviews, useChatLinksInApp, useChatMarkNewMessages, useChatScrollOnSend, useChatWorkspaceVisible } from "./chatDisplayPreferences";
 import { chatWidths, setChatWidth, useChatWidth } from "./chatWidthPreference";
 import { DictationSettings } from "./DictationSetup";
-import { RelaySettings } from "./RelaySettings";
+
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { openProviderLink, ProviderCatalog, SettingMenu, SettingsGroup, ui } from "./ProviderSettings";
 import { invalidateProviderModels } from "./providerModelsCache";
@@ -118,15 +118,15 @@ const pages = [
   { id: "chat", label: "聊天" },
   { id: "ask", label: "快速问答" },
   { id: "voice", label: "语音输入" },
-  { id: "relay", label: "Relay" },
+
   { id: "diagnostics", label: "调试与诊断" },
   { id: "updates", label: "应用更新" },
 ] as const;
 
-export function SettingsPanel({ plugins, pluginId, fleet, close, primaryMachine, project, updates, connect, initial = "providers" }: {
+export function SettingsPanel({ plugins, pluginId, fleet, close, primaryMachine, project, updates, initial = "providers" }: {
   fleet: Fleet;
   close(): void;
-  connect(): void;
+
   primaryMachine?: string;
   project?: Project;
   updates: ReturnType<typeof useReleaseUpdates>;
@@ -163,7 +163,7 @@ export function SettingsPanel({ plugins, pluginId, fleet, close, primaryMachine,
             options={fleet.machines.map(({ key, name }) => ({ id: key, label: name }))} onSelect={setKey} />}
         </View>
         {section === "diagnostics" ? <DiagnosticsPanel key={machine?.key} machine={machine} client={machine && fleet.connectedClient(machine.key)} version={installed} /> :
-          section === "relay" ? <RelaySettings connect={connect} groups={fleet.relayGroups} /> : section === "updates" ? <UpdateSettings updates={updates} /> :
+          section === "updates" ? <UpdateSettings updates={updates} /> :
           section === "plugins" ? <PluginSettings manager={plugins} initial={pluginId} /> :
           section === "ask" ? <QuickAskSettings fleet={fleet} /> :
           section === "chat" ? <ChatSettings fleet={fleet} /> :
@@ -258,7 +258,7 @@ function ChatSettings({ fleet }: { fleet: Fleet }) {
       <ChatSettingsSwitch title="显示工作区详情" value={workspaceVisible} onChange={setChatWorkspaceVisible} />
     </SettingsGroup>}
     {local?.snapshot?.resumeSearch && <SettingsGroup title="会话历史">
-      <ChatSettingsSwitch title="全文搜索" label="会话全文搜索" hint="为本机应用会话及支持的 CLI 会话建立索引，已配对设备也可搜索。"
+      <ChatSettingsSwitch title="全文搜索" label="会话全文搜索" hint="为本机应用会话及支持的 CLI 会话建立索引，本人已连接的设备也可搜索。"
         value={local.snapshot.resumeSearch.enabled} disabled={saving || local.status !== "online"}
         onChange={(enabled) => void configureSearch(enabled)} />
       {error && <View style={styles.chatSettingsError}><ErrorText error={error} /></View>}
