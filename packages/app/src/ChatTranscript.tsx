@@ -716,7 +716,7 @@ export function ChatMessage({ entry, highlighted, searchMatch, searchQuery, reve
         <Text style={styles.userFoldText}>{full ? "收起" : "显示完整消息"}</Text>
       </Pressable>}
     </> : (!richTranscript || !!text) && (desktopTranscript && entry.role === "assistant"
-      ? <div data-chat-quote-source="" style={{ display: "contents" }}>{prose}</div> : prose)}
+      ? <div data-chat-quote-source="" data-chat-turn={entry.nativeTurnId} style={{ display: "contents" }}>{prose}</div> : prose)}
     {entry.attachments?.filter((attachment) => !richTranscript || attachment.kind !== "image").map((attachment, index) => <Pressable key={index} accessibilityRole="button"
       accessibilityLabel={attachment.name} onPress={() => richTranscript && attachment.kind === "reference" ? openFile(attachment.path) : setPreview(attachment)}>
       {attachment.kind === "image"

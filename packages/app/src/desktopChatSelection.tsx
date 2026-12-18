@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { markdownMathSelectionText } from "./chatMathSelection";
 import { ComposerIcon } from "./ComposerIcons";
 import { palette } from "./ui";
 
 export const chatQuoteSource = "[data-chat-quote-source]";
+export type ChatQuote = { text: string; turnId?: string };
+export type ChatSelectionActions = (quote: ChatQuote) => {
+  label: string; title?: string; icon: Parameters<typeof ComposerIcon>[0]["name"]; run(): void;
+}[];
 
 export function appendChatQuote(draft: string, text: string) {
   const existing = draft.trimEnd();
@@ -25,8 +29,9 @@ export function quotableChatSelection({ text, range }: NonNullable<ReturnType<ty
   const container = range.commonAncestorContainer;
   const from = container instanceof Element ? container : container.parentElement;
   if (!from) return;
+  const quote = (source: Element): ChatQuote => ({ text: text.trim(), turnId: source.getAttribute("data-chat-turn") ?? undefined });
   const entireSource = from.closest(chatQuoteSource);
-  if (entireSource) return text.trim();
+  if (entireSource) return quote(entireSource);
 
   // A triple click can select a trailing break just outside the reply. Use the text edges.
   const walker = from.ownerDocument.createTreeWalker(from, NodeFilter.SHOW_TEXT);
@@ -43,7 +48,7 @@ export function quotableChatSelection({ text, range }: NonNullable<ReturnType<ty
     last = node;
   }
   const source = first?.parentElement?.closest(chatQuoteSource);
-  return source?.contains(last ?? null) ? text.trim() : undefined;
+  return source?.contains(last ?? null) ? quote(source) : undefined;
 }
 
 export function chatSelectionAtPoint(range: Range, x: number, y: number) {
@@ -52,14 +57,14 @@ export function chatSelectionAtPoint(range: Range, x: number, y: number) {
 }
 
 type Point = { x: number; y: number };
-type Offer = { text: string; point: Point };
-export function DesktopChatSelectionQuote({ enabled, getScroller, onAdd }: {
+type Offer = { quote: ChatQuote; point: Point };
+export function DesktopChatSelectionQuote({ enabled, getScroller, selectionActions }: {
   enabled: boolean;
   getScroller(): HTMLElement | undefined;
-  onAdd(text: string): void;
+  selectionActions: ChatSelectionActions;
 }) {
   const [offer, setOffer] = useState<Offer>();
-  const button = useRef<HTMLButtonElement>(null);
+  const toolbar = useRef<HTMLDivElement>(null);
   const dismiss = useRef<() => void>(undefined);
 
   useEffect(() => {
@@ -70,7 +75,7 @@ export function DesktopChatSelectionQuote({ enabled, getScroller, onAdd }: {
     let changed = false;
     let timer: number | undefined;
     let frame = 0;
-    let anchor: { text: string; range: Range; dx: number; dy: number } | undefined;
+    let anchor: { quote: ChatQuote; range: Range; dx: number; dy: number } | undefined;
     function close() {
       clearTimeout(timer);
       cancelAnimationFrame(frame);
@@ -79,7 +84,7 @@ export function DesktopChatSelectionQuote({ enabled, getScroller, onAdd }: {
     }
     dismiss.current = close;
     function pointerDown(event: PointerEvent) {
-      if (event.target instanceof Node && button.current?.contains(event.target)) return;
+      if (event.target instanceof Node && toolbar.current?.contains(event.target)) return;
       close();
       changed = false;
     }
@@ -94,25 +99,28 @@ export function DesktopChatSelectionQuote({ enabled, getScroller, onAdd }: {
         setOffer(undefined);
         return;
       }
-      setOffer({ text: anchor.text, point: { x, y } });
+      setOffer({ quote: anchor.quote, point: { x, y } });
     }
     function settle(point?: Point, delay = 0) {
-      if (!changed) return;
+      // Chromium can dispatch selectionchange after mouseup on a fast double click.
+      if (!changed && !point) return;
       changed = false;
       clearTimeout(timer);
       timer = window.setTimeout(() => {
         const selection = readChatSelection(root);
-        const text = selection && quotableChatSelection(selection);
-        if (!selection || !text) { close(); return; }
+        const quote = selection && quotableChatSelection(selection);
+        if (!selection || !quote) { close(); return; }
         const range = selection.range.cloneRange();
         const rect = range.getBoundingClientRect();
         const end = Array.from(range.getClientRects()).at(-1) ?? rect;
-        anchor = { text, range, dx: (point?.x ?? end.right) - rect.left, dy: (point?.y ?? end.top) - rect.top };
+        anchor = { quote, range, dx: (point?.x ?? end.right) - rect.left, dy: (point?.y ?? end.top) - rect.top };
         position();
       }, delay);
     }
     function release(event: MouseEvent) {
-      if (event.button === 0) settle({ x: event.clientX, y: event.clientY }, event.detail === 2 ? 500 : 0);
+      if (event.button === 0 && event.target instanceof Node && root.contains(event.target)) {
+        settle({ x: event.clientX, y: event.clientY }, event.detail === 2 ? 500 : 0);
+      }
     }
     function keyReleased(event: KeyboardEvent) {
       if (event.key !== "Escape" && !event.isComposing && event.target instanceof Node &&
@@ -124,7 +132,7 @@ export function DesktopChatSelectionQuote({ enabled, getScroller, onAdd }: {
       changed = false;
     }
     function escape(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.isComposing || !button.current) return;
+      if (event.key !== "Escape" || event.isComposing || !toolbar.current) return;
       event.preventDefault();
       event.stopPropagation();
       close();
@@ -133,7 +141,8 @@ export function DesktopChatSelectionQuote({ enabled, getScroller, onAdd }: {
       changed = true;
       if (!anchor) return;
       const selection = readChatSelection(root);
-      if (!selection || quotableChatSelection(selection) !== anchor.text) close();
+      const quote = selection && quotableChatSelection(selection);
+      if (!quote || quote.text !== anchor.quote.text || quote.turnId !== anchor.quote.turnId) close();
     }
     function scroll() {
       if (!anchor) return;
@@ -165,18 +174,26 @@ export function DesktopChatSelectionQuote({ enabled, getScroller, onAdd }: {
     };
   }, [enabled, getScroller]);
 
-  if (!enabled || !offer) return null;
-  const { point, text } = offer;
-  const left = Math.max(8, Math.min(point.x, window.innerWidth - 117));
-  const above = point.y >= 44;
-  const popup = <button ref={button} type="button" data-chat-selection-quote=""
+  const actions = enabled && offer ? selectionActions(offer.quote) : [];
+  useLayoutEffect(() => {
+    const bar = toolbar.current;
+    if (!bar || !offer) return;
+    bar.style.left = Math.max(8, Math.min(offer.point.x, window.innerWidth - bar.offsetWidth - 8)) + "px";
+  }, [offer, actions.length]);
+  if (!offer || !actions.length) return null;
+  const { point } = offer;
+  const above = point.y >= 56;
+  const popup = <div ref={toolbar} role="group" aria-label="选中文本操作" data-chat-selection-quote=""
     onMouseDown={(event) => event.preventDefault()}
-    onClick={() => { dismiss.current?.(); onAdd(text); }}
-    style={{ position: "fixed", zIndex: 990, top: point.y + (above ? -6 : 6), left, transform: above ? "translateY(-100%)" : undefined,
-      display: "flex", alignItems: "center", gap: 6, minHeight: 30, padding: "0 9px", whiteSpace: "nowrap",
-      background: palette.paper, color: palette.ink, border: `1px solid ${palette.edge}`, borderRadius: 7,
-      font: "inherit", fontSize: 12, cursor: "pointer", boxShadow: "0 4px 16px #1820361a" }}>
-    <ComposerIcon name="quote" size={14} />添加到聊天
-  </button>;
+    style={{ position: "fixed", zIndex: 990, top: point.y + (above ? -16 : 16), transform: above ? "translateY(-100%)" : undefined,
+      display: "flex", width: "max-content", padding: 3, gap: 2, whiteSpace: "nowrap", background: palette.paper,
+      border: `1px solid ${palette.edge}`, borderRadius: 9, boxShadow: "0 4px 16px #1820361a" }}>
+    <style>{`[data-chat-selection-quote] button:is(:hover,:focus-visible) { background: ${palette.canvas} !important; }`}</style>
+    {actions.map(({ label, title, icon, run }) => <button key={label} type="button" title={title} onClick={() => { dismiss.current?.(); run(); }}
+      style={{ display: "flex", alignItems: "center", gap: 6, minHeight: 28, padding: "0 8px", border: 0, borderRadius: 6,
+        background: "transparent", color: palette.ink, font: "inherit", fontSize: 12, cursor: "pointer" }}>
+      <ComposerIcon name={icon} size={14} />{label}
+    </button>)}
+  </div>;
   return (require("react-dom") as { createPortal(node: ReactNode, container: Element): ReactNode }).createPortal(popup, document.body);
 }

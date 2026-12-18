@@ -24,6 +24,25 @@ function safeDiagram(svg) {
   return { xml: new XMLSerializer().serializeToString(markup), width, height };
 }
 
+// Probe the same SVG text metrics Mermaid uses before it starts laying out a diagram.
+async function waitForTextLayout() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const text = document.createElementNS(svg.namespaceURI, "text");
+  text.textContent = "M";
+  svg.append(text);
+  document.body.append(svg);
+  try {
+    for (const delay of [0, 32, 100, 300]) {
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      const box = text.getBBox();
+      if (box.width > 0 && box.height > 0) return;
+    }
+    throw new Error("svg element not in render tree");
+  } finally {
+    svg.remove();
+  }
+}
+
 window.addEventListener("message", async (event) => {
   const { type, id, source, channel: senderChannel } = event.data ?? {};
   if (!channel || event.source !== window.parent || senderChannel !== channel || type !== "render" ||
@@ -31,6 +50,7 @@ window.addEventListener("message", async (event) => {
   const graphId = `agentBoardDiagram${id}`;
   try {
     if (source.length > maxTextSize) throw new Error("图表源码超过预览大小限制");
+    await waitForTextLayout();
     const { svg } = await mermaid.render(graphId, source);
     window.parent.postMessage({ type: "result", channel, id, diagram: safeDiagram(svg) }, "*");
   } catch (error) {

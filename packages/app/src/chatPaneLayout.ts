@@ -153,8 +153,11 @@ export function placeSideChatTab(layout: ChatPaneLayout, sourceGroup: string, so
   newGroup: string, cwd?: string): ChatPaneLayout {
   const group = findChatGroup(layout.root, (group) => group.ids.includes(sourceTab)) ??
     getChatGroup(layout, sourceGroup) ?? getChatGroup(layout);
-  if (!group || findChatGroup(layout.root, (group) => group.ids.includes(id))) return layout;
+  // The daemon can announce the new chat before its draft has finished saving.
+  const owner = findChatGroup(layout.root, (group) => group.ids.includes(id));
+  if (!group || owner && (owner !== group || owner.selected === id)) return layout;
   if (group.id !== sourceGroup || group.id !== layout.active || group.selected !== sourceTab) {
+    if (owner) return layout;
     const root = mapNode(layout.root, group.id, () => ({ ...group, ids: [...group.ids, id], selected: group.selected ?? id }));
     return { ...layout, root };
   }

@@ -46,7 +46,7 @@ import { DesktopChatFilePatch } from "./DesktopChatFilePatch";
 import { toolOutcome } from "./desktopChatToolActivity";
 import { DesktopChatToolRun } from "./DesktopChatToolRun";
 import { useDesktopChatFind } from "./desktopChatFind";
-import { appendChatQuote, DesktopChatSelectionQuote } from "./desktopChatSelection";
+import { appendChatQuote, DesktopChatSelectionQuote, type ChatSelectionActions } from "./desktopChatSelection";
 import { copyChatContextText, DesktopChatContextMenu, type ChatContextAction, type NativeChatFileAction, type OpenChatBrowser, type RemoteChatFileAction } from "./DesktopChatContextMenu";
 import { chatFileRequestPath, chatReadPath, chatWorkspaceFilePath, isHtmlReport, isMarkdownFile, type ChatFileTarget } from "./desktopChatFileLink";
 import { AndroidFileTransfer } from "./AndroidFileTransfer";
@@ -87,6 +87,7 @@ const emptyOutline: ChatOutlineEntry[] = [];
 const unconfirmedSend = "未收到主机的发送确认。草稿已保留，可以重试。";
 const ignoreQueueRetention = () => {};
 const desktopChatGutter = 16;
+const chatDraftKey = (machine: string, id: string) => `agentboard2:draft:${machine}:${id}`;
 
 export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open, split, openSideChat, resumeHistory, phoneNavigation, desktopWorkspace, openSource, openBrowser, openPortPreview,
   desktopGroupActive = false, visible = true, focusRequest, closeSession, quickCommandAction, retainQueueEditor = ignoreQueueRetention, queueEditorMove }: {
@@ -109,7 +110,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const navigateTeam = useContext(TeamNavigation);
   const key = `${machine.key}/${latest.id}`;
   const paneId = "agentboard2-chat-pane-" + useId();
-  const draftKey = `agentboard2:draft:${machine.key}:${latest.id}`;
+  const draftKey = chatDraftKey(machine.key, latest.id);
   const conversation = fleet.conversations[key];
   const task = conversation?.task ?? latest;
   const online = machine.status === "online";
@@ -166,6 +167,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const [terminalHistory, setTerminalHistory] = useState<Results["chat.terminal.history"]>();
   const [terminalSession, setTerminalSession] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [openingSideChat, setOpeningSideChat] = useState(false);
   const [error, setError] = useState<string>();
   const [download, setDownload] = useState<{ id: string; name: string }>();
   const [caret, setCaret] = useState(0);
@@ -311,7 +313,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const prompt = useRef<PromptFieldHandle>(null);
   const desktopQueue = useRef<DesktopChatQueueHandle>(null);
   useEffect(() => {
-    if (!desktopGroupActive || !focusRequest) return;
+    if (!desktopGroupActive || !focusRequest || !loaded) return;
     const frame = requestAnimationFrame(() => {
       if (!task.permission) prompt.current?.focus();
       const pane = document.getElementById(paneId);
@@ -319,7 +321,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       focusRequest.complete();
     });
     return () => cancelAnimationFrame(frame);
-  }, [desktopGroupActive, focusRequest, paneId, task.permission]);
+  }, [desktopGroupActive, focusRequest, loaded, paneId, task.permission]);
   useEffect(() => {
     if (!desktopGroupActive || task.permission || !restorePromptFocus.current) return;
     restorePromptFocus.current = false;
@@ -1140,7 +1142,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         let sideError: unknown;
         if (question || side && draft.attachments.length) {
           const messageId = requestId();
-          const childKey = `agentboard2:draft:${machine.key}:${next.id}`;
+          const childKey = chatDraftKey(machine.key, next.id);
           const first: Draft = { text: question, attachments: draft.attachments };
           await writeDraft(childKey, { ...first, delivery: { id: messageId, intent: "queue" } });
           try {
@@ -1307,6 +1309,33 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     window.getSelection()?.removeAllRanges();
     prompt.current?.focus(next.text.length);
   }
+
+  const sideChat = desktopLayout && modern && online && task.providerId && !blank && !terminal &&
+    !task.nativeConversationPending && !busy && !task.pendingRewindMessageId ? openSideChat : undefined;
+  const selectionActions: ChatSelectionActions = ({ text, turnId }) => {
+    const actions: ChatContextAction[] = [];
+    if (canQuoteSelection) actions.push({ label: "添加到聊天", icon: "quote", run: () => quoteSelection(text) });
+    const { providerId, projectId, cwd } = task;
+    if (!sideChat || !providerId) return actions;
+    const messageId = providerId === "codex" && turnId ? forkReplies.get(turnId) : undefined;
+    const canFork = localForkCommands && (providerId === "codex" ? !!messageId : !task.active);
+    actions.push({
+      label: "侧边聊天中提问", icon: "splitRight",
+      title: !canFork ? "在新对话中引用选中文字，仅带入选区" : messageId ? "继承到这条回复为止的对话" : "继承当前完整对话",
+      run: () => void act(async () => {
+        const quoted = appendChatQuote("", text);
+        if (quoted.trim().length > 100_000) throw new Error("选中的内容太长，请缩短后再提问。");
+        window.getSelection()?.removeAllRanges();
+        setOpeningSideChat(true);
+        const next = canFork
+          ? await client().call("chat.fork", { taskId: task.id, messageId })
+          : await client().call("chat.create", { projectId, providerId, cwd });
+        await writeDraft(chatDraftKey(machine.key, next.id), { text: quoted, attachments: [] });
+        sideChat(next.id);
+      }).finally(() => setOpeningSideChat(false)),
+    });
+    return actions;
+  };
 
   function jumpLatest() {
     forgetDesktopChatBookmark(key);
@@ -2049,7 +2078,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         ? async (url) => client().call("chat.linkPreview", { url }) : undefined}
       loadGitHubPreview={githubPreviews ? async (url) => client().call("chat.githubLinkPreview", { taskId: task.id, url }) : undefined}
       githubReference={gitHubSource?.scope === gitHubScope ? gitHubSource.repository ?? undefined : undefined}
-      quote={canQuoteSelection ? quoteSelection : undefined}
+      selectionActions={selectionActions}
       paneActions={paneContextActions}>
     <View tabIndex={desktopLayout ? -1 : undefined} testID={desktopLayout ? "chat-transcript-region" : undefined} style={styles.transcriptRegion} onLayout={Platform.OS === "web" ? ({ nativeEvent }) => {
       const { height, width } = nativeEvent.layout;
@@ -2278,8 +2307,8 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     {contextCopied && <View pointerEvents="none" style={styles.contextCopied}>
       <Text accessibilityLiveRegion="polite" style={styles.label}>已复制上下文</Text>
     </View>}
-    {desktopLayout && !phoneLayout && <DesktopChatSelectionQuote enabled={canQuoteSelection && desktopGroupActive}
-      getScroller={getDesktopScroller} onAdd={quoteSelection} />}
+    {desktopLayout && !phoneLayout && <DesktopChatSelectionQuote enabled={desktopGroupActive && (canQuoteSelection || !!sideChat)}
+      getScroller={getDesktopScroller} selectionActions={selectionActions} />}
     {!phoneLayout && find && <View accessibilityRole="search" style={styles.desktopFindBar}>
       <style>{desktopFind.highlightCSS}</style>
       <input ref={findInput} value={query} aria-label="搜索当前会话" placeholder="在对话中查找"
@@ -2306,6 +2335,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     <View style={[styles.composer, phoneLayout && styles.phoneComposer, desktopComposer && styles.desktopComposer,
       desktopComposer && chatMaxWidth !== undefined && { maxWidth: chatMaxWidth + 2 * desktopChatGutter }]}>
       {!online && <Text style={styles.hint}>机器离线，显示最近同步的对话。</Text>}
+      {openingSideChat && <Text accessibilityLiveRegion="polite" style={styles.hint}>正在打开侧边聊天…</Text>}
       <ErrorText error={error ?? (desktopPlaceholder?.kind === "error" ? undefined : historyFailure) ??
         (storedRunError ? undefined : task.error) ?? draftLimit} />
       {queueRecovery.length > 0 && delivery.current?.draft === draft &&

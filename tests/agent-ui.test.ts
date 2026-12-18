@@ -31,6 +31,7 @@ test.each(["TB", "LR"] as const)("flowchart layout handles %s cycles, parallel e
   expect(edges).toHaveLength(flow.edges.length);
   expect(edges[2].path).not.toBe(edges[5].path);
   for (const edge of edges) {
+    expect(edge.path).toMatch(/^M [\d.-]+ [\d.-]+(?: C [\d.-]+ [\d.-]+ [\d.-]+ [\d.-]+ [\d.-]+ [\d.-]+)+$/);
     expect(edge.path).not.toMatch(/NaN|Infinity/);
     expect(edge.tip.x).toBeGreaterThan(0);
     expect(edge.tip.x).toBeLessThan(width);

@@ -2,7 +2,7 @@ import { createContext, useEffect, useLayoutEffect, useRef, useState,
   type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { Linking } from "react-native";
 import type { GitHubLinkRepository } from "@agentboard2/protocol";
-import { chatSelectionAtPoint, quotableChatSelection, readChatSelection } from "./desktopChatSelection";
+import { chatSelectionAtPoint, quotableChatSelection, readChatSelection, type ChatSelectionActions } from "./desktopChatSelection";
 import { copyChatText, copyDesktopChatCode } from "./chatWorkspaceClipboard";
 import { ComposerIcon, ProviderIcon } from "./ComposerIcons";
 import { desktopBridge } from "./connectionStorage";
@@ -22,7 +22,7 @@ export function copyChatContextText(text: string) {
 
 type Icon = Parameters<typeof ComposerIcon>[0]["name"];
 export type ChatContextAction = {
-  label: string; icon: Icon; run(): void; shortcut?: string; disabled?: boolean; destructive?: boolean;
+  label: string; icon: Icon; run(): void; title?: string; shortcut?: string; disabled?: boolean; destructive?: boolean;
   submenu?: ChatContextAction[][]; key?: string; section?: string; provider?: { id: string; name: string };
 };
 type ContextState = {
@@ -43,7 +43,7 @@ export const DesktopChatContext = createContext<{
 } | undefined>(undefined);
 
 export function DesktopChatContextMenu({ enabled, active = true, children, openFile, openLinkedFile, nativeFileAction, remoteFileAction, openBrowser,
-  remoteBrowserSource = false, openPortPreview, onLinkError, cwd, fileLookup, quote, paneActions = [],
+  remoteBrowserSource = false, openPortPreview, onLinkError, cwd, fileLookup, selectionActions, paneActions = [],
   loadLinkPreview, loadGitHubPreview, githubReference }: {
   enabled: boolean; active?: boolean; children: ReactNode; openFile(path: string): void; openLinkedFile?(target: ChatFileTarget): void; cwd?: string;
   nativeFileAction?: NativeChatFileAction;
@@ -53,7 +53,7 @@ export function DesktopChatContextMenu({ enabled, active = true, children, openF
   openPortPreview?(url: string): void;
   onLinkError?(error: string): void;
   fileLookup?: ChatFileLookup;
-  quote?(text: string): void; paneActions?: ChatContextAction[][];
+  selectionActions?: ChatSelectionActions; paneActions?: ChatContextAction[][];
   loadLinkPreview?: LoadLinkPreview;
   loadGitHubPreview?: LoadGitHubPreview;
   githubReference?: GitHubLinkRepository;
@@ -215,7 +215,7 @@ export function DesktopChatContextMenu({ enabled, active = true, children, openF
     const selected = readChatSelection(root);
     const keyboard = event.clientX === 0 && event.clientY === 0;
     const selection = selected && (keyboard || chatSelectionAtPoint(selected.range, event.clientX, event.clientY)) ? selected : undefined;
-    const quoteText = selection && quote && quotableChatSelection(selection);
+    const quote = selection && selectionActions && quotableChatSelection(selection);
     const link = event.target.closest<HTMLElement>("[data-chat-link]")?.dataset.chatLink;
     const codeBlock = event.target.closest<HTMLElement>("[data-chat-code-block]");
     const codeSource = codeBlock?.querySelector<HTMLElement>("[data-chat-code-source]");
@@ -223,7 +223,7 @@ export function DesktopChatContextMenu({ enabled, active = true, children, openF
       (codeSource ? (codeSource.textContent ?? "") + (codeSource.hasAttribute("data-chat-code-final-newline") ? "\n" : "") : "");
     const targeted: ChatContextAction[] = [];
     if (selection) targeted.push({ label: "复制", shortcut: "Ctrl+C", icon: "copy", run: () => copyChatContextText(selection.text) });
-    if (quoteText && quote) targeted.push({ label: "添加到聊天", icon: "quote", run: () => quote(quoteText) });
+    if (quote && selectionActions) targeted.push(...selectionActions(quote));
     const linkTarget = link && linkActions(link);
     if (linkTarget) {
       for (const item of [linkTarget.action, linkTarget.alternate, linkTarget.secondary]) {
@@ -299,7 +299,7 @@ export function DesktopChatContextMenu({ enabled, active = true, children, openF
         {group[0].section}
       </div>}
       {group.map((item, index) => <button type="button" role="menuitem" key={item.key ?? `${item.label}/${index}`} disabled={item.disabled}
-        aria-label={item.label} aria-haspopup={item.submenu ? "menu" : undefined}
+        aria-label={item.label} title={item.title} aria-haspopup={item.submenu ? "menu" : undefined}
         aria-expanded={item.submenu ? submenu?.label === item.label : undefined}
         tabIndex={-1} className="ab-chat-context-action" data-chat-link-primary={link && index === 0 ? "" : undefined}
         onPointerEnter={(event) => {

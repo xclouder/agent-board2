@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Pressable, ScrollView, Switch, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
 import type { PanelPlugin, Results, Task } from "@agentboard2/protocol";
 import { desktopBridge } from "./connectionStorage";
@@ -38,6 +38,15 @@ export function usePanelPlugins(fleet: ReturnType<typeof useFleet>) {
 type Manager = ReturnType<typeof usePanelPlugins>;
 type Panel = Manager["panels"][number];
 
+const styles = StyleSheet.create({
+  section: { paddingHorizontal: 12, paddingVertical: 16, gap: 12, borderTopWidth: 1, borderColor: palette.edge },
+  directoryRow: { flexDirection: "row", alignItems: "flex-end", flexWrap: "wrap", gap: 10 },
+  directoryField: { flexGrow: 1, flexShrink: 1, flexBasis: 260, minWidth: 0 },
+  directoryActions: { flexDirection: "row", gap: 10, marginLeft: "auto" },
+  directoryButton: { minHeight: 40, minWidth: 68 },
+  controls: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 },
+});
+
 export function PluginSettings({ manager, initial }: { manager: Manager; initial?: string }) {
   const [path, setPath] = useState("");
   const [editing, setEditing] = useState(initial ?? "");
@@ -45,16 +54,25 @@ export function PluginSettings({ manager, initial }: { manager: Manager; initial
   const { client, plugins, run, busy, machine } = manager;
   if (!client || !machine) return <Text style={ui.hint}>请连接本机服务。</Text>;
   return <>
-    <SettingsGroup title="添加本地插件" description="选择含 agentboard-plugin.json 的目录。启用后插件可用当前用户权限执行代码，请只启用可信插件。">
-      <Field label="插件目录" value={path} onChange={setPath} placeholder="插件所在文件夹的完整路径" trailing={<>
-        <Button onPress={() => void desktopBridge?.pickFolder().then(p => { if (p) setPath(p); })}>浏览</Button>
-        <Button kind="primary" disabled={busy || !path.trim()} onPress={() => void run(async c => {
-          const list = await c.call("plugin.install", { path });
-          setPath("");
-          setEditing(list.at(-1)?.id ?? "");
-          return list;
-        })}>添加</Button>
-      </>} />
+    <SettingsGroup title="添加本地插件" description="选择包含 agentboard-plugin.json 的文件夹。">
+      <View style={styles.section}>
+        <View style={styles.directoryRow}>
+          <View style={styles.directoryField}>
+            <Field label="插件目录" value={path} onChange={setPath} placeholder="插件所在文件夹的完整路径"
+              inputStyle={{ height: 40, paddingVertical: 8 }} />
+          </View>
+          <View style={styles.directoryActions}>
+            <Button style={styles.directoryButton} onPress={() => void desktopBridge?.pickFolder().then(p => { if (p) setPath(p); })}>浏览</Button>
+            <Button style={styles.directoryButton} kind="primary" disabled={busy || !path.trim()} onPress={() => void run(async c => {
+              const list = await c.call("plugin.install", { path });
+              setPath("");
+              setEditing(list.at(-1)?.id ?? "");
+              return list;
+            })}>添加</Button>
+          </View>
+        </View>
+        <Text style={ui.hint}>插件启用后可用当前用户权限执行代码，请只启用可信插件。</Text>
+      </View>
     </SettingsGroup>
     <ErrorText error={manager.error} />
     {plugins.map(plugin => {
@@ -63,17 +81,19 @@ export function PluginSettings({ manager, initial }: { manager: Manager; initial
         description={manifest?.description} action={<Switch accessibilityLabel={"启用 " + (manifest?.name ?? id)}
           disabled={busy || (!enabled && !manifest)} value={enabled} trackColor={{ true: palette.accent }}
           onValueChange={value => void run(c => c.call("plugin.configure", { id, enabled: value }))} />}>
-        <Text selectable style={ui.hint}>{plugin.path}</Text>
-        <ErrorText error={plugin.error} />
-        <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          {!!manifest?.contributes.settings.length && <Button onPress={() => setEditing(editing === id ? "" : id)}>
-            {editing === id ? "收起设置" : "插件设置"}
-          </Button>}
-          {removing === id ? <>
-            <Text style={ui.hint}>移除本机配置，保留任务和插件文件。</Text>
-            <Button onPress={() => setRemoving("")}>取消</Button>
-            <Button disabled={busy} onPress={() => void run(c => c.call("plugin.remove", { id }))}>确认移除</Button>
-          </> : <Button kind="ghost" onPress={() => setRemoving(id)}>移除</Button>}
+        <View style={styles.section}>
+          <Text selectable style={ui.hint}>{plugin.path}</Text>
+          <ErrorText error={plugin.error} />
+          <View style={styles.controls}>
+            {!!manifest?.contributes.settings.length && <Button onPress={() => setEditing(editing === id ? "" : id)}>
+              {editing === id ? "收起设置" : "插件设置"}
+            </Button>}
+            {removing === id ? <>
+              <Text style={ui.hint}>移除本机配置，保留任务和插件文件。</Text>
+              <Button onPress={() => setRemoving("")}>取消</Button>
+              <Button disabled={busy} onPress={() => void run(c => c.call("plugin.remove", { id }))}>确认移除</Button>
+            </> : <Button kind="ghost" onPress={() => setRemoving(id)}>移除</Button>}
+          </View>
         </View>
         {editing === id && manifest && <PluginFields plugin={plugin} machine={machine} busy={busy}
           save={values => void run(async c => {
@@ -90,7 +110,7 @@ function PluginFields({ plugin, machine, busy, save }: {
   plugin: PanelPlugin; machine: Machine; busy: boolean; save(values: PanelPlugin["values"]): void;
 }) {
   const [values, setValues] = useState(plugin.values);
-  return <View style={{ gap: 14, marginTop: 10 }}>
+  return <View style={[styles.section, { gap: 18 }]}>
     {plugin.manifest?.contributes.settings.map(({ key, title, description, type }) => {
       const value = values[key] ?? "";
       const change = (next: string) => setValues(prev => ({ ...prev, [key]: next }));
@@ -98,9 +118,9 @@ function PluginFields({ plugin, machine, busy, save }: {
         machine.snapshot?.providers.filter(p => p.enabled && p.detection?.chat !== false);
       const options = [{ id: "", label: type === "project" ? "请选择项目" : "默认 Agent" },
         ...(choices ?? []).map(({ id, name }) => ({ id, label: name }))];
-      return <View key={key} style={{ gap: 4 }}>
+      return <View key={key} style={{ gap: 6 }}>
         {type === "project" || type === "provider" || type === "boolean" ?
-          <View style={ui.groupRow}>
+          <View style={[styles.controls, { justifyContent: "space-between" }]}>
             <Text style={ui.label}>{title}</Text>
             {type === "boolean" ? <Switch accessibilityLabel={title} value={value === "true"} onValueChange={v => change(String(v))} /> :
               <SettingMenu label={title} options={options} value={options.find(o => o.id === value)?.label ?? "请重新选择"} onSelect={change} />}

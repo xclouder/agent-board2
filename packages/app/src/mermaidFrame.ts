@@ -1,5 +1,6 @@
 export type Diagram = { xml: string; width: number; height: number };
 type Renderer = { frame: HTMLIFrameElement; channel: string; ready: Promise<unknown> };
+const layoutError = "svg element not in render tree";
 let renderer: Renderer | undefined;
 let requestId = 0;
 
@@ -28,7 +29,9 @@ function createRenderer(): Renderer {
   frame.setAttribute("aria-hidden", "true");
   frame.title = "图表渲染器";
   frame.tabIndex = -1;
-  frame.style.cssText = "position:fixed;left:-16000px;top:0;width:1280px;height:900px;visibility:hidden;border:0";
+  // Keep the sandbox in the viewport for SVG layout without intercepting chat input.
+  frame.inert = true;
+  frame.style.cssText = "position:fixed;left:0;top:0;width:1280px;height:900px;opacity:0;pointer-events:none;border:0";
   const ready = receive(frame, channel, "ready");
   frame.srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'nonce-${channel}'; base-uri 'none'; form-action 'none'">
 <script nonce="${channel}" data-channel="${channel}" src="${bundle}" defer></script>`;
@@ -36,8 +39,7 @@ function createRenderer(): Renderer {
   return { frame, channel, ready };
 }
 
-/** Called by the chart queue. A failed sandbox is discarded so the next diagram can render. */
-export async function renderInMermaidFrame(source: string): Promise<Diagram> {
+async function renderOnce(source: string): Promise<Diagram> {
   const target = (renderer ??= createRenderer());
   let response: { diagram?: Diagram; error?: string };
   try {
@@ -46,6 +48,7 @@ export async function renderInMermaidFrame(source: string): Promise<Diagram> {
     const result = receive(target.frame, target.channel, "result", id);
     target.frame.contentWindow!.postMessage({ type: "render", channel: target.channel, id, source }, "*");
     response = await result;
+    if (response.error === layoutError) throw new Error(response.error);
   } catch (error) {
     target.frame.remove();
     if (renderer === target) renderer = undefined;
@@ -53,4 +56,14 @@ export async function renderInMermaidFrame(source: string): Promise<Diagram> {
   }
   if (!response.diagram) throw new Error(response.error ?? "图表渲染失败");
   return response.diagram;
+}
+
+/** Retry a failed SVG measurement once with a fresh sandbox. */
+export async function renderInMermaidFrame(source: string): Promise<Diagram> {
+  try {
+    return await renderOnce(source);
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== layoutError) throw error;
+    return renderOnce(source);
+  }
 }

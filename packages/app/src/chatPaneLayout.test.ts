@@ -71,6 +71,17 @@ describe("desktop chat groups", () => {
     expect(getChatGroup(restored)).toMatchObject({ id: "root", ids: ["old", "other"], selected: "old" });
   });
 
+  it("moves an already synced side chat out of the source tabs without duplicating it", () => {
+    const source = openChatTab(emptyChatLayout(), "source");
+    const synced = openChatTab(source, "branch", undefined, undefined, false);
+    const side = placeSideChatTab(synced, "root", "source", "branch", "right");
+    expect(getChatGroup(side, "root")).toMatchObject({ ids: ["source"], selected: "source" });
+    expect(getChatGroup(side)).toMatchObject({ id: "right", ids: ["branch"], selected: "branch" });
+    expect(placeSideChatTab(side, "root", "source", "branch", "unused")).toBe(side);
+    const changed = openChatTab(synced, "other");
+    expect(placeSideChatTab(changed, "root", "source", "branch", "unused")).toBe(changed);
+  });
+
   it("reuses the adjacent group for side chat and leaves a late result in the background", () => {
     let layout = openChatTab(emptyChatLayout(), "source");
     layout = placeSideChatTab(layout, "root", "source", "branch-1", "right");

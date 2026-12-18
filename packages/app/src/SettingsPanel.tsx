@@ -112,9 +112,9 @@ export function useReleaseUpdates() {
 
 const pages = [
   { id: "providers", label: "Agents" },
+  { id: "accounts", label: "AI Provider 账号" },
   { id: "projects", label: "项目" },
   { id: "plugins", label: "插件管理" },
-  { id: "accounts", label: "AI Provider 账号" },
   { id: "chat", label: "聊天" },
   { id: "ask", label: "快速问答" },
   { id: "voice", label: "语音输入" },
