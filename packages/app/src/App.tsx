@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { BackHandler, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions, type PressableProps } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { internalTaskProjectId, pairingLinkPrefix, relayGroupLinkPrefix, type Project, type Task } from "@agentboard2/protocol";
@@ -204,7 +204,8 @@ function Workspace() {
     return (machine.snapshot?.tasks ?? []).flatMap((task) => {
       if (scope?.project && scope.project !== task.projectId) return [];
       const project = machine.snapshot?.projects.find((item) => item.id === task.projectId);
-      const searchable = `${task.title} ${task.description} ${project?.name ?? ""} ${machine.name}`.toLowerCase();
+      const searchable = [task.title, task.description, task.teamNode?.name, task.teamNode?.goal, project?.name, machine.name]
+        .filter(Boolean).join(" ").toLowerCase();
       return searchable.includes(filter.trim().toLowerCase()) ? [{ task, machine, project }] : [];
     });
   }).sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt)), [fleet.machines, scope, filter]);
@@ -545,16 +546,30 @@ function TaskCard({ item: { task, machine, project }, dense, open, act }: {
   item: Card; open(): void; act(kind: "edit" | "delete"): void;
 }) {
   const provider = machine.snapshot?.providers.find((value) => value.id === task.providerId);
+  const navigateTeam = useContext(TeamNavigation);
+  const node = task.teamNode;
+  const title = (node ? task.title.replace(/^团队 · /u, "") : task.title) || "未标记任务";
+  const goal = node?.goal.replace(/\s+/gu, " ").trim();
+  const badge = node && `${node.historical ? "历史" : ""}${node.summary ? "团队汇总" : "团队子任务"} T${node.number}`;
+  const prefix = node && `团队目标：${node.goal}\n\n你的职责：`;
+  const description = prefix && task.description.startsWith(prefix)
+    ? task.description.slice(prefix.length).split("\n\n")[0].replace(/^[^\n]*? · /u, "") : task.description;
   const options = machine.status === "online" && machine.snapshot?.capabilities?.taskEditing ? [
+    ...(node && task.teamId && navigateTeam && machine.key === "local"
+      ? [{ label: "查看所属团队", run: () => navigateTeam({ id: task.teamId }) }] : []),
     { label: "编辑", run: () => act("edit") },
     { label: "删除", run: () => act("delete"), destructive: true },
   ] : undefined;
-  return <ContextMenuButton options={options} accessibilityLabel={task.title || task.description} onPress={open}
+  return <ContextMenuButton options={options} accessibilityLabel={node ? `${badge} · ${goal} · ${title}` : task.title || task.description} onPress={open}
     style={({ pressed }) => [styles.card, dense && { padding: 7 }, pressed && { backgroundColor: palette.accentSoft }]}>
     <Text style={styles.cardScope} numberOfLines={1}>{[machine.name, project?.name].filter(Boolean).join(" / ")}</Text>
-    <Text style={styles.cardTitle} numberOfLines={2}>{task.title || "未标记任务"}</Text>
+    {node && <View style={styles.teamLine}>
+      <Text style={styles.teamBadge}>{badge}</Text>
+      <Text style={styles.teamGoal} numberOfLines={2}>{goal}</Text>
+    </View>}
+    <Text style={styles.cardTitle} numberOfLines={2}>{title}</Text>
     {task.source && <Text numberOfLines={1} style={styles.providerTag}>{task.source.label} · {task.source.status}</Text>}
-    <Text style={styles.cardDescription} numberOfLines={2}>{task.description}</Text>
+    <Text style={styles.cardDescription} numberOfLines={2}>{description}</Text>
     {!!task.draftAttachmentCount && <Text style={styles.cardScope}>{task.draftAttachmentCount} 个附件</Text>}
     <View style={styles.cardFooter}>
       {provider ? <Text style={styles.providerTag}>{provider.name}</Text> : <View />}
@@ -665,6 +680,10 @@ const styles = StyleSheet.create({
   emptyText: { fontSize: 12, color: palette.muted },
   card: { backgroundColor: palette.paper, borderWidth: 1, borderColor: "#e0e5ef", borderRadius: 9, padding: 13, gap: 7 },
   cardScope: { color: palette.muted, fontSize: 12 },
+  teamLine: { flexDirection: "row", alignItems: "flex-start", gap: 6 },
+  teamBadge: { backgroundColor: palette.accentSoft, color: palette.accent, fontSize: 11, fontWeight: "700",
+    lineHeight: 16, paddingHorizontal: 5, paddingVertical: 2, borderRadius: 5 },
+  teamGoal: { flex: 1, color: palette.accent, fontSize: 12, lineHeight: 19, fontWeight: "600" },
   cardTitle: { color: palette.ink, fontWeight: "700", fontSize: 15, lineHeight: 20 },
   cardDescription: { color: palette.secondary, fontSize: 13, lineHeight: 19 },
   cardFooter: { flexDirection: "row", flexWrap: "wrap", gap: 4, alignItems: "center", justifyContent: "space-between", marginTop: 3 },

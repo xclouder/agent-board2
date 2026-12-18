@@ -3533,6 +3533,13 @@ export class Board {
 
   private visibleTask(entry: StoredTask): Task {
     const { task } = entry;
+    // A source chat can link to a team without being a dispatched node.
+    const team = task.teamId && task.kind !== "chat" ? this.store.state.teams?.find(t => t.id === task.teamId) : undefined;
+    const index = team?.members.findIndex(m => m.taskId === task.id || m.attempts?.some(a => a.taskId === task.id)) ?? -1;
+    const teamNode = team && index >= 0 ? {
+      goal: team.goal, name: team.name, number: index + 1,
+      summary: index === team.members.length - 1, historical: team.members[index].taskId !== task.id,
+    } : undefined;
     const current = this.active.get(task.id);
     const permission = current?.permission?.detail;
     const activeChatTurn = task.active ? current?.id : undefined;
@@ -3540,8 +3547,8 @@ export class Board {
     const terminal = this.terminals.state(task.id);
     const pendingTarget = entry.pendingRewind?.target;
     const pendingRewindMessageId = pendingTarget ? entry.messages.find((row) => row.nativeTurnId === pendingTarget)?.id : undefined;
-    return permission || terminal || activeChatTurn || pendingRewindMessageId
-      ? { ...task, permission, terminal, activeChatTurn, turnStopping, pendingRewindMessageId } : task;
+    return teamNode || permission || terminal || activeChatTurn || pendingRewindMessageId
+      ? { ...task, teamNode, permission, terminal, activeChatTurn, turnStopping, pendingRewindMessageId } : task;
   }
 
   private publishTask(taskId: string, dirtyIndex?: number): void {

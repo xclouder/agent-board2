@@ -40,6 +40,11 @@ try {
   await page.getByText(/3 \/ 3 已提交/u).waitFor();
   await button("查看汇总").waitFor();
   await page.getByText("80.0%", { exact: true }).waitFor();
+  await button("全局看板").click();
+  await button("团队汇总 T3 · Submit team demo · 负责人汇总").waitFor();
+  await page.getByRole("button", { name: /^团队子任务 T1 · Submit team demo · /u }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "查看所属团队" }).click();
+  await button("查看汇总").waitFor();
   await button("团队控制台").click();
   await button("查看团队").first().click();
   await button("节点 3 · 负责人汇总").click();

@@ -155,6 +155,7 @@ export interface TokenCounts {
 }
 export interface Task {
   teamId?: string;
+  teamNode?: { goal: string; name?: string; number: number; summary: boolean; historical: boolean };
   tokens?: TokenCounts;
   source?: Pick<PluginItem, "key" | "label" | "status" | "url"> & {
     pluginId: string; customTitle?: boolean; customDescription?: boolean;

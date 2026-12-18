@@ -28,6 +28,7 @@ test("team planner binds tool identity and requires a current human approval", a
   const current = async () => (await client.call("team.list", {}))[0];
   const chat = await waitTask(client, planner.id, "running");
   expect(chat.messages.some(m => m.text.includes("Draft ready"))).toBe(true);
+  expect(chat.task.teamNode).toBeUndefined();
   const draft = await current();
   expect(draft.staged).toBe(true);
   expect(draft.members[0].title).toBe("项目检查");
@@ -40,6 +41,12 @@ test("team planner binds tool identity and requires a current human approval", a
   await expect(client.call("team.start", approval)).rejects.toThrow();
   await expect.poll(async () => (await current()).members[1].submitted, { timeout: 15000 }).toBe(true);
   const team = await current();
+  const board = await client.call("board.get", {});
+  for (const [i, member] of team.members.entries()) {
+    expect(board.tasks.find(task => task.id === member.taskId)?.teamNode).toMatchObject({
+      goal: draft.goal, number: i + 1, summary: i === 1, historical: false,
+    });
+  }
   expect(team.members[0].tokens).toEqual({ total: 1200, input: 1000, output: 200, cached: 800 });
   expect(JSON.parse(readFileSync(join(path, ".member-tools"), "utf8")).sort()).toEqual([
     "agent_teams_claim_task", "agent_teams_send_message", "agent_teams_status", "agent_teams_update_task",
@@ -85,6 +92,9 @@ test("team halt, reassignment and member edits retain old attempts and reject st
   await client.call("team.control", { id, action: "pause" });
   const assigned = await client.call("team.control", { id, action: "assign", index: 0, member: { ...m, role: "new" } });
   expect(assigned.members[0].attempts?.[0].taskId).toBe(old);
+  expect((await client.call("task.get", { taskId: old })).task.teamNode).toMatchObject({
+    historical: true, number: 1, goal: "Hold writer",
+  });
   await expect(client.call("team.control", { id, revision: 0, action: "resume" })).rejects.toThrow();
   await client.call("team.control", { id, action: "add", member: { ...m, needs: [0] } });
   await expect(client.call("team.control", { id, action: "remove", index: 0 })).rejects.toThrow();
