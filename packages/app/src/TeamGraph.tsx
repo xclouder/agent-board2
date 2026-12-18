@@ -50,10 +50,10 @@ function layout(needs: number[][], all: boolean) {
   return { nodes, edges, reduced, w: graph.graph().width!, h: graph.graph().height! };
 }
 
-const green = "#4ade89", violet = "#a99aff", gray = "#9aa9c2", amber = "#ffc16d";
+const green = "#147755", violet = palette.accent, gray = palette.secondary, amber = "#92540c";
 function state(team: Team["status"] | undefined, member: Team["members"][number], task: Task | undefined, final: boolean) {
-  if (!team) return { color: "#93baff", label: member.write ? "可写" : "只读" };
-  if (member.error || task?.error || (member.taskId && !task)) return { color: "#ff858b", label: "需处理" };
+  if (!team) return { color: "#365ca4", label: member.write ? "可写" : "只读" };
+  if (member.error || task?.error || (member.taskId && !task)) return { color: palette.danger, label: "需处理" };
   if (task?.stage === "done") return { color: green, label: "已完成" };
   if (member.submitted) return { color: green, label: final ? "待验收" : "已提交" };
   if (team === "cancelled") return { color: gray, label: "已取消" };
@@ -82,10 +82,10 @@ export function TeamGraph({ members, tasks, status, open }: {
         <Text style={s.toggle}>{all ? "精简连线" : "显示全部连线"}</Text>
       </Pressable>}
     </View>
-    <View style={[s.canvas, { height: Math.min(436, data.h) }]}>
+    <View style={[s.canvas, { height: Math.min(436, data.h) + 1 }]}>
       <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} pointerEvents="none">
         <Defs><Pattern id="teamDots" width="18" height="18" patternUnits="userSpaceOnUse">
-          <Circle cx={9} cy={9} r={1} fill="#454c5b" />
+          <Circle cx={9} cy={9} r={0.95} fill="#d6dae2" />
         </Pattern></Defs>
         <Rect width="100%" height="100%" fill="url(#teamDots)" />
       </Svg>
@@ -97,7 +97,7 @@ export function TeamGraph({ members, tasks, status, open }: {
               {data.edges.map(({ from, to, path }) => {
                 const active = from === focus || to === focus;
                 return <Path key={from + "-" + to} d={path} fill="none" stroke={states[from].color}
-                  strokeWidth={active ? 2.8 : 2} opacity={active ? 1 : focus !== undefined ? 0.2 : 0.82} />;
+                  strokeWidth={active ? 2.8 : 2} opacity={active ? 1 : focus !== undefined ? 0.2 : 0.68} />;
               })}
             </Svg>
             {data.nodes.map(({ x, y }, i) => {
@@ -106,7 +106,7 @@ export function TeamGraph({ members, tasks, status, open }: {
               return <Pressable key={i} accessibilityRole="button" accessibilityLabel={"节点 " + (i + 1) + " · " + title}
                 accessibilityHint={label} onHoverIn={() => setHover(i)} onHoverOut={() => setHover(undefined)}
                 onPress={() => task && open ? open(task) : select(selected === i ? undefined : i)}
-                style={[s.node, { left: x - width / 2, top: y - height / 2, borderColor: focus === i ? color : color + "68" }]}>
+                style={[s.node, { left: x - width / 2, top: y - height / 2, borderColor: focus === i ? color : color + "42" }]}>
                 <View style={[s.bar, { backgroundColor: color }]} />
                 <View style={s.row}>
                   <Text style={s.id}>T{i + 1}</Text>
@@ -135,18 +135,19 @@ const s = StyleSheet.create({
   heading: { color: palette.ink, fontSize: 17, fontWeight: "600" },
   hint: { color: palette.muted, fontSize: 12, flexGrow: 1 },
   toggle: { color: palette.accent, fontSize: 13, fontWeight: "600" },
-  canvas: { backgroundColor: "#262b35" },
+  canvas: { backgroundColor: palette.paper, borderTopWidth: 1, borderTopColor: palette.edge },
   center: { flexGrow: 1, justifyContent: "center" },
-  node: { position: "absolute", width, height, borderRadius: 11, backgroundColor: "#191d25", borderWidth: 1,
+  node: { position: "absolute", width, height, borderRadius: 11, backgroundColor: palette.paper, borderWidth: 1,
+    boxShadow: "0 3px 10px #1b213410",
     paddingHorizontal: 14, paddingVertical: 10, justifyContent: "space-between" },
   bar: { position: "absolute", left: -1, top: 12, bottom: 12, width: 3, borderRadius: 2 },
-  port: { position: "absolute", top: height / 2 - 6, width: 10, height: 10, borderWidth: 2, borderRadius: 4, backgroundColor: "#191d25" },
+  port: { position: "absolute", top: height / 2 - 6, width: 10, height: 10, borderWidth: 2, borderRadius: 4, backgroundColor: palette.paper },
   row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 },
-  id: { color: "#b0caff", backgroundColor: "#2c364b", paddingHorizontal: 7, lineHeight: 19, borderRadius: 5, fontSize: 11, fontWeight: "700" },
+  id: { color: palette.secondary, backgroundColor: palette.canvas, paddingHorizontal: 7, lineHeight: 19, borderRadius: 5, fontSize: 11, fontWeight: "700" },
   status: { paddingHorizontal: 7, fontSize: 11, lineHeight: 18, borderRadius: 7, borderWidth: 1, fontWeight: "600" },
-  title: { color: "#f5f6fa", fontSize: 14, lineHeight: 18, fontWeight: "600" },
-  footer: { borderTopWidth: 1, borderColor: "#303643", paddingTop: 8 },
-  icon: { backgroundColor: "#e4eaff", borderRadius: 5, height: 17, width: 17, alignItems: "center", justifyContent: "center" },
-  provider: { color: "#d7ddea", flexShrink: 1, fontSize: 12, fontWeight: "600" },
-  model: { color: "#abb5c7", fontSize: 11, marginLeft: "auto", flexShrink: 1 },
+  title: { color: palette.ink, fontSize: 14, lineHeight: 18, fontWeight: "600" },
+  footer: { borderTopWidth: 1, borderColor: palette.edge, paddingTop: 8 },
+  icon: { backgroundColor: palette.canvas, borderRadius: 5, height: 17, width: 17, alignItems: "center", justifyContent: "center" },
+  provider: { color: palette.secondary, flexShrink: 1, fontSize: 12, fontWeight: "600" },
+  model: { color: palette.muted, fontSize: 11, marginLeft: "auto", flexShrink: 1 },
 });
