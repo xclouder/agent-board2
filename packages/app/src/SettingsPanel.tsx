@@ -22,7 +22,7 @@ import { QuickAskSettings } from "./QuickAsk";
 import type { useFleet } from "./useFleet";
 
 type Fleet = ReturnType<typeof useFleet>;
-const installed = nativeApplicationVersion ?? "0.0.19";
+const installed = nativeApplicationVersion ?? "0.0.20";
 const ignoreKey = "agentboard2:update-ignore";
 
 export function useReleaseUpdates() {
