@@ -223,7 +223,7 @@ agentboard2-daemon update            # 更新到最新正式版，会重启服�
 
 ## 连接远程机器
 
-[账号服务](ACCOUNTS.md)负责认证与主机发现，Relay 只转发连接。仅主机所属账号能连接。原本地目录默认为 `~/.agentboard2`，可通过 `AGENTBOARD2_HOME` 修改。登录后桌面端按账号服务器和个人空间 ID 分开保存数据库，退出后回到本地空间。
+[账号服务](ACCOUNTS.md)内置 [Web 管理后台](ACCOUNTS.md#web-管理后台)，可在 `/admin` 初始化管理员、创建账号和管理组织。账号服务负责认证与主机发现，Relay 只转发连接。仅主机所属账号能连接。原本地目录默认为 `~/.agentboard2`，可通过 `AGENTBOARD2_HOME` 修改。登录后桌面端按账号服务器和个人空间 ID 分开保存数据库，退出后回到本地空间。
 
 ## 配置 Provider
 

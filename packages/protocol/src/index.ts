@@ -957,7 +957,7 @@ export function organizationVersions(catalog?:Catalog){
 }
 const orgVersions=z.record(z.string(),z.number().int().nonnegative()).optional();
 export interface AccountDirectory {
-  workspace:PersonalWorkspace;organizations:Organization[];
+  relay?:string;workspace:PersonalWorkspace;organizations:Organization[];
   email:string; name:string; admin:boolean; revision:number; catalog:SharedCatalog;
   hosts:{id:string;name:string;publicKey:string;online:boolean;enabled:boolean;lastSeen:number;owner:true}[];
   sessions:{id:string;name:string;current:boolean;created:number}[];

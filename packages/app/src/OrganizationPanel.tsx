@@ -8,6 +8,7 @@ import type { useFleet } from "./useFleet";
 type Fleet = ReturnType<typeof useFleet>;
 export function OrganizationPanel({ fleet }: { fleet: Fleet }) {
   const { account } = fleet;
+  const admin = account.directory?.admin;
   const orgs = account.directory?.organizations ?? [];
   const [selected, select] = useState("");
   const org = orgs.find((o) => o.id === selected) ?? orgs[0];
@@ -49,19 +50,21 @@ export function OrganizationPanel({ fleet }: { fleet: Fleet }) {
               onSelect={select}
             />
           </View>
-          <Button onPress={() => toggle(!adding)}>{adding ? "收起" : "创建或加入组织"}</Button>
+          <Button onPress={() => toggle(!adding)}>{adding ? "收起" : admin ? "创建或加入组织" : "加入其他组织"}</Button>
         </View>
       )}
       {(!org || adding) && (
         <>
-          <View style={s.row}>
-            <View style={{ flex: 1 }}>
-              <Field label="新组织名称" value={name} onChange={rename} />
+          {admin && (
+            <View style={s.row}>
+              <View style={{ flex: 1 }}>
+                <Field label="新组织名称" value={name} onChange={rename} />
+              </View>
+              <Button disabled={busy || !name.trim()} onPress={() => submit(false)}>
+                创建组织
+              </Button>
             </View>
-            <Button disabled={busy || !name.trim()} onPress={() => submit(false)}>
-              创建组织
-            </Button>
-          </View>
+          )}
           <View style={s.row}>
             <View style={{ flex: 1 }}>
               <Field label="组织邀请码" value={code} onChange={enter} />

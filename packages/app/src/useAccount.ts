@@ -46,6 +46,11 @@ export function useAccount() {
           !Array.isArray(data.organizations)
         )
           throw Error("请升级账号服务器以使用个人空间");
+        if (data.relay && data.relay !== s.relay) {
+          const next = { ...s, relay: relayEndpointSchema.parse(data.relay) };
+          active.current = next;
+          setSession(next);
+        }
         setDirectory(data);
         fail("");
       }

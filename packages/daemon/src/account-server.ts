@@ -1,3 +1,4 @@
+import { AdminError, webAdmin } from "./web-admin.js";
 import { createServer } from "node:http";
 import {
   administer,
@@ -80,7 +81,7 @@ export function accountServer(options: Options) {
     const { policy, expires } = settings(db);
     return {
       service: "agentboard2",
-      relay: options.relay,
+      relay: web.prefs().relay,
       ...(one("SELECT 1 FROM users")
         ? { registration: policy }
         : { registration: "bootstrap" as const, bootstrapExpiresAt: expires }),
@@ -92,12 +93,13 @@ export function accountServer(options: Options) {
     if ((attempts.get(id) ?? 0) >= max || attempts.size > 10000) deny("请求过于频繁，请稍后重试", 429);
     attempts.set(id, (attempts.get(id) ?? 0) + 1);
   };
+  const web = webAdmin(db, options.relay, throttle);
   const clean = setInterval(() => {
     attempts.clear();
     for (const table of ["tickets", "sessions", "codes", "hosts"])
       run("DELETE FROM " + table + " WHERE expires < ?", Date.now());
   }, minute).unref();
-  async function api(action: string, input: Record<string, unknown>, token: string) {
+  async function api(action: string, input: Record<string, unknown>, token: string, adminWeb = false) {
     const field = (k: string, max = 200) => {
       const v = input[k];
       if (typeof v !== "string" || !v.trim() || v.length > max) deny("请检查输入 " + k, 400);
@@ -131,6 +133,7 @@ export function accountServer(options: Options) {
         if (action === "register") {
           const name = field("name", 80);
           const mode = info().registration;
+          if (adminWeb && mode !== "bootstrap") deny("初始化已完成");
           if (mode === "bootstrap") {
             if (
               !run(
@@ -157,6 +160,8 @@ export function accountServer(options: Options) {
         } else {
           if (
             !user ||
+            web.unavailable(email) ||
+            (adminWeb && !user.admin) ||
             !one("SELECT 1 FROM users WHERE email=? AND salt=?", email, salt) ||
             !timingSafeEqual(result, Buffer.from(String(user.password), "hex"))
           )
@@ -164,6 +169,11 @@ export function accountServer(options: Options) {
           if (hash(proof) !== user.recovery && !consume("login:" + email, proof))
             deny("需要已登录设备生成的验证码或恢复密钥");
         }
+        if (action === "register") {
+          run("INSERT INTO personal(email,id) VALUES(?,?)", email, randomUUID());
+          web.audit(email, adminWeb ? "创建首个管理员" : "注册账号");
+        }
+        if (adminWeb) return { token: web.issue(email), recovery };
         const session = secret();
         run(
           "INSERT INTO sessions VALUES(?,?,?,?,?,?)",
@@ -172,7 +182,7 @@ export function accountServer(options: Options) {
           hash(session),
           device,
           Date.now(),
-          Date.now() + 30 * 1440 * minute,
+          Date.now() + web.prefs().days * 1440 * minute,
         );
         return { token: session, recovery };
       });
@@ -207,7 +217,7 @@ export function accountServer(options: Options) {
         Date.now(),
         hash(token),
       );
-      if (!principal) deny("组织访问已失效", 401);
+      if (!principal || web.unavailable(String(principal.email))) deny("组织访问已失效", 401);
       const me = String(one("SELECT id FROM personal WHERE email=?", String(principal.email))?.id);
       return all(
         "SELECT o.id,o.name,o.revision,o.sources,c.catalog FROM organizations o LEFT JOIN org_catalogs c ON c.org=o.id WHERE o.owner=? OR o.id IN (SELECT org FROM memberships WHERE member=?)",
@@ -230,11 +240,15 @@ export function accountServer(options: Options) {
       }
       if (host.code)
         return action === "poll" && Number(host.expires) > Date.now() ? { pending: true } : deny("未完成授权");
+      if (web.unavailable(String(host.email))) {
+        if (action === "heartbeat") return { enabled: false };
+        deny("账号不可用", 401);
+      }
       if (action === "poll")
         return {
           id: host.id,
           email: host.email,
-          relay: options.relay,
+          relay: web.prefs().relay,
           workspaceId: one("SELECT id FROM personal WHERE email=?", String(host.email))?.id,
         };
       if (action === "sync") {
@@ -247,6 +261,7 @@ export function accountServer(options: Options) {
         const user = one("SELECT revision,catalog FROM users WHERE email=?", String(host.email))!;
         return {
           enabled: !!host.enabled,
+          relay: web.prefs().relay,
           revision: user.revision,
           ...(host.enabled && host.sync && user.revision !== input.revision
             ? { catalog: JSON.parse(String(user.catalog)) }
@@ -286,8 +301,10 @@ export function accountServer(options: Options) {
     const me = workspace.id;
     if (action === "workspace") return workspace;
     if (action === "org-create") {
+      if (!user.admin) deny("请联系系统管理员创建组织");
       const id = randomUUID();
       run("INSERT INTO organizations(id,owner,name) VALUES(?,?,?)", id, me, field("name", 80));
+      web.audit(email, "创建组织", String(input.name));
       return { id };
     }
     if (action === "org-join") {
@@ -298,6 +315,7 @@ export function accountServer(options: Options) {
       const id = purpose.slice(4);
       if (one("SELECT owner FROM organizations WHERE id=?", id)?.owner !== me)
         run("INSERT OR IGNORE INTO memberships VALUES(?,?)", id, me);
+      web.audit(email, "加入组织", id);
       return { id };
     }
     if (action.startsWith("org-")) {
@@ -307,16 +325,19 @@ export function accountServer(options: Options) {
       if (action === "org-leave") {
         if (org.owner === me) deny("所有者无法退出");
         run("DELETE FROM memberships WHERE org=? AND member=?", id, me);
+        web.audit(email, "退出组织", id);
         return {};
       }
       if (org.owner !== me) deny("仅组织所有者可操作");
       if (action === "org-remove") {
         run("DELETE FROM memberships WHERE org=? AND member=?", id, field("member"));
+        web.audit(email, "移除成员", id);
         return {};
       }
       if (action === "org-invite") {
         const value = code();
         run("INSERT INTO codes VALUES(?,?,?)", hash(value), "org:" + id, Date.now() + 10 * minute);
+        web.audit(email, "生成组织邀请码", id);
         return { code: value };
       }
       if (action === "org-config") {
@@ -372,6 +393,7 @@ export function accountServer(options: Options) {
           )
             deny("请刷新", 409);
           run("INSERT OR REPLACE INTO org_catalogs VALUES(?,?)", id, json);
+          web.audit(email, "更新组织配置", String(org.name));
           db.exec("COMMIT");
         } catch (error) {
           db.exec("ROLLBACK");
@@ -412,6 +434,7 @@ export function accountServer(options: Options) {
         }));
       return {
         workspace,
+        relay: web.prefs().relay,
         organizations: all(
           "SELECT * FROM organizations WHERE owner=? OR id IN (SELECT org FROM memberships WHERE member=?)",
           me,
@@ -532,6 +555,16 @@ export function accountServer(options: Options) {
     return {};
   }
   const server = createServer(async (req, res) => {
+    if (req.url?.startsWith("/admin")) {
+      try {
+        await web.handle(req, res, info, (op, body) => api(op, body, "", true));
+      } catch (error) {
+        const expected = error instanceof AdminError || error instanceof Failure;
+        res.writeHead(expected ? error.status : 400, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ error: expected ? error.message : "操作失败，请检查请求" }));
+      }
+      return;
+    }
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
     res.setHeader("Access-Control-Allow-Methods", "POST,OPTIONS");

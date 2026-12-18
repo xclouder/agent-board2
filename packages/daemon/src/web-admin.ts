@@ -1,0 +1,329 @@
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { accountOrigin, type AccountInfo } from "@agentboard2/protocol";
+import { hash, secret, key, transaction, settings } from "./account-admin.js";
+import { adminBrowser } from "./admin-browser.js";
+import { adminStyles } from "./admin-styles.js";
+
+export class AdminError extends Error {
+  constructor(
+    message: string,
+    readonly status = 400,
+  ) {
+    super(message);
+  }
+}
+const minute = 60000;
+type Input = Record<string, unknown>;
+function field(body: Input, name: string, max = 200) {
+  const v = body[name];
+  if (typeof v !== "string" || !v.trim() || v.length > max) throw new AdminError("请检查输入内容");
+  return v.trim();
+}
+export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: string, max: number) => void) {
+  db.exec(`
+ CREATE TABLE IF NOT EXISTS web_sessions(digest TEXT PRIMARY KEY,email TEXT REFERENCES users(email),expires INTEGER);
+ CREATE TABLE IF NOT EXISTS user_status(email TEXT PRIMARY KEY REFERENCES users(email),disabled INTEGER DEFAULT 0,pending INTEGER DEFAULT 0,link TEXT UNIQUE,expires INTEGER);
+ CREATE TABLE IF NOT EXISTS web_preferences(id INTEGER PRIMARY KEY CHECK(id=1),relay TEXT,days INTEGER DEFAULT 30);
+ INSERT OR IGNORE INTO web_preferences(id) VALUES(1);
+ CREATE TABLE IF NOT EXISTS admin_audit(id INTEGER PRIMARY KEY,at INTEGER,actor TEXT,event TEXT,target TEXT);
+ CREATE TRIGGER IF NOT EXISTS admin_credentials_changed AFTER UPDATE OF password ON users
+ BEGIN DELETE FROM web_sessions WHERE email=NEW.email; END;
+ `);
+  const one = (sql: string, ...args: (string | number)[]) => db.prepare(sql).get(...args);
+  const all = (sql: string, ...args: (string | number)[]) => db.prepare(sql).all(...args);
+  const run = (sql: string, ...args: (string | number)[]) => db.prepare(sql).run(...args);
+  const prefs = () => {
+    const row = one("SELECT * FROM web_preferences")!;
+    return { relay: String(row.relay || defaultRelay), days: Number(row.days) };
+  };
+  const audit = (actor: string, event: string, target = "") =>
+    run("INSERT INTO admin_audit(at,actor,event,target) VALUES(?,?,?,?)", Date.now(), actor, event, target);
+  const unavailable = (email: string) =>
+    !!one("SELECT 1 FROM user_status WHERE email=? AND (disabled=1 OR pending=1)", email);
+  const issue = (email: string) => {
+    const token = secret();
+    run("INSERT INTO web_sessions VALUES(?,?,?)", hash(token), email, Date.now() + 30 * minute);
+    audit(email, "登录管理后台");
+    return token;
+  };
+  const queryUser = (email: string) =>
+    one(
+      "SELECT u.email,u.admin,p.id,s.disabled,s.pending FROM users u LEFT JOIN personal p ON u.email=p.email LEFT JOIN user_status s ON s.email=u.email WHERE u.email=?",
+      email,
+    );
+  const profile = (email: string) => {
+    if (!queryUser(email) || one("SELECT 1 FROM user_status WHERE email=? AND disabled=1", email))
+      throw new AdminError("用户不存在或已停用");
+    run("INSERT OR IGNORE INTO personal VALUES(?,?)", email, randomUUID());
+    return String(queryUser(email)!.id);
+  };
+  function dashboard(actor: string) {
+    return {
+      actor,
+      ...prefs(),
+      registration: settings(db).policy,
+      users: all(
+        `SELECT u.email,u.name,u.admin,p.id,COALESCE(s.pending,0) pending,COALESCE(s.disabled,0) disabled,
+    (SELECT COUNT(*) FROM sessions WHERE email=u.email AND expires>?) devices
+    FROM users u LEFT JOIN personal p ON p.email=u.email LEFT JOIN user_status s ON s.email=u.email ORDER BY u.rowid DESC`,
+        Date.now(),
+      ),
+      orgs: all("SELECT id,name,owner FROM organizations ORDER BY rowid DESC"),
+      members: all("SELECT org,member FROM memberships"),
+      events: all("SELECT at,actor,event,target FROM admin_audit ORDER BY id DESC LIMIT 200"),
+      online: Number(
+        one(
+          "SELECT COUNT(*) n FROM hosts h WHERE enabled=1 AND seen>? AND NOT EXISTS(SELECT 1 FROM user_status s WHERE s.email=h.email AND s.disabled=1)",
+          Date.now() - 30000,
+        )?.n,
+      ),
+      hosts: Number(one("SELECT COUNT(*) n FROM hosts WHERE code IS NULL")?.n),
+    };
+  }
+  function change(actor: string, op: string, input: Input) {
+    if (op === "settings") {
+      const mode = field(input, "registration"),
+        relay = field(input, "relay", 512),
+        days = Number(input.days);
+      if (!["closed", "invite", "open"].includes(mode) || !Number.isInteger(days) || days < 1 || days > 90)
+        throw new AdminError("请检查注册策略与登录有效期");
+      if (!/^wss?:/.test(relay) || !accountOrigin.safeParse(relay.replace(/^ws(s?):/, "http$1:")).success)
+        throw new AdminError("请填写 WSS 地址，不含路径。明文连接仅允许本机调试");
+      run("UPDATE account_settings SET policy=?", mode);
+      run("UPDATE web_preferences SET relay=?,days=?", relay, days);
+      audit(actor, "更新系统设置", mode + " · " + relay + " · " + days + " 天");
+      return {};
+    }
+    if (["create-user", "enable", "disable", "link"].includes(op)) {
+      const email = field(input, "email").toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new AdminError("邮箱格式不正确");
+      if (op === "create-user") {
+        if (queryUser(email)) throw new AdminError("邮箱已存在");
+        run(
+          "INSERT INTO users(email,name,salt,password,recovery,admin) VALUES(?,?,?,?,?,0)",
+          email,
+          field(input, "name", 80),
+          secret(),
+          hash(secret()) + hash(secret()),
+          hash(secret()),
+        );
+        run("INSERT INTO user_status(email,pending) VALUES(?,1)", email);
+        profile(email);
+      }
+      const user = queryUser(email);
+      if (!user || user.admin) throw new AdminError("无法对管理员或不存在的账号执行此操作");
+      run("INSERT OR IGNORE INTO user_status(email) VALUES(?)", email);
+      if (op === "disable" || op === "enable") {
+        if (op === "disable" && one("SELECT 1 FROM organizations WHERE owner=?", String(user.id)))
+          throw new AdminError("请先移交该用户负责的组织");
+        run("UPDATE user_status SET disabled=?,link=NULL,expires=NULL WHERE email=?", Number(op === "disable"), email);
+        if (op === "disable") {
+          run("DELETE FROM sessions WHERE email=?", email);
+          run("DELETE FROM codes WHERE purpose=?", "login:" + email);
+          run("DELETE FROM hosts WHERE email=? AND code IS NOT NULL", email);
+        }
+        audit(actor, op === "disable" ? "停用用户" : "启用用户", email);
+        return {};
+      }
+      if (user.disabled) throw new AdminError("请先启用用户");
+      const link = secret();
+      run("UPDATE user_status SET link=?,expires=? WHERE email=?", hash(link), Date.now() + 30 * minute, email);
+      audit(actor, op === "create-user" ? "创建用户" : user.pending ? "重发激活链接" : "签发重置链接", email);
+      return { link, pending: !!user.pending };
+    }
+    if (op === "create-org") {
+      const id = randomUUID(),
+        name = field(input, "name", 80),
+        email = field(input, "email").toLowerCase();
+      run("INSERT INTO organizations(id,name,owner) VALUES(?,?,?)", id, name, profile(email));
+      audit(actor, "创建组织", name + " · " + email);
+      return { id };
+    }
+    const id = field(input, "id"),
+      org = one("SELECT owner,name FROM organizations WHERE id=?", id);
+    if (!org) throw new AdminError("组织不存在");
+    const name = String(org.name);
+    if (op === "dissolve") {
+      if (input.confirm !== name) throw new AdminError("请输入完整组织名称");
+      run("DELETE FROM codes WHERE purpose=?", "org:" + id);
+      run("DELETE FROM memberships WHERE org=?", id);
+      run("DELETE FROM org_catalogs WHERE org=?", id);
+      run("DELETE FROM organizations WHERE id=?", id);
+      audit(actor, "解散组织", name);
+      return {};
+    }
+    if (op === "rename") {
+      const next = field(input, "name", 80);
+      run("UPDATE organizations SET name=?,revision=revision+1 WHERE id=?", next, id);
+      audit(actor, "重命名组织", name + " → " + next);
+      return {};
+    }
+    if (!["add", "remove", "transfer"].includes(op)) throw new AdminError("不支持的操作");
+    const email = field(input, "email").toLowerCase();
+    const member = op === "remove" ? String(queryUser(email)?.id) : profile(email);
+    if (member === org.owner) throw new AdminError("不能对当前所有者执行此操作");
+    if (op === "transfer") {
+      run("DELETE FROM memberships WHERE org=? AND member=?", id, member);
+      run("INSERT OR IGNORE INTO memberships VALUES(?,?)", id, String(org.owner));
+      run("UPDATE organizations SET owner=?,revision=revision+1 WHERE id=?", member, id);
+      run("DELETE FROM codes WHERE purpose=?", "org:" + id);
+    } else if (op === "add") {
+      if (!run("INSERT OR IGNORE INTO memberships VALUES(?,?)", id, member).changes)
+        throw new AdminError("已是组织成员");
+    } else if (!run("DELETE FROM memberships WHERE org=? AND member=?", id, member).changes)
+      throw new AdminError("该成员已移除");
+    audit(actor, op === "transfer" ? "移交组织" : op === "add" ? "添加成员" : "移除成员", name + " · " + email);
+    return {};
+  }
+
+  let hashing = 0;
+  async function activate(input: Input) {
+    throttle("activation", 60);
+    const digest = hash(field(input, "link")),
+      password = input.password;
+    const lookup = () =>
+      one(
+        "SELECT s.email,s.pending,u.recovery FROM user_status s JOIN users u ON s.email=u.email WHERE s.link=? AND s.disabled=0 AND s.expires>?",
+        digest,
+        Date.now(),
+      );
+    const initial = lookup();
+    if (!initial) throw new AdminError("链接已失效，请联系管理员重新签发");
+    if (input.action === "inspect-link") return { email: initial.email, pending: !!initial.pending };
+    if (typeof password !== "string" || password.length < 12 || password.length > 256)
+      throw new AdminError("密码应为 12–256 位");
+    if (hashing >= 3) throw new AdminError("请稍后重试", 429);
+    const salt = secret(),
+      recovery = secret();
+    hashing++;
+    const result = await key(password, salt).finally(() => hashing--);
+    return transaction(db, () => {
+      const current = lookup();
+      if (!current) throw new AdminError("链接已失效");
+      const email = String(current.email);
+      if (!current.pending) {
+        const proof = hash(field(input, "proof"));
+        if (
+          proof !== current.recovery &&
+          !run("DELETE FROM codes WHERE purpose=? AND digest=? AND expires>?", "login:" + email, proof, Date.now())
+            .changes
+        )
+          throw new AdminError("需要原恢复密钥或已登录设备验证码");
+      }
+      run(
+        "UPDATE users SET salt=?,password=?,recovery=? WHERE email=?",
+        salt,
+        result.toString("hex"),
+        hash(recovery),
+        email,
+      );
+      run("UPDATE user_status SET pending=0,link=NULL,expires=NULL WHERE email=?", email);
+      run("DELETE FROM sessions WHERE email=?", email);
+      run("DELETE FROM codes WHERE purpose=?", "login:" + email);
+      audit(email, current.pending ? "激活账号" : "重置登录凭证");
+      return { recovery };
+    });
+  }
+  async function handle(
+    req: IncomingMessage,
+    res: ServerResponse,
+    info: () => AccountInfo,
+    auth: (action: string, input: Input) => Promise<unknown>,
+  ) {
+    const path = req.url?.split("?")[0];
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    );
+    const send = (type: string, body: string) => {
+      res.setHeader("Content-Type", type + "; charset=utf-8");
+      res.end(body);
+    };
+    const json = (body: unknown) => send("application/json", JSON.stringify(body));
+    if (req.method === "GET") {
+      if (path === "/admin/style.css") return send("text/css", adminStyles);
+      if (path === "/admin/app.js") return send("application/javascript", "(" + adminBrowser.toString() + ")();");
+      if (["/admin", "/admin/", "/admin/activate"].includes(path!))
+        return send(
+          "text/html",
+          '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>AgentBoard2 · 管理后台</title><link rel="stylesheet" href="/admin/style.css"><body><main id="app">正在连接账号服务…</main><script src="/admin/app.js"></script></body></html>',
+        );
+    }
+    if (path !== "/admin/api" || req.method !== "POST") throw new AdminError("页面不存在", 404);
+    const origin = req.headers.origin;
+    if (
+      !origin ||
+      !accountOrigin.safeParse(origin).success ||
+      new URL(origin).host !== req.headers.host ||
+      req.headers["x-ab2-admin"] !== "1" ||
+      !req.headers["content-type"]?.startsWith("application/json")
+    )
+      throw new AdminError("请通过同源 HTTPS 页面访问后台", 403);
+    let size = 0;
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > 16384) throw new AdminError("请求过大", 413);
+      chunks.push(chunk);
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString()) as Input;
+    const op = field(body, "action");
+    const token = req.headers.cookie?.match(/(?:^|;\s*)ab2admin=([\w-]+)/)?.[1] ?? "";
+    const cookie = (value: string) =>
+      res.setHeader(
+        "Set-Cookie",
+        "ab2admin=" +
+          value +
+          "; Path=/admin; HttpOnly; SameSite=Strict; Max-Age=" +
+          (value ? 1800 : 0) +
+          (origin.startsWith("https:") ? "; Secure" : ""),
+      );
+    run("DELETE FROM web_sessions WHERE expires<=?", Date.now());
+    if (op === "inspect-link" || op === "activate") return json(await activate(body));
+    if (op === "root") {
+      throttle("root", 20);
+      if (
+        info().registration !== "bootstrap" ||
+        body.email !== "root" ||
+        !one(
+          "SELECT 1 FROM account_settings WHERE digest=? AND expires>?",
+          hash(field(body, "proof", 4096)),
+          Date.now(),
+        )
+      )
+        throw new AdminError("初始化凭证无效或已过期", 403);
+      return json({});
+    }
+    if (op === "bootstrap" || op === "login") {
+      const result = (await auth(op === "bootstrap" ? "register" : "login", { ...body, device: "Web 管理后台" })) as {
+        token: string;
+        recovery?: string;
+      };
+      cookie(result.token);
+      return json({ recovery: result.recovery });
+    }
+    if (op === "logout") {
+      run("DELETE FROM web_sessions WHERE digest=?", hash(token));
+      cookie("");
+      return json({});
+    }
+    const admin = one(
+      "SELECT w.email FROM web_sessions w JOIN users u ON w.email=u.email WHERE w.digest=? AND u.admin=1 AND w.expires>?",
+      hash(token),
+      Date.now(),
+    );
+    if (!admin) {
+      if (op === "state") return json({ bootstrap: info().registration === "bootstrap" });
+      throw new AdminError("请重新登录管理员账号", 401);
+    }
+    const actor = String(admin.email);
+    if (op === "state") return json(dashboard(actor));
+    return json(transaction(db, () => change(actor, op, body)));
+  }
+  return { handle, prefs, issue, audit, unavailable };
+}

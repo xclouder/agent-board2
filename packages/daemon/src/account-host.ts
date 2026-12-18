@@ -172,7 +172,7 @@ export class AccountHost {
     const b = this.binding;
     if (!b?.id || !b.relay || this.stopped) return;
     try {
-      const state = await accountRequest<{ enabled: boolean; revision: number; catalog?: unknown }>(
+      const state = await accountRequest<{ enabled: boolean; revision: number; catalog?: unknown; relay?: string }>(
         b.server,
         "heartbeat",
         { online: this.link?.connected(), revision: this.synced },
@@ -185,6 +185,15 @@ export class AccountHost {
         await old?.stop();
         this.issue = "账号已停用该主机";
         return;
+      }
+      if (state.relay && state.relay !== b.relay) {
+        const relay = relayEndpointSchema.parse(state.relay);
+        const old = this.link;
+        this.link = undefined;
+        await old?.stop();
+        if (this.stopped || this.binding !== b) return;
+        b.relay = relay;
+        writeJson(this.file, b);
       }
       this.link ??= this.connect(b.id, b.relay);
       this.issue = undefined;

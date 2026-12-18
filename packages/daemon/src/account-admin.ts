@@ -55,7 +55,7 @@ export function bootstrapMessage(value: { credential: string; expires: number })
     value.credential +
     "\n有效期 30 分钟，截止 " +
     new Date(value.expires).toISOString() +
-    "。仅显示一次。\n在 AgentBoard2「账号与主机」填写服务器 HTTPS 地址，检测后创建管理员。"
+    "。仅显示一次。\n打开账号服务 /admin，使用 root 和初始化凭证创建管理员，也可在 AgentBoard2「账号与主机」初始化。"
   );
 }
 export const usage = `node account-server.mjs [serve]
