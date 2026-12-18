@@ -10,6 +10,8 @@
     "node": "^22.13 || >=24.3"
   },
   "scripts": {
+    "bundle:accounts": "npm run build:core && esbuild packages/daemon/src/account-server.ts --bundle --platform=node --format=esm --outfile=dist/account-server.mjs",
+    "accounts": "node packages/daemon/dist/account-server.js",
     "build:core": "tsc -b",
     "package:daemon:mac": "npm run build:core && node scripts/macos/package.mjs",
     "build": "npm run build:core && npm run build --workspace @agentboard2/app && npm run bundle --workspace @agentboard2/desktop",

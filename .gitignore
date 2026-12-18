@@ -13,3 +13,5 @@ packages/app/public/fonts/
 packages/app/public/mermaid/
 packages/app/public/log-editor/
 artifacts/
+
+/accounts.db*

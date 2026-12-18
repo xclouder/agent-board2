@@ -10,6 +10,8 @@ export interface WorkspaceDownload {
 
 export interface DesktopBridge {
   video?: import("./workspaceVideo").VideoBridge;
+  loginStart?(enabled?:boolean):Promise<boolean|null>;
+  account?(action:"protect"|"read",value:string):Promise<string|null>;
   localConnection(): Promise<Connection>;
   relaySettings(settings?: RelaySettings): Promise<RelayStatus>;
   takePairingLink(): Promise<string | undefined>;
@@ -61,4 +63,16 @@ export async function readStoredGroups(): Promise<string | null> {
 
 export async function writeStoredGroups(groups: RelayGroupSession[]): Promise<void> {
   localStorage.setItem(groupsKey, JSON.stringify(groups));
+}
+
+const accountKey="agentboard2.account";
+export async function accountStorage(value?:string|null){
+  if(value===null){localStorage.removeItem(accountKey);return null}
+  if(value===undefined){
+    const saved=localStorage.getItem(accountKey);
+    return saved?await desktopBridge?.account?.("read",saved):null;
+  }
+  const encrypted=await desktopBridge?.account?.("protect",value);
+  if(encrypted)localStorage.setItem(accountKey,encrypted);
+  return encrypted;
 }

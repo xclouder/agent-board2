@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import semver from "semver";
 import type { Catalog, Params, Release, RoleConfig, RoleLock, SourceConfig, TeamMember } from "@agentboard2/protocol";
 import type { Store } from "./store.js";
@@ -141,7 +142,20 @@ export class LibraryService {
     };
   }
 
-  async manage({ revision, change: c }: Params<"team.manage">) {
+  async manage({
+    revision,
+    change: c,
+  }:
+    | Params<"team.manage">
+    | {
+        revision: number;
+        change: {
+          op: "accountSync";
+          host: string;
+          name: string;
+          config: import("@agentboard2/protocol").SharedCatalog;
+        };
+      }) {
     const check = () => {
       if (this.db.revision !== revision) throw new Error("能力库已更新，请刷新后重试");
     };
@@ -180,7 +194,32 @@ export class LibraryService {
         throw new Error("请先共享团队引用的所有角色");
       return roster.id;
     };
-    if (c.op === "importShared") {
+    if (c.op === "accountSync") {
+      const { roles, rosters } = c.config;
+      const ids = new Set(roles.map((r) => r.id));
+      if (
+        new Set([...roles, ...rosters].map((r) => r.id)).size !== roles.length + rosters.length ||
+        rosters.some((t) => t.members.some((m) => m.roleId && !ids.has(m.roleId)))
+      )
+        throw Error("账号配置依赖不完整");
+      db.origins ??= {};
+      let changed = false;
+      for (const item of [...roles, ...rosters]) {
+        const old = [...db.roles, ...db.rosters].find((v) => v.id === item.id);
+        const incoming = { ...item, shared: false };
+        if (
+          old &&
+          isDeepStrictEqual(JSON.parse(JSON.stringify({ ...old, shared: false })), JSON.parse(JSON.stringify(incoming)))
+        )
+          continue;
+        if (old && db.origins[item.id]?.host !== c.host) throw Error("本机已编辑，未覆盖 " + item.name);
+        if ("members" in incoming) saveRoster(incoming);
+        else saveRole(incoming);
+        db.origins[item.id] = { host: c.host, name: c.name };
+        changed = true;
+      }
+      if (!changed) return this.list();
+    } else if (c.op === "importShared") {
       const { roles, roster } = c.config;
       const ids = new Set(roles.map((r) => r.id));
       const required = new Set(roster?.members.flatMap((m) => (m.roleId ? [m.roleId] : [])));

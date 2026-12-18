@@ -1,0 +1,163 @@
+import { test, expect } from "vitest";
+import { once } from "node:events";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { WebSocket } from "ws";
+import { BoardClient } from "@agentboard2/client";
+import { startDaemon, restoreHost } from "@agentboard2/daemon";
+import {
+  accountRequest,
+  type AccountDirectory,
+  type AccountLogin,
+  type AccountInfo,
+  type Connection,
+} from "@agentboard2/protocol";
+import { accountServer } from "../packages/daemon/src/account-server.js";
+import { teamRelay } from "./fixtures/team-relay.mjs";
+
+test("self-hosted account, device proofs, explicit enrollment, encrypted access, revocation and rollback", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ab2-accounts-"));
+  const relay = await teamRelay();
+  const bootstrap = randomUUID();
+  const service = accountServer({ file: join(root, "accounts.db"), bootstrap, relay: relay.url });
+  service.listen(0, "127.0.0.1");
+  await once(service, "listening");
+  const address = service.address();
+  if (!address || typeof address === "string") throw Error();
+  const server = "http://127.0.0.1:" + address.port;
+  const call = <T = unknown>(op: string, body: unknown = {}, token?: string) =>
+    accountRequest<T>(server, op, body, token);
+  const clients: BoardClient[] = [];
+  const daemons: Awaited<ReturnType<typeof startDaemon>>[] = [];
+  const connect = async (connection: Connection) => {
+    const c = new BoardClient(connection, {}, (url) => new WebSocket(url) as unknown as globalThis.WebSocket);
+    clients.push(c);
+    await c.connect();
+    return c;
+  };
+  const home = join(root, "host");
+  async function start(path = home) {
+    const daemon = await startDaemon({ home: path, port: 0 });
+    daemons.push(daemon);
+    return daemon;
+  }
+  try {
+    const info = await call<AccountInfo>("info");
+    expect(info).toMatchObject({ registration: "bootstrap", relay: relay.url });
+    const credentials = { email: "first@example.com", device: "desktop", name: "owner", password: randomUUID() };
+    await expect(call("register", credentials)).rejects.toThrow("初始化");
+    const owner = await call<AccountLogin>("register", { ...credentials, proof: bootstrap });
+    await expect(call("login", credentials)).rejects.toThrow("验证码");
+    const proof = (await call<{ code: string }>("login-code", {}, owner.token)).code;
+    const second = await call<AccountLogin>("login", { ...credentials, proof });
+    await expect(call("login", { ...credentials, proof })).rejects.toThrow("验证码");
+    const invite = await call<{ code: string }>("invite", {}, owner.token);
+    const email = "other@example.com";
+    const other = await call<AccountLogin>("register", { ...credentials, email, proof: invite.code });
+    const daemon = await start();
+    const c = await connect(daemon.connection.direct);
+    const project = await c.call("project.add", { path: root, name: "existing" });
+    const task = await c.call("task.create", { projectId: project.id, title: "keep", description: "safe" });
+    const role = {
+      id: randomUUID(),
+      name: "tester",
+      skills: [],
+      servers: [],
+      providerId: "codex",
+      persona: "",
+      manual: false,
+      mode: "inherit",
+    };
+    const catalog = { roles: [role], rosters: [] };
+    await call("publish", { revision: 0, catalog }, owner.token);
+    await expect(call("publish", { revision: 0, catalog }, owner.token)).rejects.toThrow("刷新");
+    const pending = await c.call("account.host", {
+      op: "begin",
+      email: credentials.email,
+      name: "machine",
+      server,
+      sync: true,
+    });
+    expect(pending.bound).toBe(false);
+    const code = pending.code;
+    await expect(call("inspect", { code }, other.token)).rejects.toThrow("授权码");
+    const { id, fingerprint } = await call<{ id: string; fingerprint: string }>("inspect", { code }, owner.token);
+    expect(fingerprint).toBe(pending.fingerprint);
+    await call("approve", { id, code }, owner.token);
+    await expect(call("approve", { id, code }, owner.token)).rejects.toThrow("授权码");
+    expect(await c.call("account.host", { op: "finish" })).toMatchObject({ bound: true, synced: 1 });
+    expect((await c.call("team.library", {})).roles[0].name).toBe(role.name);
+    expect((await c.call("account.host", { op: "sync", enabled: false })).sync).toBe(false);
+    expect((await c.call("account.host", { op: "sync", enabled: true })).sync).toBe(true);
+    const hosts = async (token: string) => (await call<AccountDirectory>("directory", {}, token)).hosts;
+    expect(await hosts(other.token)).toHaveLength(0);
+    await expect(call("ticket", { id }, other.token)).rejects.toThrow();
+    const host = (await hosts(second.token))[0];
+    const getTicket = async (token: string) => (await call<{ ticket: string }>("ticket", { id }, token)).ticket;
+    const connection: Connection = {
+      kind: "relayGroup",
+      serverId: id,
+      groupId: "account-v1",
+      publicKey: host.publicKey,
+      url: relay.url,
+      ticket: await getTicket(second.token),
+    };
+    const remote = await connect(connection);
+    expect((await remote.call("board.get", {})).tasks[0].id).toBe(task.id);
+    await expect(connect(connection)).rejects.toThrow();
+    await expect(remote.call("account.host", { op: "unlink" })).rejects.toThrow("仅本机");
+    await call("grant", { id, email }, owner.token);
+    const guest = await connect({ ...connection, ticket: await getTicket(other.token) });
+    await expect(guest.call("team.library", {})).rejects.toThrow("权限");
+    await call("ungrant", { id, email }, owner.token);
+    await call("logout", {}, second.token);
+    await expect(getTicket(second.token)).rejects.toThrow();
+    await expect
+      .poll(
+        () =>
+          remote.call("board.get", {}).then(
+            () => false,
+            () => true,
+          ),
+        { timeout: 16000, interval: 500 },
+      )
+      .toBe(true);
+    expect((await c.call("account.host", { op: "status" })).bound).toBe(true);
+    await call("disable", { id }, owner.token);
+    await expect(getTicket(owner.token)).rejects.toThrow();
+    await call("enable", { id }, owner.token);
+    await c.call("account.host", { op: "unlink" });
+    expect(await hosts(owner.token)).toEqual([]);
+    await expect(
+      c.call("account.host", {
+        op: "begin",
+        server: "http://example.com",
+        name: "untrusted",
+        email: credentials.email,
+        sync: false,
+      }),
+    ).rejects.toThrow();
+    expect((await c.call("board.get", {})).tasks[0].id).toBe(task.id);
+    const backup = pending.backup!;
+    expect(() => restoreHost(backup, home)).toThrow();
+    const restored = restoreHost(backup, join(root, "restore"));
+    const original = await connect((await start(restored)).connection.direct);
+    expect((await original.call("board.get", {})).tasks[0].id).toBe(task.id);
+    expect((await original.call("team.library", {})).roles).toHaveLength(0);
+    expect(readFileSync(join(restored, "identity.json"), "utf8")).toBe(
+      readFileSync(join(home, "identity.json"), "utf8"),
+    );
+    writeFileSync(join(backup, "identity.json"), "bad");
+    expect(() => restoreHost(backup, join(root, "invalid"))).toThrow("校验失败");
+  } finally {
+    for (const c of clients) c.close();
+    for (const d of daemons) await d.close();
+    relay.close();
+    service.closeAllConnections();
+    service.close();
+    await once(service, "close");
+    rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+  }
+}, 40000);

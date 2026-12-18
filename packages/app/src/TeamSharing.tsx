@@ -12,7 +12,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 export function TeamHostBar({ fleet, hostKey, select }: TeamHost & { select(key: string): void }) {
   const machine = fleet.machines.find((m) => m.key === hostKey);
   const local = hostKey === "local";
-  const access = machine?.snapshot?.capabilities?.teamAccess;
+  const access = hostKey.startsWith("owner:") ? "manage" : machine?.snapshot?.capabilities?.teamAccess;
   const [pending, setPending] = useState<TeamAccess>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -120,7 +120,7 @@ export function SharedPicker({ fleet, hostKey, db, section, busy, save }: Import
       m.status === "online" &&
       m.snapshot &&
       m.snapshot.host.id !== target?.snapshot?.host.id &&
-      (m.key === "local" || ["shared", "manage"].includes(m.snapshot.capabilities?.teamAccess ?? "")),
+      (m.key === "local" || m.key.startsWith("owner:") || ["shared", "manage"].includes(m.snapshot.capabilities?.teamAccess ?? "")),
   );
   const source = sources.find((m) => m.key === key);
   async function load(id: string) {

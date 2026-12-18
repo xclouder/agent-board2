@@ -915,7 +915,45 @@ const sharedConfig = z.object({
 });
 export type SharedCatalog = { roles: Library["roles"]; rosters: Roster[] };
 export type Catalog = Library & { origins?: Record<string, { host: string; name: string }>; rosters: Roster[]; history: Library["releases"]; storage: { bytes: number; unused: number } };
+export const accountOrigin = z.string().max(512).refine(value=>{
+  try {
+    const url=new URL(value);
+    return url.origin===value && (url.protocol==="https:" || (url.protocol==="http:" && ["127.0.0.1","localhost","[::1]"].includes(url.hostname)));
+  }catch{return false}
+},"请输入 HTTPS 服务器地址");
+export const accountCatalog = z.object({
+  roles:z.array(roleConfig.extend({id:z.string().uuid()})).max(256),
+  rosters:z.array(rosterConfig.extend({id:z.string().uuid()})).max(256)
+});
+export interface AccountHostStatus {
+  bound:boolean; name:string; server?:string; email?:string; code?:string; expires?:number; backup?:string;
+  online?:boolean; sync?:boolean; issue?:string; id?:string; fingerprint?:string; synced?:number;
+}
+export interface AccountInfo { service:"agentboard2"; relay:string; registration:"bootstrap"|"open"|"invite"|"closed" }
+export interface AccountDirectory {
+  email:string; name:string; admin:boolean; revision:number; catalog:SharedCatalog;
+  hosts:{id:string;name:string;publicKey:string;online:boolean;enabled:boolean;lastSeen:number;owner:boolean;members:string[]}[];
+  sessions:{id:string;name:string;current:boolean;created:number}[];
+}
+export interface AccountLogin { token:string; recovery?:string }
+export class AccountError extends Error {constructor(message:string,readonly status:number){super(message)}}
+export async function accountRequest<T>(server:string,action:string,body:unknown={},token?:string):Promise<T>{
+  if(!accountOrigin.safeParse(server).success)throw new Error("请输入 HTTPS 服务器地址，不含路径");
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),10000);
+  try{
+    const reply=await fetch(server+"/api/v1/"+action,{method:"POST",credentials:"omit",redirect:"error",signal:controller.signal,
+      headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})},body:JSON.stringify(body)});
+    if(!reply.ok)throw new AccountError((await reply.json().catch(()=>null))?.error||"账号服务不可用",reply.status);
+    return await reply.json() as T;
+  }finally{clearTimeout(timer)}
+}
 export const requests = {
+  "account.host":z.discriminatedUnion("op",[
+    z.object({op:z.literal("status")}),z.object({op:z.literal("backup")}),z.object({op:z.literal("sync"),enabled:z.boolean()}),z.object({op:z.literal("cancel")}),z.object({op:z.literal("unlink")}),
+    z.object({op:z.literal("begin"),server:accountOrigin,name:z.string().trim().min(1).max(100),email:z.string().email().max(200),sync:z.boolean()}),
+    z.object({op:z.literal("finish")}),
+  ]),
   "team.access": z.object({ access: teamAccess }),
   "team.shared": z.object({}),
   "team.library": z.object({}),
@@ -1199,6 +1237,7 @@ export type Params<M extends Method> = z.input<(typeof requests)[M]>;
 export interface Results {
   "team.plan": Task;
   "team.list": Team[];
+  "account.host": AccountHostStatus;
   "team.access": TeamAccess;
   "team.shared": SharedCatalog;
   "team.library": Catalog;

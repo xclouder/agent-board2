@@ -1,0 +1,372 @@
+import { createServer } from "node:http";
+import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { mkdirSync } from "node:fs";
+import { resolve, dirname } from "node:path";
+import { pathToFileURL } from "node:url";
+import { accountCatalog, accountOrigin, type AccountInfo, type AccountDirectory } from "@agentboard2/protocol";
+
+const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+const secret = () => randomBytes(32).toString("base64url");
+const code = () => randomBytes(6).toString("hex").toUpperCase();
+const minute = 60000;
+class Failure extends Error {
+  constructor(
+    message: string,
+    readonly status = 400,
+  ) {
+    super(message);
+  }
+}
+function deny(message = "未授权", status = 403): never {
+  throw new Failure(message, status);
+}
+function key(password: string, salt: string) {
+  return new Promise<Buffer>((ok, fail) =>
+    scrypt(password, salt, 64, { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 }, (err, out) =>
+      err ? fail(err) : ok(out),
+    ),
+  );
+}
+type Options = { file: string; relay: string; bootstrap?: string; registration?: "open" | "invite" | "closed" };
+export function accountServer(options: Options) {
+  if (!accountOrigin.safeParse(options.relay.replace(/^ws(s?):/, "http$1:")).success || !/^wss?:/.test(options.relay))
+    throw Error("请配置安全的 AB2_RELAY_URL");
+  if (options.registration && !["open", "invite", "closed"].includes(options.registration))
+    throw Error("无效的注册策略");
+  mkdirSync(dirname(options.file), { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(options.file);
+  db.exec(`
+ PRAGMA foreign_keys=ON;
+ PRAGMA busy_timeout=5000;
+ CREATE TABLE IF NOT EXISTS users(email TEXT PRIMARY KEY,name TEXT,salt TEXT,password TEXT,recovery TEXT,admin INTEGER,revision INTEGER DEFAULT 0,catalog TEXT DEFAULT '{"roles":[],"rosters":[]}');
+ CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,email TEXT,token TEXT UNIQUE,name TEXT,created INTEGER,expires INTEGER);
+ CREATE TABLE IF NOT EXISTS codes(digest TEXT PRIMARY KEY,purpose TEXT,expires INTEGER);
+ CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY,email TEXT,name TEXT,key TEXT,digest TEXT UNIQUE,code TEXT UNIQUE,expires INTEGER,enabled INTEGER DEFAULT 0,seen INTEGER DEFAULT 0, members TEXT DEFAULT '[]', sync INTEGER);
+ CREATE TABLE IF NOT EXISTS tickets(digest TEXT PRIMARY KEY,host TEXT REFERENCES hosts(id) ON DELETE CASCADE,session TEXT REFERENCES sessions(id) ON DELETE CASCADE,expires INTEGER,used INTEGER DEFAULT 0);
+ `);
+  const run = (sql: string, ...args: (string | number)[]) => db.prepare(sql).run(...args);
+  const one = (sql: string, ...args: (string | number)[]) => db.prepare(sql).get(...args);
+  const all = (sql: string, ...args: (string | number)[]) => db.prepare(sql).all(...args);
+  const info = (): AccountInfo => ({
+    service: "agentboard2",
+    relay: options.relay,
+    registration: one("SELECT 1 FROM users") ? (options.registration ?? "invite") : "bootstrap",
+  });
+  if (info().registration === "bootstrap" && (!options.bootstrap || options.bootstrap.length < 24)) {
+    db.close();
+    throw Error("首次部署需要至少 24 字符的 AB2_BOOTSTRAP");
+  }
+  let running = 0;
+  const attempts = new Map<string, number>();
+  const throttle = (id: string, max: number) => {
+    if ((attempts.get(id) ?? 0) >= max || attempts.size > 10000) deny("请求过于频繁，请稍后重试", 429);
+    attempts.set(id, (attempts.get(id) ?? 0) + 1);
+  };
+  const clean = setInterval(() => {
+    attempts.clear();
+    for (const table of ["tickets", "sessions", "codes", "hosts"])
+      run("DELETE FROM " + table + " WHERE expires < ?", Date.now());
+  }, minute).unref();
+  async function api(action: string, input: Record<string, unknown>, token: string) {
+    const field = (k: string, max = 200) => {
+      const v = input[k];
+      if (typeof v !== "string" || !v.trim() || v.length > max) deny("请检查输入 " + k, 400);
+      return v.trim();
+    };
+    const emailField = () => {
+      const email = field("email").toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) deny("请输入有效邮箱", 400);
+      return email;
+    };
+    const consume = (purpose: string, value: string) =>
+      run("DELETE FROM codes WHERE digest=? AND purpose=? AND expires>?", hash(value), purpose, Date.now()).changes ===
+      1;
+    if (action === "info") return info();
+    if (action === "register" || action === "login") {
+      const email = emailField(),
+        device = field("device", 100);
+      throttle("auth:" + email, 10);
+      throttle("auth", 120);
+      const pass = input.password;
+      if (typeof pass !== "string" || pass.length < 12 || pass.length > 256) deny("密码需为 12–256 位", 400);
+      if (running >= 4) deny("请稍后重试", 429);
+      const user = one("SELECT * FROM users WHERE email=?", email);
+      const salt = String(user?.salt ?? secret());
+      running++;
+      const result = await key(pass, salt).finally(() => running--);
+      let recovery;
+      const proof = String(input.proof ?? "").trim();
+      if (action === "register") {
+        const name = field("name", 80);
+        const mode = info().registration;
+        if (mode === "bootstrap" && proof !== options.bootstrap) deny("需要管理员初始化凭证");
+        if (mode === "closed" || (mode === "invite" && !consume("invite", proof))) deny("未开放注册或邀请码无效");
+        if (one("SELECT email FROM users WHERE email=?", email)) deny("该邮箱已注册");
+        recovery = secret();
+        run(
+          "INSERT INTO users(email,name,salt,password,recovery,admin) VALUES(?,?,?,?,?,?)",
+          email,
+          name,
+          salt,
+          result.toString("hex"),
+          hash(recovery),
+          Number(mode === "bootstrap"),
+        );
+      } else {
+        if (!user || !timingSafeEqual(result, Buffer.from(String(user.password), "hex"))) deny("邮箱或密码错误");
+        if (hash(proof) !== user.recovery && !consume("login:" + email, proof))
+          deny("需要已登录设备生成的验证码或恢复密钥");
+      }
+      const session = secret();
+      run(
+        "INSERT INTO sessions VALUES(?,?,?,?,?,?)",
+        randomUUID(),
+        email,
+        hash(session),
+        device,
+        Date.now(),
+        Date.now() + 30 * 1440 * minute,
+      );
+      return { token: session, recovery };
+    }
+    if (action === "begin") {
+      throttle("begin", 40);
+      const email = emailField(),
+        name = field("name", 100),
+        publicKey = field("publicKey"),
+        digest = field("digest");
+      if (!/^[a-f0-9]{64}$/.test(digest)) deny();
+      const pending = code(),
+        expires = Date.now() + 10 * minute;
+      run(
+        "INSERT INTO hosts(id,email,name,key,digest,code,expires,sync) VALUES(?,?,?,?,?,?,?,?)",
+        randomUUID(),
+        email,
+        name,
+        publicKey,
+        digest,
+        hash(pending),
+        expires,
+        Number(input.sync === true),
+      );
+      return { code: pending, expires };
+    }
+    const allowed = (host: Record<string, unknown>, email: string) =>
+      host.email === email || JSON.parse(String(host.members)).includes(email);
+    if (["poll", "heartbeat", "redeem", "check", "detach", "sync"].includes(action)) {
+      const host = one("SELECT * FROM hosts WHERE digest=?", hash(token));
+      if (!host) deny("绑定已失效", 401);
+      if (action === "detach") {
+        run("DELETE FROM hosts WHERE digest=?", hash(token));
+        return {};
+      }
+      if (host.code)
+        return action === "poll" && Number(host.expires) > Date.now() ? { pending: true } : deny("未完成授权");
+      if (action === "poll") return { id: host.id, email: host.email, relay: options.relay };
+      if (action === "sync") {
+        run("UPDATE hosts SET sync=? WHERE digest=?", Number(input.enabled === true), hash(token));
+        return {};
+      }
+      if (action === "heartbeat") {
+        if (host.enabled)
+          run("UPDATE hosts SET seen=? WHERE digest=?", input.online === true ? Date.now() : 0, hash(token));
+        const user = one("SELECT revision,catalog FROM users WHERE email=?", String(host.email))!;
+        return {
+          enabled: !!host.enabled,
+          revision: user.revision,
+          ...(host.enabled && host.sync && user.revision !== input.revision
+            ? { catalog: JSON.parse(String(user.catalog)) }
+            : {}),
+        };
+      }
+      const digest = hash(field("ticket")),
+        now = Date.now();
+      const ticket = one(
+        "SELECT s.email,t.used FROM tickets t JOIN sessions s ON s.id=t.session WHERE t.digest=? AND t.host=? AND t.expires>? AND s.expires>?",
+        digest,
+        String(host.id),
+        now,
+        now,
+      );
+      if (
+        !host.enabled ||
+        !ticket ||
+        !allowed(host, String(ticket.email)) ||
+        Boolean(ticket.used) !== (action === "check")
+      )
+        deny();
+      if (action === "redeem") run("UPDATE tickets SET used=1,expires=? WHERE digest=?", now + 1440 * minute, digest);
+      return { owner: ticket.email === host.email };
+    }
+    const session = one("SELECT * FROM sessions WHERE token=? AND expires>?", hash(token), Date.now());
+    if (!session) deny("请重新登录", 401);
+    const email = String(session.email);
+    const user = one("SELECT * FROM users WHERE email=?", email)!;
+    if (action === "directory") {
+      const hosts = all("SELECT * FROM hosts WHERE code IS NULL")
+        .filter((h) => allowed(h, email))
+        .map((h) => ({
+          id: String(h.id),
+          name: String(h.name),
+          publicKey: String(h.key),
+          enabled: !!h.enabled,
+          online: !!h.enabled && Number(h.seen) > Date.now() - 35000,
+          lastSeen: Number(h.seen),
+          owner: h.email === email,
+          members: h.email === email ? JSON.parse(String(h.members)) : [],
+        }));
+      return {
+        email,
+        name: String(user.name),
+        admin: !!user.admin,
+        hosts,
+        revision: Number(user.revision),
+        catalog: JSON.parse(String(user.catalog)),
+        sessions: all("SELECT id,name,created FROM sessions WHERE email=? AND expires>?", email, Date.now()).map(
+          (s) => ({ id: String(s.id), name: String(s.name), created: Number(s.created), current: s.id === session.id }),
+        ),
+      } satisfies AccountDirectory;
+    }
+    if (action === "login-code" || action === "invite") {
+      if (action === "invite" && !user.admin) deny();
+      const value = code();
+      run(
+        "INSERT INTO codes VALUES(?,?,?)",
+        hash(value),
+        action === "invite" ? "invite" : "login:" + email,
+        Date.now() + 10 * minute,
+      );
+      return { code: value };
+    }
+    if (action === "logout" || action === "revoke") {
+      run("DELETE FROM sessions WHERE id=? AND email=?", action === "logout" ? String(session.id) : field("id"), email);
+      return {};
+    }
+    if (action === "publish") {
+      const parsed = accountCatalog.safeParse(input.catalog);
+      if (!parsed.success) deny("无效配置", 400);
+      const { roles, rosters } = parsed.data;
+      const ids = new Set(roles.map((r) => r.id));
+      if (
+        new Set(roles.map((r) => r.name)).size !== roles.length ||
+        new Set(rosters.map((t) => t.name)).size !== rosters.length
+      )
+        deny("存在同名角色或团队，请先改名");
+      if (
+        new Set([...roles, ...rosters].map((r) => r.id)).size !== roles.length + rosters.length ||
+        rosters.some((t) => t.members.some((m, i) => (m.roleId && !ids.has(m.roleId)) || m.needs.some((n) => n >= i)))
+      )
+        deny("配置冲突或角色依赖不完整");
+      if (
+        typeof input.revision !== "number" ||
+        !run(
+          "UPDATE users SET revision=revision+1,catalog=? WHERE email=? AND revision=?",
+          JSON.stringify(parsed.data),
+          email,
+          input.revision,
+        ).changes
+      )
+        deny("账号配置已变更，请刷新", 409);
+      return {};
+    }
+    if (action === "inspect" || action === "approve") {
+      throttle("approve:" + email, 15);
+      const pending = one(
+        "SELECT * FROM hosts WHERE email=? AND code=? AND expires>?",
+        email,
+        hash(field("code").toUpperCase()),
+        Date.now(),
+      );
+      if (!pending) deny("授权码无效或已过期");
+      if (action === "approve") {
+        if (field("id") !== pending.id) deny();
+        run("UPDATE hosts SET enabled=1,code=NULL,expires=NULL WHERE id=?", String(pending.id));
+      }
+      return {
+        name: pending.name,
+        id: pending.id,
+        fingerprint: hash(String(pending.key)).slice(0, 16),
+        sync: !!pending.sync,
+      };
+    }
+    const id = field("id");
+    const host = one("SELECT * FROM hosts WHERE id=? AND code IS NULL", id);
+    if (!host || !allowed(host, email)) deny();
+    if (action === "ticket" && host.enabled) {
+      const ticket = secret();
+      run("INSERT INTO tickets VALUES(?,?,?,?,0)", hash(ticket), id, String(session.id), Date.now() + minute);
+      return { ticket };
+    }
+    if (host.email !== email) deny();
+    if (action === "remove") run("DELETE FROM hosts WHERE id=?", id);
+    else if (action === "disable" || action === "enable") {
+      run("UPDATE hosts SET enabled=? WHERE id=?", Number(action === "enable"), id);
+      if (action === "disable") run("DELETE FROM tickets WHERE host=?", id);
+    } else if (action === "grant" || action === "ungrant") {
+      const member = emailField();
+      if (member === email || !one("SELECT email FROM users WHERE email=?", member)) deny("请指定其他已注册账号");
+      const members = new Set<string>(JSON.parse(String(host.members)));
+      if (action === "grant") members.add(member);
+      else {
+        members.delete(member);
+        run("DELETE FROM tickets WHERE host=? AND session IN (SELECT id FROM sessions WHERE email=?)", id, member);
+      }
+      run("UPDATE hosts SET members=? WHERE id=?", JSON.stringify([...members]), id);
+    } else deny();
+    return {};
+  }
+  const server = createServer(async (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
+    res.setHeader("Access-Control-Allow-Methods", "POST,OPTIONS");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Content-Type", "application/json");
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    try {
+      if (
+        req.method !== "POST" ||
+        !req.url?.startsWith("/api/v1/") ||
+        !req.headers["content-type"]?.startsWith("application/json")
+      )
+        deny();
+      let size = 0;
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 2 * 1024 * 1024) deny("请求过大", 413);
+        chunks.push(chunk);
+      }
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      if (!body || typeof body !== "object") deny();
+      res.end(
+        JSON.stringify(await api(req.url.slice(8), body, req.headers.authorization?.match(/^Bearer (.+)$/)?.[1] ?? "")),
+      );
+    } catch (e) {
+      res.statusCode = e instanceof Failure ? e.status : 400;
+      res.end(JSON.stringify({ error: e instanceof Failure ? e.message : "请求失败" }));
+    }
+  });
+  server.once("close", () => {
+    clearInterval(clean);
+    db.close();
+  });
+  return server;
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  process.umask(0o077);
+  const env = process.env;
+  const server = accountServer({
+    file: resolve(env.AB2_ACCOUNT_DB ?? "accounts.db"),
+    bootstrap: env.AB2_BOOTSTRAP,
+    registration: env.AB2_REGISTRATION as Options["registration"],
+    relay: env.AB2_RELAY_URL ?? "",
+  });
+  server.listen(Number(env.AB2_ACCOUNT_PORT ?? 4080), env.AB2_ACCOUNT_BIND ?? "127.0.0.1", () =>
+    console.log("AgentBoard2 account service listening"),
+  );
+}

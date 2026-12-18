@@ -9,6 +9,7 @@ import { BackgroundDictationStatus } from "./DesktopDictation";
 import { BoardForm, useTaskExecution, type FormName } from "./forms";
 import { TaskAttachments, useTaskAttachments } from "./TaskAttachments";
 import { PluginPanel, usePanelPlugins } from "./PanelPlugins";
+import { AccountPanel } from "./AccountPanel";
 import { TeamHostBar } from "./TeamSharing";
 import { canManageTeams, TeamNavigation, type TeamTarget } from "./teamNavigation";
 import { LibraryPanel } from "./LibraryPanel";
@@ -88,6 +89,7 @@ function AskWindow() {
 function Workspace() {
   const fleet = useFleet();
   const plugins = usePanelPlugins(fleet);
+  const [showAccount,setShowAccount]=useState(false);
   const [teamTarget, setTeamTarget] = useState<TeamTarget>();
   const [panelKey, setPanelKey] = useState<string>();
   const selectedPanel = plugins.panels.find(p => p.key === panelKey);
@@ -257,6 +259,9 @@ function Workspace() {
         <Text style={styles.brandName}>AgentBoard2</Text>
         {compact && <SidebarAction icon="close" label="关闭侧边栏" onPress={() => setShowProjects(false)} />}
       </View>
+      <Pressable accessibilityRole="button" accessibilityLabel="账号与主机" style={styles.navItem} onPress={()=>{setShowProjects(false);setShowAccount(true)}}>
+        <ComposerIcon name="user" color="#b7b2ff"/><Text numberOfLines={1} style={styles.navText}>{fleet.account.directory?.name ?? "账号模式"} · 账号与主机</Text>
+      </Pressable>
       <Pressable accessibilityRole="button" onPress={() => changeScope()}
         style={[styles.navItem, !scope && !selectedPanel && !library && !showTeams && styles.navCurrent]}>
         <ComposerIcon name="board" color="#b7b2ff" /><Text style={styles.navText}>全局看板</Text>
@@ -449,6 +454,7 @@ function Workspace() {
       pairingLink={pairingLink} close={() => { setForm(undefined); setPairingLink(undefined); }} />}
     {asking && <QuickAskDialog fleet={fleet} close={() => setAsking(false)}
       configure={() => { setAsking(false); setSettings("ask"); }} />}
+    {showAccount && <AccountPanel fleet={fleet} close={()=>setShowAccount(false)}/>}
     {settings && <SettingsPanel key={settings} plugins={plugins} pluginId={selectedPanel?.plugin.id} fleet={fleet} close={() => setSettings(undefined)}
       connect={() => { setSettings(undefined); openForm("relay"); }}
       primaryMachine={scopedMachine?.key} project={scopedProject} updates={updates} initial={settings} />}

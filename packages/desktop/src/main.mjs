@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, net, protocol, session, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, safeStorage, net, protocol, session, shell } from "electron";
 import { installQuickAsk, mainWindow } from "./quick-ask.mjs";
 import { installVideoStreams } from "./video-stream.mjs";
 import { desktopUpdates } from "./updates.mjs";
@@ -246,6 +246,21 @@ if (ownsInstance) void app.whenReady().then(() => {
     return net.fetch(pathToFileURL(file).toString());
   });
   installVideoStreams(ipcMain, assertRenderer);
+  ipcMain.handle("agentboard2:login-start", (event, enabled) => {
+    assertRenderer(event);
+    if (!app.isPackaged || !["win32","darwin"].includes(process.platform)) return null;
+    if (typeof enabled === "boolean") app.setLoginItemSettings({openAtLogin:enabled});
+    return app.getLoginItemSettings().openAtLogin;
+  });
+  ipcMain.handle("agentboard2:account", (event, action, value) => {
+    assertRenderer(event);
+    if (!safeStorage.isEncryptionAvailable() || (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text")) return null;
+    const prefix = "agentboard2-account:";
+    if(typeof value!=="string"||value.length>8192)throw Error("无效的账号会话");
+    if (action === "protect") return safeStorage.encryptString(prefix+value).toString("base64");
+    const decoded = safeStorage.decryptString(Buffer.from(value,"base64"));
+    return decoded.startsWith(prefix) ? decoded.slice(prefix.length) : null;
+  });
   ipcMain.handle("agentboard2:local", (event) => {
     assertRenderer(event);
     return startDaemon();

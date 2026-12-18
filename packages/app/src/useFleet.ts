@@ -5,6 +5,7 @@ import {
   relayPairingSchema, requestRelayGroup, type Connection, type ConversationPage, type Params, type RelayPairing, type Snapshot, type UpgradeSide,
 } from "@agentboard2/protocol";
 import { desktopBridge, readStoredPairs, writeStoredPairs } from "./connectionStorage";
+import { useAccount } from "./useAccount";
 import { useRelayGroups } from "./useRelayGroups";
 import { diagnosticRecorder } from "./diagnostics";
 import { mergeConversationPage, prependPage, type LoadedConversation } from "./chatPages";
@@ -59,6 +60,8 @@ export function useFleet() {
   const agents = useRef(new Map<string, { signature: string; stop(): void }>());
   const relayGroups = useRelayGroups(clients.current.get("local"));
   const groups = relayGroups.groups;
+  const account=useAccount();
+  const sessionInfo=account.session, directory=account.directory;
 
   useEffect(() => {
     let active = true;
@@ -91,6 +94,17 @@ export function useFleet() {
         connection: async () => connection,
       })),
     ];
+    if(sessionInfo && directory) for(const host of directory.hosts){
+      const {relay}=sessionInfo;
+      sources.push({
+        key:(host.owner?"owner:":"member:")+host.id,name:host.name,offline:!host.enabled||!host.online,
+        signature:JSON.stringify([sessionInfo.server,sessionInfo.token,host.publicKey,relay]),
+        relayEndpoint:relay,connection:async()=>{
+          const {ticket}=await account.request<{ticket:string}>("ticket",{id:host.id});
+          return {kind:"relayGroup",groupId:"account-v1",url:relay,serverId:host.id,publicKey:host.publicKey,ticket};
+        }
+      });
+    }
     const known = new Set(pairs.map(({ connection }) => hostIdentity(connection.serverId, connection.publicKey)));
     for (const { session, directory } of groups) {
       if (session.role === "viewer") continue;
@@ -157,7 +171,7 @@ export function useFleet() {
           };
           const next = new BoardClient(connection, {
             diagnostic,
-            board: (snapshot) => update({ snapshot, name: snapshot.host.name }),
+            board: (snapshot) => update({ snapshot, name: source.key.startsWith("owner:")||source.key.startsWith("member:")?source.name:snapshot.host.name }),
             conversation: (conversation) => {
               if (stopped || client !== next) return;
               const key = recordPush(conversation.task.id);
@@ -182,7 +196,7 @@ export function useFleet() {
           void baseline.then((initialChatIds) => {
             if (client === next) update({ initialChatIds });
           });
-          update({ status: "online", snapshot, name: snapshot.host.name, error: undefined,
+          update({ status: "online", snapshot, name: source.key.startsWith("owner:")||source.key.startsWith("member:")?source.name:snapshot.host.name, error: undefined,
             protocolVersion: snapshot.rpc?.version ?? 1, updateRequired: undefined, connectionEpoch: ++connectionEpoch.current });
         } catch (error) {
           retry(error instanceof Error ? error.message : String(error), error instanceof ProtocolUpgradeError ? error.side : undefined);
@@ -214,7 +228,7 @@ export function useFleet() {
       update({ status: "connecting", relayEndpoint: source.relayEndpoint, error: undefined, ...(current && { snapshot: undefined }) });
       void connect();
     }
-  }, [groups, pairs]);
+  }, [groups, pairs, sessionInfo, directory]);
 
   useEffect(() => () => {
     for (const agent of agents.current.values()) agent.stop();
@@ -298,6 +312,6 @@ export function useFleet() {
     seen.add(id);
     return true;
   });
-  return { machines: visible, conversations, addPair, removePair, relayGroups, pairs, storageReady, storageError, clientFor,
+  return { account, machines: visible, conversations, addPair, removePair, relayGroups, pairs, storageReady, storageError, clientFor,
     connectedClient: (key: string) => clients.current.get(key), openTask, loadHistory, openPortPreview };
 }

@@ -14,6 +14,8 @@ import {
 } from "@agentboard2/relay-wire/e2ee";
 import { builtInProviders, type ProviderPlugin } from "@agentboard2/providers";
 import { startRelayTransport, type RelaySocketLike } from "./relay-transport.js";
+import { AccountHost } from "./account-host.js";
+export { restoreHost } from "./host-backup.js";
 import { RelayGroupHosts } from "./relay-groups.js";
 import { PanelPlugins } from "./panel-plugins.js";
 import { Teams } from "./teams.js";
@@ -97,6 +99,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
   const unlock = lockHome(home);
   let server: WebSocketServer | undefined;
   let relay: ReturnType<typeof startRelayTransport> | undefined;
+  let account: AccountHost | undefined;
   let groups: RelayGroupHosts | undefined;
   let store: Store | undefined;
   let browser: ChatBrowserHost | undefined;
@@ -156,7 +159,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
     const searches = new WeakMap<AbortSignal, { id?: string; controller: AbortController }>();
 
     const diagnostics = new Diagnostics(home);
+    account = new AccountHost(home,identity,board.library,(serverId,relayEndpoint)=>startRelayTransport({
+      logger:log,serverId,relayEndpoint,attachSocket:socket=>attach(socket,true,serverId)
+    }));
     const methods = {
+      "account.host": (input:unknown)=>account!.command(requests["account.host"].parse(input)),
       "team.access": (input: unknown) => {
         const { access } = requests["team.access"].parse(input);
         store!.update(state => { state.teamAccess = access; });
@@ -340,7 +347,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "task.permission": (input: unknown) => board.decide(requests["task.permission"].parse(input)),
     };
 
-    async function attach(socket: RelaySocketLike, protectedRelay: boolean): Promise<void> {
+    async function attach(socket: RelaySocketLike, protectedRelay: boolean,accountId?:string): Promise<void> {
       sockets.add(socket);
       const owner = randomUUID();
       const peer = new AbortController();
@@ -350,6 +357,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       let mediaOnly = false;
       let mux: RpcMux | undefined;
       let encryptedWrite: ((packet: ArrayBuffer) => Promise<void>) | undefined;
+      let accountOwner=false;
       let authenticating = false;
       let sessionTimer: ReturnType<typeof setTimeout> | undefined;
       const authTimer = setTimeout(() => socket.close(1008, "Authentication timed out"), 20_000);
@@ -466,12 +474,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           const auth = params && typeof params === "object" ? params as Record<string, unknown> : {};
           const { groupId, ticket } = auth;
           let checkSession: (() => Promise<unknown>) | undefined;
-          if (method === "auth" && protectedRelay && groups &&
+          if(accountId && method==="auth" && groupId==="account-v1" && typeof ticket==="string" && ticket.length<=256){
+            const grant=await account?.authorize(accountId,ticket).catch(()=>undefined);
+            checkSession=grant?.check;
+            accountOwner=grant?.owner===true;
+          } else if (!accountId && method === "auth" && protectedRelay && groups &&
               typeof groupId === "string" && groupId.length <= 128 && typeof ticket === "string" && ticket.length <= 2048) {
             checkSession = await groups.authorize(groupId, ticket, peer.signal).catch(() => undefined);
           }
           if (peer.signal.aborted) return;
-          if (method !== "auth" || (!sameToken(identity.token, auth.token) && !checkSession)) {
+          if (method !== "auth" || ((accountId || !sameToken(identity.token, auth.token)) && !checkSession)) {
             send({ id, error: "认证失败" });
             void queue.then(() => socket.close(1008, "Authentication failed"));
             return;
@@ -556,9 +568,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             send({ id, error: protocolUpgradeMessage("client"), upgrade: "client" });
             return;
           }
+          if(protectedRelay && method==="account.host")throw Error("仅本机可绑定主机");
           if (protectedRelay && method.startsWith("team.")) {
             const access = store!.state.teamAccess;
-            if (method === "team.access" || !(access === "manage" || (access === "shared" && method === "team.shared")))
+            if (method === "team.access" || !(accountOwner || access === "manage" || (access === "shared" && method === "team.shared")))
               throw new Error("请在工程机本机设置团队共享权限");
           }
           if (protectedRelay && method.startsWith("plugin.")) throw new Error("仅本机可使用面板插件");
@@ -741,6 +754,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       browser?.close();
       preview?.close();
       for (const socket of sockets) socket.terminate();
+      await account?.stop();
       await groups?.stop();
       await Promise.all([board.stop(), dictation.close(), cleanup.close()]);
       await relay?.stop();
@@ -751,12 +765,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       stopped.reject(error);
       throw error;
     });
+    void account.start();
     plugins.startPolling();
     teams.schedule();
     return { connection, closed: stopped.promise, close: closeDaemon };
   } catch (error) {
     browser?.close();
     preview?.close();
+    await account?.stop();
     await groups?.stop();
     await relay?.stop();
     server?.close();

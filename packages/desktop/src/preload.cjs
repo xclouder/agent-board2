@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld("agentboard2", {
       return { remove: () => ipcRenderer.removeListener("agentboard2:video-read", handle) };
     },
   },
+  loginStart: enabled => ipcRenderer.invoke("agentboard2:login-start", enabled),
+  account: (action,value) => ipcRenderer.invoke("agentboard2:account",action,value),
   localConnection: () => ipcRenderer.invoke("agentboard2:local"),
   relaySettings: (settings) => ipcRenderer.invoke("agentboard2:relay", settings),
   takePairingLink: () => ipcRenderer.invoke("agentboard2:pairing-link"),

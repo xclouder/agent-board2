@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { Command, Option } from "commander";
 import { BoardClient } from "@agentboard2/client";
-import { defaultHome, readConnection, runDaemon } from "@agentboard2/daemon";
+import { defaultHome, readConnection, restoreHost, runDaemon } from "@agentboard2/daemon";
 import {
   requests, createPairingLink, createRelayGroupLink, parsePairingInput, providerConfig, requestRelayGroup,
   type Method, type Params, type RelayGroupRole, type Results,
@@ -36,6 +36,27 @@ async function request<M extends Method>(method: M, params: Params<M>, localOnly
     return await client.call(method, params);
   } finally { client.close(); }
 }
+
+const host = program.command("host").description("Manage this host's account binding");
+host.command("status").action(async()=>write(await request("account.host",{op:"status"},true)));
+host.command("backup").action(async()=>write(await request("account.host",{op:"backup"},true)));
+host.command("restore <backup> <new-directory>").description("Verify and restore to a new directory only")
+  .action((backup,target)=>write({restored:restoreHost(backup,target)}));
+host.command("unlink").requiredOption("--confirm").action(async()=>write(await request("account.host",{op:"unlink"},true)));
+host.command("register").requiredOption("--server <origin>").requiredOption("--email <address>")
+  .requiredOption("--name <name>").option("--sync","Receive trusted account configurations")
+  .action(async options=>{
+    const input=requests["account.host"].parse({op:"begin",server:options.server.replace(/\/+$/,""),email:options.email,name:options.name,sync:!!options.sync});
+    const pending=await request("account.host",input,true);
+    console.log("在已登录的 AgentBoard2 客户端打开「账号与主机 → 绑定无界面主机」，核对指纹后确认。");
+    console.log("授权码（10 分钟有效）",pending.code,"主机指纹",pending.fingerprint,"备份",pending.backup);
+    while(Date.now()<(pending.expires??0)){
+      await new Promise(resolve=>setTimeout(resolve,3000));
+      const status=await request("account.host",{op:"finish"},true);
+      if(status.bound){write(status);return}
+    }
+    throw Error("授权已过期，请执行 host unlink --confirm 后重新注册");
+  });
 
 const daemon = program.command("daemon").description("Run and pair a daemon");
 daemon.command("start")

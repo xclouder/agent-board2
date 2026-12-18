@@ -1,0 +1,130 @@
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { once } from "node:events";
+import { createRequire } from "node:module";
+import { _electron } from "playwright-core";
+import { teamRelay } from "./fixtures/team-relay.mjs";
+import { accountServer } from "../packages/daemon/dist/account-server.js";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { readConnection, startDaemon } from "@agentboard2/daemon";
+
+const root = mkdtempSync(join(tmpdir(), "ab2-account-ui-"));
+const home = join(root, "home");
+mkdirSync(home);
+writeFileSync(join(home, "settings.json"), JSON.stringify({ name: "工作站 A", port: 0 }));
+const relay = await teamRelay(),
+  bootstrap = randomUUID();
+const server = accountServer({ file: join(root, "accounts.db"), bootstrap, relay: relay.url });
+server.listen(0, "127.0.0.1");
+await once(server, "listening");
+let app, page, remote;
+const controller = new AbortController();
+const cli = promisify(execFile);
+try {
+  app = await _electron.launch({
+    executablePath: createRequire(import.meta.url)("electron"),
+    args: [resolve("packages/desktop"), "--user-data-dir=" + join(root, "profile")],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, AGENTBOARD2_HOME: home },
+  });
+  page = await app.firstWindow();
+  page.setDefaultTimeout(12000);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const fill = (label, value) => page.getByLabel(label, { exact: true }).fill(value);
+  const shot = async (name) => {
+    if (process.env.AB2_PREVIEW) await page.screenshot({ path: join(process.env.AB2_PREVIEW, name + ".png") });
+  };
+  await button("团队协作").waitFor();
+  await button("账号与主机").click();
+  await fill("账号服务器地址", "http://127.0.0.1:" + server.address().port);
+  await shot("account-server");
+  await button("检测并继续").click();
+  await fill("用户名", "Damon");
+  await fill("邮箱", "damon@example.com");
+  const password = randomUUID();
+  await fill("密码", password);
+  await fill("确认密码", password);
+  await fill("管理员初始化凭证", bootstrap);
+  await button("创建账号").click();
+  await button("已保存").click();
+  await button("设置主机").click();
+  await fill("主机名称", "办公室开发机");
+  await shot("host-setup");
+  await button("确认注册主机").click();
+  await button("解除本机绑定").waitFor();
+  await button("刷新").click();
+  await button("停用").waitFor();
+  await shot("host-bound");
+  await page.reload();
+  await button("团队协作").waitFor();
+  await button("账号与主机").click();
+  await button("停用").waitFor();
+  await button("解除本机绑定").click();
+  await button("确认").click();
+  await button("设置主机").waitFor();
+  const other = join(root, "headless");
+  remote = await startDaemon({ home: other, name: "Build workstation", port: 0 });
+  const args = [resolve("packages/cli/dist/index.js"), "--home", other];
+  await cli(process.execPath, [...args, "project", "add", root, "--name", "远端工程"]);
+  const registration = cli(
+    process.execPath,
+    [
+      ...args,
+      "host",
+      "register",
+      "--server",
+      "http://127.0.0.1:" + server.address().port,
+      "--name",
+      "远程主机",
+      "--email",
+      "damon@example.com",
+    ],
+    { signal: controller.signal, timeout: 45000 },
+  );
+  registration.catch(() => {});
+  let code;
+  for (let i = 0; i < 12 && !code; i++) {
+    const result = await cli(process.execPath, [...args, "host", "status"]);
+    code = JSON.parse(result.stdout).code;
+  }
+  if (!code) throw Error("Missing CLI code");
+  await fill("主机授权码", code);
+  await button("检查主机").click();
+  await button("确认绑定").click();
+  await registration;
+  await page.waitForTimeout(11000);
+  await button("刷新").click();
+  await button("仅作为客户端").click();
+  await page.getByText("远端工程", { exact: true }).first().waitFor();
+  await button("账号与主机").click();
+  console.log("Headless host registration and account discovery passed");
+  await button("退出账号").click();
+  await button("检测并继续").waitFor();
+  console.log("Server discovery, administrator registration, explicit binding, session restore and logout passed");
+} catch (e) {
+  console.error(
+    await page
+      ?.getByRole("alert")
+      .allTextContents()
+      .catch(() => []),
+  );
+  throw e;
+} finally {
+  controller.abort();
+  await remote?.close();
+  if (app) await Promise.race([app.close().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 5000))]);
+  try {
+    process.kill(readConnection(home).pid);
+  } catch {}
+  server.closeAllConnections();
+  server.close();
+  relay.close();
+  try {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch (e) {
+    if (!["EPERM", "EBUSY"].includes(e.code)) throw e;
+  }
+}
+process.exit(0);
