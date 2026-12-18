@@ -494,8 +494,8 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                       )}
                     {local &&
                       action("预览上传当前个人空间配置", async () => {
-                        const { roles, rosters } = await local.call("team.library", {});
-                        preview({ roles, rosters });
+                        const { roles, rosters, references } = await local.call("team.library", {});
+                        preview({ roles:roles.filter(r=>!references?.[r.id]), rosters:rosters.filter(t=>!references?.[t.id]) });
                       })}
                     {publish && (
                       <>

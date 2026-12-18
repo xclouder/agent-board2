@@ -90,7 +90,7 @@ export function TeamConsole(props: Props) {
         <View style={s.avatar}><ProviderIcon id={final.m.providerId} label={final.m.providerId} size={24} /></View>
         <View style={s.grow}>
           <Text style={s.title}>{team.taskTitle || team.goal}</Text>
-          <Text style={s.small}>{team.rosterId ? "常驻团队" : "临时团队"}{team.name ? " · " + team.name : ""}</Text>
+          <Text style={s.small}>{team.rosterId ? "常驻团队" : "临时团队"}{team.organizationVersions?" · 组织版本 "+Object.values(team.organizationVersions).map(v=>"v"+v).join(" / "):""}{team.name ? " · " + team.name : ""}</Text>
           <Text style={s.small}>{headline} · {status} · {done} / {nodes.length} 已提交 · {groups.size} 名成员</Text>
         </View>
         {source && <Button kind="ghost" onPress={() => open(source)}>{team.captainTaskId ? "负责人会话" : "来源会话"}</Button>}

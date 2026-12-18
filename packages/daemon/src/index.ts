@@ -337,6 +337,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       let mux: RpcMux | undefined;
       let encryptedWrite: ((packet: ArrayBuffer) => Promise<void>) | undefined;
       let accountOwner=false;
+      let references=()=>account!.references();
       let authenticating = false;
       let sessionTimer: ReturnType<typeof setTimeout> | undefined;
       const authTimer = setTimeout(() => socket.close(1008, "Authentication timed out"), 20_000);
@@ -458,7 +459,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             checkSession=grant?.owner?grant.check:undefined;
             accountOwner=grant?.owner===true;
           } else if(!protectedRelay && options.workspace && method==="auth"){
-            checkSession=await options.workspace.redeem(auth.token).catch(()=>undefined);
+            const session=await options.workspace.redeem(auth.token).catch(()=>undefined);
+            if(session)references=session.references;
+            checkSession=session;
           }
           if (peer.signal.aborted) return;
           if (method !== "auth" || (!checkSession && (protectedRelay || options.workspace || !sameToken(identity.token,auth.token)))) {
@@ -618,7 +621,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           else if (method === "chat.history") reply = board.nativeHistory(requests[method].parse(params), !protectedRelay);
           else {
             if (!Object.hasOwn(methods, method)) throw new Error("方法不存在");
-            reply = methods[method as keyof typeof methods](params, owner, peer.signal);
+            const invoke=()=>methods[method as keyof typeof methods](params, owner, peer.signal);
+            const startId=method==="task.start"?requests["task.start"].parse(params).taskId:undefined;
+            const pending=startId?store!.state.tasks.find(e=>e.task.id===startId):undefined;
+            if((pending?.roleLock?.organization&&!pending.teamId)||["team.library","team.manage","team.start","team.roleTask","team.previewRole"].includes(method) ||
+              method==="team.control" && requests["team.control"].parse(params).member?.roleId){
+              const refs=await references();
+              if(peer.signal.aborted)return;
+              reply=board.library.withReferences(refs,invoke);
+            }else reply=invoke();
           }
           void Promise.resolve(reply).then(
             (result) => send({ id, result }),

@@ -165,6 +165,27 @@ export function accountServer(options: Options) {
       return { code: pending, expires };
     }
     const allowed = (host: Record<string, unknown>, email: string) => host.email === email;
+    if (action === "references") {
+      const principal = one(
+        "SELECT email FROM sessions WHERE token=? AND expires>? UNION ALL SELECT email FROM hosts WHERE digest=? AND enabled=1 AND code IS NULL",
+        hash(token),
+        Date.now(),
+        hash(token),
+      );
+      if (!principal) deny("组织访问已失效", 401);
+      const me = String(one("SELECT id FROM personal WHERE email=?", String(principal.email))?.id);
+      return all(
+        "SELECT o.id,o.name,o.revision,o.sources,c.catalog FROM organizations o LEFT JOIN org_catalogs c ON c.org=o.id WHERE o.owner=? OR o.id IN (SELECT org FROM memberships WHERE member=?)",
+        me,
+        me,
+      ).map((o) => ({
+        id: o.id,
+        name: o.name,
+        revision: o.revision,
+        sources: JSON.parse(String(o.sources)),
+        catalog: JSON.parse(String(o.catalog ?? '{"roles":[],"rosters":[]}')),
+      }));
+    }
     if (["poll", "heartbeat", "redeem", "check", "detach", "sync"].includes(action)) {
       const host = one("SELECT * FROM hosts WHERE digest=?", hash(token));
       if (!host) deny("绑定已失效", 401);
@@ -283,6 +304,15 @@ export function accountServer(options: Options) {
           if (items.some((v) => v.name === item.name && v.id !== item.id)) deny("组织内已有同名配置");
           const key = item.id ?? randomUUID();
           if (change.op === "role") {
+            const sources: OrgSource[] = JSON.parse(String(org.sources));
+            for (const dependency of [...change.role.skills, ...change.role.servers]) {
+              if (dependency.name === "$project") continue;
+              if (
+                (dependency.organizationId && dependency.organizationId !== id) ||
+                !sources.some((s) => dependency.name.startsWith("@" + s.scope + "/"))
+              )
+                deny("组织角色只能绑定本组织能力或按工程匹配的 MCP");
+            }
             catalog.roles = [...catalog.roles.filter((r) => r.id !== key), { ...change.role, id: key, shared: true }];
           } else {
             if (
@@ -409,7 +439,13 @@ export function accountServer(options: Options) {
         deny("存在同名角色或团队，请先改名");
       if (
         new Set([...roles, ...rosters].map((r) => r.id)).size !== roles.length + rosters.length ||
-        rosters.some((t) => t.members.some((m, i) => (m.roleId && !ids.has(m.roleId)) || m.needs.some((n) => n >= i)))
+        rosters.some((t) =>
+          t.members.some(
+            (m, i) =>
+              (m.roleId && !ids.has(m.roleId) && !/^org:[a-f0-9-]{36}:[a-f0-9-]{36}$/.test(m.roleId)) ||
+              m.needs.some((n) => n >= i),
+          ),
+        )
       )
         deny("配置冲突或角色依赖不完整");
       if (

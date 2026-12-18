@@ -27,6 +27,10 @@ export function LibraryPanel(props: Props) {
   const [error, fail] = useState("");
   const [tab, select] = useState("sources");
   const [projectId, project] = useState(snapshot.projects[0]?.id ?? "");
+  const [scope, filter] = useState("all");
+  const organizations = props.fleet.account.directory?.organizations ?? [];
+  const generation = JSON.stringify(organizations.map((o) => [o.id, o.revision]));
+  const visible = (item: { id: string }) => scope === "all" || (db?.references?.[item.id]?.id ?? "personal") === scope;
   const [query, search] = useState("");
   const [role, edit] = useState<RoleConfig>();
   const navigate = useContext(TeamNavigation);
@@ -49,7 +53,7 @@ export function LibraryPanel(props: Props) {
   }
   useEffect(() => {
     void run();
-  }, [client]);
+  }, [client, generation]);
   const args = { ...props, db: db!, busy, projectId, save: run };
   const title = section === "roles" ? "角色管理" : section === "rosters" ? "团队管理" : "能力管理";
   return (
@@ -93,6 +97,24 @@ export function LibraryPanel(props: Props) {
           </Button>
         )}
       </View>
+      {organizations.length > 0 && section !== "library" && !role && (
+        <SettingMenu
+          label="配置来源"
+          value={
+            scope === "all"
+              ? "全部来源"
+              : scope === "personal"
+                ? "个人空间"
+                : (organizations.find((o) => o.id === scope)?.name ?? "已退出组织")
+          }
+          options={[
+            { id: "all", label: "全部来源" },
+            { id: "personal", label: "个人空间" },
+            ...organizations.map((o) => ({ id: o.id, label: o.name })),
+          ]}
+          onSelect={filter}
+        />
+      )}
       <ErrorText error={error} />
       {db && section !== "library" && !role && <SharedPicker {...args} />}
       {db && section !== "library" && !role && (
@@ -108,20 +130,40 @@ export function LibraryPanel(props: Props) {
             <>
               <Text style={s.hint}>同一个角色可独立执行任务，也可以加入多个团队。修改只影响后续执行。</Text>
               {!db.roles.length && <Text style={s.card}>暂无角色。创建角色后可绑定专业技能、模型和 MCP 连接。</Text>}
-              {db.roles.map((r) => (
+              {db.roles.filter(visible).map((r) => (
                 <View key={r.id} style={s.card}>
                   <View style={s.row}>
                     <Text style={[s.title, s.flex]}>{r.name}</Text>
                     <Text style={s.tag}>
-                      {r.shared ? "共享" : db.origins?.[r.id] ? "来自 " + db.origins[r.id].name : "仅此机器"}
+                      {db.references?.[r.id]
+                        ? db.references[r.id].name + " · 只读"
+                        : r.shared
+                          ? "共享"
+                          : db.origins?.[r.id]?.host.startsWith("org:")
+                            ? "旧版个人副本"
+                            : db.origins?.[r.id]
+                              ? "来自 " + db.origins[r.id].name
+                              : "仅此机器"}
                     </Text>
-                    <Button disabled={busy} onPress={() => run({ op: "role", role: { ...r, shared: !r.shared } })}>
-                      {r.shared ? "取消共享" : "设为共享"}
-                    </Button>
+                    {!db.references?.[r.id] && (
+                      <Button disabled={busy} onPress={() => run({ op: "role", role: { ...r, shared: !r.shared } })}>
+                        {r.shared ? "取消共享" : "设为共享"}
+                      </Button>
+                    )}
                     <Text style={s.tag}>
                       {r.providerId} · {r.model || "默认模型"}
                     </Text>
-                    <Button onPress={() => edit(r)}>编辑角色</Button>
+                    {db.references?.[r.id] ? (
+                      <Button
+                        onPress={() =>
+                          edit({ ...r, id: undefined, name: r.name.slice(0, 74) + " · 个人", shared: false })
+                        }
+                      >
+                        另存为个人角色
+                      </Button>
+                    ) : (
+                      <Button onPress={() => edit(r)}>编辑角色</Button>
+                    )}
                   </View>
                   {!!r.persona && (
                     <Text numberOfLines={3} style={s.body}>
@@ -144,17 +186,32 @@ export function LibraryPanel(props: Props) {
           <>
             <Text style={s.hint}>常驻团队保存分工和执行策略。临时组队和每次执行记录可在「团队协作」查看。</Text>
             {!db.rosters.length && <Text style={s.card}>暂无常驻团队。可以从已有的临时团队保存分工。</Text>}
-            {db.rosters.map((t) => (
+            {db.rosters.filter(visible).map((t) => (
               <View key={t.id} style={s.card}>
                 <View style={s.row}>
                   <Text style={[s.title, s.flex]}>{t.name}</Text>
                   <Text style={s.tag}>
-                    {t.shared ? "共享" : db.origins?.[t.id] ? "来自 " + db.origins[t.id].name : "仅此机器"}
+                    {db.references?.[t.id]
+                      ? db.references[t.id].name + " · 只读"
+                      : t.shared
+                        ? "共享"
+                        : db.origins?.[t.id]?.host.startsWith("org:")
+                          ? "旧版个人副本"
+                          : db.origins?.[t.id]
+                            ? "来自 " + db.origins[t.id].name
+                            : "仅此机器"}
                   </Text>
-                  <Button disabled={busy} onPress={() => run({ op: "roster", roster: { ...t, shared: !t.shared } })}>
-                    {t.shared ? "取消共享" : "设为共享"}
-                  </Button>
-                  <Button onPress={() => navigate?.({ projectId, manage: true, rosterId: t.id })}>管理配置</Button>
+                  {!db.references?.[t.id] && (
+                    <>
+                      <Button
+                        disabled={busy}
+                        onPress={() => run({ op: "roster", roster: { ...t, shared: !t.shared } })}
+                      >
+                        {t.shared ? "取消共享" : "设为共享"}
+                      </Button>
+                      <Button onPress={() => navigate?.({ projectId, manage: true, rosterId: t.id })}>管理配置</Button>
+                    </>
+                  )}
                   <Button kind="primary" onPress={() => navigate?.({ projectId, rosterId: t.id })}>
                     创建任务
                   </Button>
@@ -169,7 +226,12 @@ export function LibraryPanel(props: Props) {
                     </Text>
                   ))}
                 </View>
-                <Remove label="移除常驻团队，保留执行记录" run={() => run({ op: "deleteRoster", id: t.id })} />
+                {t.members.some((m) => m.roleId && !db.roles.some((r) => r.id === m.roleId)) && (
+                  <ErrorText error="角色引用失效，请在管理配置中重新绑定" />
+                )}
+                {!db.references?.[t.id] && (
+                  <Remove label="移除常驻团队，保留执行记录" run={() => run({ op: "deleteRoster", id: t.id })} />
+                )}
               </View>
             ))}
           </>
@@ -321,6 +383,39 @@ function Sources({ hostKey, db, busy, projectId, save, select }: Editor & { sele
           </View>
         </View>
       )}
+      {db.organizationSources?.map(({ organization, ...repo }) => {
+        const existing = db.sources.find((v) => v.scope === repo.scope);
+        const matching =
+          existing && existing.kind === "git" && existing.location === repo.location && existing.ref === repo.ref;
+        return (
+          <View style={s.card} key={organization.id + repo.scope}>
+            <View style={s.row}>
+              <Text style={[s.flex, s.title]}>
+                @{repo.scope} · {organization.name}
+              </Text>
+              <Button
+                disabled={busy || (!!existing && !matching)}
+                onPress={() =>
+                  save({
+                    op: "sync",
+                    source: {
+                      ...repo,
+                      id: existing?.id,
+                      organizationId: existing ? existing.organizationId : organization.id,
+                    },
+                  })
+                }
+              >
+                扫描组织来源
+              </Button>
+            </View>
+            <Text selectable style={s.body}>
+              {repo.location} · {repo.ref || "HEAD"}
+            </Text>
+            {existing && !matching && <Text style={s.hint}>本机同名来源不同，请先处理冲突。</Text>}
+          </View>
+        );
+      })}
       {db.sources.map((src) => {
         const count = src.packages.filter((v) => v.kind === "skill").length;
         const updates = src.packages.filter((p) =>
@@ -520,7 +615,11 @@ function Health({
     const timer = setTimeout(
       () =>
         void client
-          .call("team.previewRole", { role, projectId: projectId || undefined })
+          .call("team.previewRole", {
+            role: role.id?.startsWith("org:") ? { ...role, id: undefined } : role,
+            reference: role.id,
+            projectId: projectId || undefined,
+          })
           .then((lock) => {
             if (!live) return;
             fail("");
@@ -549,12 +648,30 @@ export function RoleEditor({
   save,
   role: r,
   edit,
-}: Editor & { organization?:boolean; role: RoleConfig; edit(r?: RoleConfig): void }) {
+}: Editor & { organization?: string; role: RoleConfig; edit(r?: RoleConfig): void }) {
   const change = (patch: Partial<RoleConfig>) => edit({ ...r, ...patch });
-  const skills = db.releases.filter(
+  const approved = db.releases.filter(
+    (pkg) =>
+      !organization ||
+      db.organizationSources?.some(
+        (s) =>
+          s.organization.id === organization &&
+          db.sources.some(
+            (local) =>
+              local.id === pkg.sourceId &&
+              local.kind === "git" &&
+              local.scope === s.scope &&
+              local.location === s.location &&
+              local.ref === s.ref,
+          ),
+      ),
+  );
+  const ownerOf = (name: string) =>
+    organization ?? db.sources.find((s) => s.id === approved.find((p) => p.name === name)?.sourceId)?.organizationId;
+  const skills = approved.filter(
     (p) => p.kind === "skill" && !p.deprecated && !r.skills.some((v) => v.name === p.name),
   );
-  const servers = db.releases.filter((p) => p.kind === "mcp" && !p.deprecated);
+  const servers = approved.filter((p) => p.kind === "mcp" && !p.deprecated);
   return (
     <>
       <View style={s.card}>
@@ -579,7 +696,11 @@ export function RoleEditor({
             value="＋ 添加技能"
             disabled={!skills.length}
             options={skills.map((p) => ({ id: p.name, label: p.name }))}
-            onSelect={(name) => change({ skills: [...r.skills, { name, optional: false, range: "latest" }] })}
+            onSelect={(name) =>
+              change({
+                skills: [...r.skills, { name, organizationId: ownerOf(name), optional: false, range: "latest" }],
+              })
+            }
           />
         </View>
         <Text style={s.hint}>先在能力库批准引用。latest 跟随已批准版本，也可输入 ^2.0.0 或固定版本。</Text>
@@ -648,6 +769,7 @@ export function RoleEditor({
                     ...r.servers,
                     {
                       name,
+                      organizationId: name === "$project" ? undefined : ownerOf(name),
                       alias: servers.find((p) => p.name === name)?.native || "role_" + (r.servers.length + 1),
                       tools: [],
                     },
@@ -673,7 +795,9 @@ export function RoleEditor({
           {organization ? "保存组织角色" : "保存角色"}
         </Button>
         <Button onPress={() => edit()}>取消</Button>
-        {!organization && r.id && <Remove label="删除角色" run={() => save({ op: "deleteRole", id: r.id! }, () => edit())} />}
+        {!organization && r.id && (
+          <Remove label="删除角色" run={() => save({ op: "deleteRole", id: r.id! }, () => edit())} />
+        )}
       </View>
     </>
   );

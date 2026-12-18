@@ -5,7 +5,7 @@ import type { TeamMember, Task, TeamNode, Snapshot, Results } from "@agentboard2
 import { SettingMenu } from "./ProviderSettings";
 import { Button, ErrorText, Field, palette } from "./ui";
 
-export const RolesContext = createContext<import("@agentboard2/protocol").Role[]>([]);
+export const RolesContext = createContext<(import("@agentboard2/protocol").Role&{displayName?:string})[]>([]);
 const kinds = { work: "普通任务", requirements: "需求审查", implementation: "实现", verification: "验证",
   review: "独立审查", repair: "修复", integration: "集成" };
 const row = { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 } as const;
@@ -50,8 +50,8 @@ export function MemberFields({ member: m, change, client, snapshot, nodes }: {
   const providers = snapshot.providers.filter(p => p.enabled).map(p => ({ id: p.id, label: p.name }));
   return <>
     <View style={row}>
-      {!!(roles.length || m.roleId) && <SettingMenu label="绑定角色" value={m.roleId ? roles.find(r=>r.id===m.roleId)?.name || "角色已移除" : "自定义成员"}
-        options={[{id:"",label:"自定义成员"},...roles.map(r=>({id:r.id,label:r.name}))]} onSelect={id=>{
+      {!!(roles.length || m.roleId) && <SettingMenu label="绑定角色" value={m.roleId ? roles.find(r=>r.id===m.roleId)?.displayName||roles.find(r=>r.id===m.roleId)?.name || "角色已移除" : "自定义成员"}
+        options={[{id:"",label:"自定义成员"},...roles.map(r=>({id:r.id,label:r.displayName??r.name}))]} onSelect={id=>{
           const r=roles.find(v=>v.id===id);
           change(r ? {roleId:id,role:r.name,providerId:r.providerId,model:r.model,effort:r.effort,policy:r.manual?"manual":"inherit",
             title:m.title||r.name, persona:undefined, pool:false} : {roleId:undefined,role:undefined});

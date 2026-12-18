@@ -70,8 +70,16 @@ try {
   await button("查看配置").last().click();
   await page.getByText(/实现功能 · 客户端开发/).waitFor();
   await shot("organization-team");
-  await button("导入个人空间").click();
-  await page.getByText(/已导入个人空间/).waitFor();
+  if(await button("导入个人空间").count())throw Error("Unexpected import action");
+  await button("关闭弹窗").click();
+  await button("角色管理").click();
+  await button("另存为个人角色").waitFor();
+  await shot("referenced-roles");
+  await button("团队管理").click();
+  await page.getByText("客户端交付组",{exact:true}).waitFor();
+  if(await button("管理配置").count())throw Error("Organization team is editable in personal space");
+  await page.getByRole("button",{name:/全局看板/}).click();
+  await button("账号与主机").click();
   await button("我的主机").click();
   await button("设置主机").click();
   await fill("主机名称", "办公室开发机");

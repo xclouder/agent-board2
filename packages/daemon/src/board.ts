@@ -2381,7 +2381,8 @@ export class Board {
 
   refreshTeams() { this.publishBoard(); }
 
-  createRoleTask({ roleId, projectId, title, description }: Params<"team.roleTask">) {
+  createRoleTask({ orgVersions, roleId, projectId, title, description }: Params<"team.roleTask">) {
+    this.library.versions([roleId],orgVersions);
     const lock = this.library.lock(roleId,projectId);
     const { providerId, model, effort } = lock.role;
     if (!this.providerInfo(this.provider(providerId)).enabled) throw new Error("角色执行器未启用");
@@ -2414,7 +2415,7 @@ export class Board {
           text: "派发至 " + (member.role || member.title) + " · " + member.providerId });
       }
       if (roleLock) {
-        task.roleLabel = roleLock.role.name;
+        task.roleLabel = roleLock.role.name+(roleLock.organization?" · "+roleLock.organization.name+" v"+roleLock.organization.revision:"");
         if (roleLock.role.manual) task.chatApproval = "manual";
       }
       state.tasks.push({ task, messages: [], roleLock, ...(teamLink && { teamId: teamLink.id, teamSummaryIndex, accepted: teamLink.received }) });
@@ -2425,8 +2426,10 @@ export class Board {
 
   async start(input: Params<"task.start">, signal: AbortSignal): Promise<Task> {
     const { taskId } = input;
-    const { task } = this.entry(taskId);
+    const { task,roleLock,teamId } = this.entry(taskId);
     if (task.stage !== "todo") throw new Error("只能启动待办任务");
+    const org=roleLock?.organization;
+    if(org&&!teamId)this.library.versions([roleLock.role.id],{[org.id]:org.revision});
     if (task.roleLabel && input.providerId && input.providerId !== task.providerId) throw new Error("请使用角色指定的执行器");
     const providerId = input.providerId ?? task.providerId ?? task.execution?.providerId;
     if (!providerId) throw new Error("请先完成执行设置");

@@ -46,7 +46,7 @@ export class WorkspaceAccess {
       if (current.id !== this.owner.id || current.email !== this.owner.email) throw Error("个人空间授权失效");
     };
     await check();
-    return check;
+    return Object.assign(check,{references:()=>accountRequest<unknown>(this.owner.server,"references",{},ticket.token)});
   }
 }
 export class WorkspacePool {

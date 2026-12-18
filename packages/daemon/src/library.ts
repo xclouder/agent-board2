@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { organizationReferences, authorizedSource } from "./organization-references.js";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -112,8 +114,40 @@ export class LibraryService {
       }
     return { bytes, unused };
   }
+  private context = new AsyncLocalStorage<ReturnType<typeof organizationReferences>>();
+  withReferences<T>(input: unknown, fn: () => T) {
+    return this.context.run(organizationReferences(input), fn);
+  }
+  private get refs() {
+    return this.context.getStore();
+  }
+  versions(ids: (string | undefined)[], provided?: Record<string, number>) {
+    const result: Record<string, number> = {};
+    for (const id of ids) {
+      if (!id?.startsWith("org:")) continue;
+      const ref = this.refs?.references[id];
+      if (!ref) throw Error("组织配置已移除或无权访问，请替换引用");
+      if (provided?.[ref.id] !== ref.revision) throw Error("组织配置已更新，请重新选择并确认权限");
+      result[ref.id] = ref.revision;
+    }
+    return Object.keys(result).length ? result : undefined;
+  }
+  roster(id?: string) {
+    return this.db.rosters.find((r) => r.id === id) ?? this.refs?.rosters.find((r) => r.id === id);
+  }
   list(): Catalog {
-    return { ...this.db, storage: this.storage() };
+    const db = this.db,
+      refs = this.refs;
+    return {
+      ...db,
+      storage: this.storage(),
+      ...(refs && {
+        references: refs.references,
+        organizationSources: refs.sources,
+        roles: [...db.roles, ...refs.roles],
+        rosters: [...db.rosters, ...refs.rosters],
+      }),
+    };
   }
   private async cache(pkg: Release) {
     if (pkg.native || pkg.kind === "mcp") return;
@@ -185,7 +219,12 @@ export class LibraryService {
       if (db.rosters.some((r) => r.id !== roster.id && r.name === roster.name)) throw new Error("团队名称已存在");
       if (
         roster.members.some(
-          (m, i) => m.needs.some((n) => n >= i) || (m.roleId && !db.roles.some((r) => r.id === m.roleId)),
+          (m, i) =>
+            m.needs.some((n) => n >= i) ||
+            (m.roleId &&
+              !db.roles.some((r) => r.id === m.roleId) &&
+              !this.refs?.roles.some((r) => r.id === m.roleId) &&
+              !(c.op === "accountSync" && m.roleId.startsWith("org:"))),
         )
       )
         throw new Error("请检查团队角色和前置任务");
@@ -194,12 +233,13 @@ export class LibraryService {
         throw new Error("请先共享团队引用的所有角色");
       return roster.id;
     };
+    if ((c.op === "deleteRole" || c.op === "deleteRoster") && c.id.startsWith("org:")) throw Error("组织配置只读");
     if (c.op === "accountSync") {
       const { roles, rosters } = c.config;
       const ids = new Set(roles.map((r) => r.id));
       if (
         new Set([...roles, ...rosters].map((r) => r.id)).size !== roles.length + rosters.length ||
-        rosters.some((t) => t.members.some((m) => m.roleId && !ids.has(m.roleId)))
+        rosters.some((t) => t.members.some((m) => m.roleId && !ids.has(m.roleId) && !m.roleId.startsWith("org:")))
       )
         throw Error("账号配置依赖不完整");
       db.origins ??= {};
@@ -220,6 +260,7 @@ export class LibraryService {
       }
       if (!changed) return this.list();
     } else if (c.op === "importShared") {
+      if (c.host.startsWith("org:")) throw Error("请直接引用组织配置");
       const { roles, roster } = c.config;
       const ids = new Set(roles.map((r) => r.id));
       const required = new Set(roster?.members.flatMap((m) => (m.roleId ? [m.roleId] : [])));
@@ -243,11 +284,13 @@ export class LibraryService {
       for (const role of roles) saveRole({ ...role, shared: false });
       if (roster) saveRoster({ ...roster, shared: false });
     } else if (c.op === "sync") {
+      if (!authorizedSource(this.refs, c.source)) throw Error("组织来源已失效，请刷新");
       const existing = db.sources.find((s) => s.id === c.source.id);
       if (c.source.id && !existing) throw new Error("来源不存在");
       if (
         existing &&
         (existing.scope !== c.source.scope ||
+          existing.organizationId !== c.source.organizationId ||
           existing.kind !== c.source.kind ||
           existing.location !== c.source.location ||
           existing.projectId !== c.source.projectId)
@@ -269,6 +312,7 @@ export class LibraryService {
         (p) => p.digest === c.digest && p.name === c.name,
       );
       if (!pkg || !source) throw new Error("版本已变更，请刷新");
+      if (!authorizedSource(this.refs, source)) throw Error("组织来源已失效，请刷新");
       const old = db.releases.find((p) => p.name === c.name);
       if (old && old.kind !== pkg.kind) throw new Error("能力类型发生变化");
       const next: Release = { ...pkg, sourceId: c.sourceId, deprecated: old?.deprecated, missing: false };
@@ -303,7 +347,11 @@ export class LibraryService {
           throw new Error("请选择同类型的有效替代包");
         for (const r of users) {
           if (db.origins) delete db.origins[r.id];
-          for (const ref of [...r.skills, ...r.servers]) if (ref.name === c.name) ref.name = pkg.name;
+          for (const ref of [...r.skills, ...r.servers])
+            if (ref.name === c.name) {
+              ref.name = pkg.name;
+              ref.organizationId = db.sources.find((s) => s.id === pkg.sourceId)?.organizationId;
+            }
         }
         for (const b of bindings) b.name = pkg.name;
       }
@@ -350,13 +398,21 @@ export class LibraryService {
   }
 
   lock(id: string, projectId: string) {
-    const role = this.db.roles.find((r) => r.id === id);
+    const role = this.db.roles.find((r) => r.id === id) ?? this.refs?.roles.find((r) => r.id === id);
     if (!role) throw new Error("角色已移除，请重新选择");
-    return this.preview({ role, projectId });
+    return this.preview({ role, projectId, reference: id });
   }
-  preview({ role: config, projectId }: Params<"team.previewRole">): RoleLock {
+  preview({ role: config, projectId, reference }: Params<"team.previewRole">): RoleLock {
     const db = this.db;
-    const lock: RoleLock = { role: { ...config, id: config.id ?? "" }, warnings: [], packages: [], servers: [] };
+    const organization = reference ? this.refs?.references[reference] : undefined;
+    if (reference?.startsWith("org:") && !organization) throw Error("组织角色已失效");
+    const lock: RoleLock = {
+      organization,
+      role: { ...config, id: reference ?? config.id ?? "" },
+      warnings: [],
+      packages: [],
+      servers: [],
+    };
     const active = new Set<string>();
     const resolve = (name: string, range: string, optional: boolean, kind: Release["kind"]) => {
       const start = lock.packages.length;
@@ -372,6 +428,28 @@ export class LibraryService {
               );
         if (!pkg) throw new Error("没有可用版本 " + name + " " + range);
         const owner = db.sources.find((s) => s.id === pkg.sourceId);
+        if (owner && !authorizedSource(this.refs, owner)) throw Error("组织能力来源已失效 " + name);
+        const from =
+          organization?.id ?? [...config.skills, ...config.servers].find((r) => r.name === name)?.organizationId;
+        if (
+          from &&
+          !(
+            owner?.kind === "git" &&
+            this.refs?.sources.some(
+              (v) =>
+                v.organization.id === from &&
+                v.scope === owner.scope &&
+                v.location === owner.location &&
+                v.ref === owner.ref,
+            )
+          ) &&
+          !config.servers.some(
+            (s) =>
+              s.name === "$project" &&
+              db.bindings.some((b) => b.projectId === projectId && b.alias === s.alias && b.name === name),
+          )
+        )
+          throw Error("请在能力管理中批准对应组织来源的 " + name);
         if (owner?.kind === "project" && owner.projectId !== projectId) throw new Error("仅限所属工程 " + name);
         const prev = lock.packages.find((p) => p.name === name);
         if (prev && prev.digest !== pkg.digest) throw new Error("版本冲突 " + name);

@@ -239,7 +239,7 @@ export class Teams {
     return "团队已更新";
   }
 
-  start({ rosterId, taskTitle, executionPrompt, stagedId, revision, captainControl, projectId, goal, members, captain, name, maxParallel, maxRepairs, sourceTaskId }: Params<"team.start">) {
+  start({ orgVersions, rosterId, taskTitle, executionPrompt, stagedId, revision, captainControl, projectId, goal, members, captain, name, maxParallel, maxRepairs, sourceTaskId }: Params<"team.start">) {
     const snapshot = this.board.snapshot();
     if (!snapshot.projects.some(p => p.id === projectId)) throw new Error("请选择有效项目");
     if (sourceTaskId) {
@@ -247,7 +247,8 @@ export class Teams {
       if (this.store.state.teams?.some(t => t.sourceTaskId === sourceTaskId && ["running", "paused"].includes(t.status)))
         throw new Error("该会话已有活动团队");
     }
-    const roster = this.store.state.library?.rosters.find(r => r.id === rosterId);
+    const organizationVersions=this.board.library.versions([rosterId,...members.map(m=>m.roleId)],orgVersions);
+    const roster = this.board.library.roster(rosterId);
     if (rosterId && !roster) throw new Error("常驻团队已移除");
     if (roster) name = roster.name;
     const locks = this.board.library.plan(members,projectId);
@@ -267,13 +268,13 @@ export class Teams {
       if (draft.captainTaskId && this.board.conversation(draft.captainTaskId).task.active) throw new Error("请等待负责人完成本轮规划");
       this.mutate(stagedId, (t, state) => {
         (state.teamLocks ??= {})[t.id] = locks;
-        Object.assign(t,{ rosterId,taskTitle });
+        Object.assign(t,{ rosterId,taskTitle,organizationVersions });
         Object.assign(t, { goal, name, members: plan, staged: false, status: "running", maxParallel, maxRepairs, captainControl, executionPrompt });
         logEvent(t, "用户批准团队计划");
       });
       return this.get(stagedId);
     }
-    const team: Team = { id: randomUUID(), rosterId, taskTitle, projectId, goal, members: plan, status: "running", revision: 0,
+    const team: Team = { id: randomUUID(), organizationVersions, rosterId, taskTitle, projectId, goal, members: plan, status: "running", revision: 0,
       createdAt: new Date().toISOString(), name, executionPrompt, sourceTaskId, maxParallel: maxParallel ?? 6, maxRepairs: maxRepairs ?? 0 };
     logEvent(team, "批准计划，开始调度");
     this.store.update(state => {
@@ -332,7 +333,11 @@ export class Teams {
     } else this.mutate(id, (t, state) => {
       if (input.member?.roleId && ["claim","assign","amend","add"].includes(action)) {
         const locks = (state.teamLocks ??= {})[id] ??= [];
-        if (!locks.some(l => l.role.id === input.member!.roleId)) locks.push(this.board.library.lock(input.member.roleId,t.projectId));
+        if (!locks.some(l => l.role.id === input.member!.roleId)) {
+          const versions=this.board.library.versions([input.member.roleId],input.orgVersions);
+          if(versions)t.organizationVersions={...t.organizationVersions,...versions};
+          locks.push(this.board.library.lock(input.member.roleId,t.projectId));
+        }
       }
       const m = index === undefined ? undefined : t.members[index];
       const summary = t.members[last];

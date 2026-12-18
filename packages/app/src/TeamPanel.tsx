@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
-import { teamDraft, requests, type Snapshot, type Task, type Team, type TeamMember, type Params } from "@agentboard2/protocol";
+import { displayDefinition,organizationVersions,teamDraft, requests, type Snapshot, type Task, type Team, type TeamMember, type Params } from "@agentboard2/protocol";
 import { SettingMenu } from "./ProviderSettings";
 import { TeamGraph } from "./TeamGraph";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -11,11 +11,11 @@ import type { TeamTarget } from "./teamNavigation";
 import { Button, ErrorText, Field, palette } from "./ui";
 
 type Plan = Params<"team.start">;
-type Props = { target?: TeamTarget; client: BoardClient; snapshot: Snapshot; open(task: Pick<Task, "id" | "projectId"> & Partial<Task>): void };
+type Props = { generation?:string;target?: TeamTarget; client: BoardClient; snapshot: Snapshot; open(task: Pick<Task, "id" | "projectId"> & Partial<Task>): void };
 const labels = { running: "调度中", paused: "已暂停调度", completed: "已验收", cancelled: "已终止" };
 const reason = (e: unknown) => e instanceof Error ? e.message : String(e);
 
-export function TeamPanel({ target, client, snapshot, open }: Props) {
+export function TeamPanel({ generation,target, client, snapshot, open }: Props) {
   const [catalog,setCatalog] = useState<import("@agentboard2/protocol").Catalog>();
   const [rosterId,choose] = useState(target?.rosterId);
   const [taskTitle,setTaskTitle] = useState(target?.taskTitle);
@@ -67,7 +67,7 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
   function loadRoster(data:import("@agentboard2/protocol").Catalog,id:string) {
     const t = data.rosters.find(r=>r.id===id);
     if (!t) { setError("常驻团队已移除");return; }
-    choose(id); setName(t.name);notice("");
+    markOutdated(false);choose(id); setName(t.name);notice("");
     applyPlan({...t,projectId,goal,members:t.members.map(m=>{
       const r=data.roles.find(r=>r.id===m.roleId);
       return r ? {...m, role:r.name, providerId:r.providerId, model:r.model, effort:r.effort} : m;
@@ -110,11 +110,24 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
 
   useEffect(() => {
     if (!loaded || stage || target?.manage || target?.id && !draft) return;
-    void AsyncStorage.setItem(key, JSON.stringify({ templates, draft: goal || members.length ? planData : undefined }))
+    void AsyncStorage.setItem(key, JSON.stringify({ templates, draft: !rosterId?.startsWith("org:")&&(goal || members.length) ? planData : undefined }))
       .catch(() => setError("本机草稿保存失败"));
   }, [loaded, rosterId, taskTitle, templates, goal, members, captain, projectId, providerId, parallel, repairs, name, source, executionPrompt, key]);
 
   const planning = providerId === "codex" || providerId === "antigravity";
+  const previousGeneration=useRef(generation);
+  const [outdated,markOutdated]=useState(false);
+  useEffect(()=>{
+    if(previousGeneration.current===generation)return;
+    previousGeneration.current=generation;
+    let live=true;
+    void client.call("team.library",{}).then(data=>{
+      if(!live)return;
+      setCatalog(data);
+      if(rosterId?.startsWith("org:")&&data.references?.[rosterId]?.revision!==catalog?.references?.[rosterId]?.revision)markOutdated(true);
+    }).catch(e=>{if(live)setError(reason(e));});
+    return ()=>{live=false};
+  },[generation,client]);
   const creating = draft || !team;
 
   useEffect(() => {
@@ -183,7 +196,7 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
   }
 
   async function approve() {
-    const created = await client.call("team.start", { ...planData, stagedId: stage?.id, revision: stage?.revision, captainControl });
+    const created = await client.call("team.start", { ...planData,orgVersions:organizationVersions(catalog), stagedId: stage?.id, revision: stage?.revision, captainControl });
     setStage(undefined); allow(false);choose(undefined);setTaskTitle(undefined);notice("");
     revision.current++;
     setTeams(rows => [created, ...rows.filter(t => t.id !== created.id)]);
@@ -195,13 +208,13 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
 
   function control(input: Omit<Params<"team.control">, "id">) {
     void run(async () => {
-      const next = await client.call("team.control", { id: team.id, revision: team.revision, ...input });
+      const next = await client.call("team.control", { orgVersions:organizationVersions(catalog),id: team.id, revision: team.revision, ...input });
       revision.current++;
       setTeams(rows => rows.map(t => t.id === next.id ? next : t));
     });
   }
 
-  return <RolesContext.Provider value={catalog?.roles ?? []}><ScrollView style={{ flex: 1, backgroundColor: palette.canvas }} contentContainerStyle={s.page}>
+  return <RolesContext.Provider value={catalog?.roles.map(r=>({...r,displayName:displayDefinition(catalog,r)})) ?? []}><ScrollView style={{ flex: 1, backgroundColor: palette.canvas }} contentContainerStyle={s.page}>
     <View style={s.row}>
       <Text accessibilityRole="header" style={s.heading}>团队协作</Text>
       <View style={{ flex: 1 }} />
@@ -232,9 +245,10 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
       <View style={s.card}>
         <Text style={s.title}>{target?.manage ? "常驻团队配置" : taskTitle || "团队目标"}</Text>
         {catalog && !stage && !target?.manage && <View style={s.row}>
-          <SettingMenu label="选择常驻团队" value={catalog.rosters.find(t=>t.id===rosterId)?.name || "临时组队"}
-            options={[{id:"",label:"临时组队"},...catalog.rosters.map(t=>({id:t.id,label:t.name}))]}
-            onSelect={id=>{if(id)loadRoster(catalog,id);else{choose(undefined);setName("");}}}/>
+          <SettingMenu label="选择常驻团队" value={catalog.rosters.filter(t=>t.id===rosterId).map(t=>displayDefinition(catalog,t))[0] || "临时组队"}
+            options={[{id:"",label:"临时组队"},...catalog.rosters.map(t=>({id:t.id,label:displayDefinition(catalog,t)}))]}
+            onSelect={id=>{if(id)loadRoster(catalog,id);else{choose(undefined);markOutdated(false);setName("");}}}/>
+          {outdated&&<ErrorText error="组织团队已更新或移除，请重新选择团队并检查分工"/>}
           <Text style={s.hint}>{rosterId?"调整只用于本次任务，不修改常驻配置。":"临时团队仅用于本次任务，可在下方保存为常驻团队。"}</Text>
         </View>}
         <View style={s.row}>
@@ -283,7 +297,7 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
           <Text style={s.hint}>自动修复使用已通过的实现任务权限和范围。验收基于成员上报的证据和文件清单。0 表示仅人工处理。</Text>
           <Field label="本机模板名称" value={profile} onChange={setProfile} />
           <View style={s.row}>
-            <Button disabled={!profile.trim() || busy} onPress={() => run(async () => {
+            <Button disabled={!profile.trim() || busy||!!rosterId?.startsWith("org:")} onPress={() => run(async () => {
               const parsed = requests["team.start"].parse({ ...planData, goal: "模板", sourceTaskId: undefined });
               setTemplates({ ...templates, [profile.trim()]: parsed }); setProfile("");
             })}>保存当前阵容与任务</Button>
@@ -306,6 +320,10 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
         </View>
         <MemberFields client={client} snapshot={snapshot} nodes={members.slice(0, i)} member={m} change={patch => update(i, patch)} />
       </View>)}
+      {catalog?.roles.filter(r=>catalog.references?.[r.id]&&members.some(m=>m.roleId===r.id)).map(r=><View key={r.id} style={s.card}>
+        <Text style={s.title}>{displayDefinition(catalog,r)} · v{catalog.references![r.id].revision}</Text>
+        <Text style={s.hint}>{r.persona}{"\n"}Skills：{r.skills.map(v=>v.name).join("、")||"无"}　MCP：{r.mode==="inherit"?"继承执行器":r.servers.map(v=>v.alias+" ("+(v.tools.join("、")||"已授权工具")+")").join("、")||"无"}</Text>
+      </View>)}
       {!!members.length && (target?.manage || !rosterId) && <View style={s.card}>
         <Field label="常驻团队名称" value={name} onChange={setName} placeholder="如 客户端审查组"/>
         <Button disabled={!catalog||busy||!name.trim()} onPress={()=>run(saveRoster)}>{target?.manage && rosterId ? "更新常驻配置" : "保存为常驻团队"}</Button>
@@ -315,7 +333,7 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
         <Button disabled={busy || members.length >= 48} onPress={() => setMembers([...members, {
           title: "", instruction: "", providerId, needs: [], write: false,
         }])}>添加任务</Button>
-        {!target?.manage && !!members.length && <Button kind="primary" disabled={busy || !projectId || !goal.trim() || !providerId ||
+        {!target?.manage && !!members.length && <Button kind="primary" disabled={busy || outdated || !projectId || !goal.trim() || !providerId ||
           members.some(m => !m.title.trim() || !m.instruction.trim() || !m.providerId)}
           onPress={() => run(approve)}>批准并运行</Button>}
       </View>

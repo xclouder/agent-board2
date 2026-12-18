@@ -874,6 +874,7 @@ export function teamCoverage(goal: string, members: TeamNode[]) {
   });
 }
 export interface Team {
+  organizationVersions?:Record<string,number>;
   rosterId?: string; taskTitle?: string;
   executionPrompt?: string;
   staged?: boolean;
@@ -914,7 +915,9 @@ const sharedConfig = z.object({
   roster: rosterConfig.extend({ id: z.string().uuid() }).optional(),
 });
 export type SharedCatalog = { roles: Library["roles"]; rosters: Roster[] };
-export type Catalog = Library & { origins?: Record<string, { host: string; name: string }>; rosters: Roster[]; history: Library["releases"]; storage: { bytes: number; unused: number } };
+export type OrgReference = {id:string; name:string; revision:number};
+export const orgRef = (orgId:string,id:string) => "org:"+orgId+":"+id;
+export type Catalog = Library & { references?: Record<string,OrgReference>; organizationSources?: (OrgSource & {organization:OrgReference})[];  origins?: Record<string, { host: string; name: string }>; rosters: Roster[]; history: Library["releases"]; storage: { bytes: number; unused: number } };
 export const accountOrigin = z.string().max(512).refine(value=>{
   try {
     const url=new URL(value);
@@ -945,6 +948,14 @@ export const organizationChange = z.discriminatedUnion("op", [
 ]);
 export type OrganizationChange = z.infer<typeof organizationChange>;
 export interface Organization {catalog?:SharedCatalog;id:string;name:string;owner:boolean;revision:number;sources:OrgSource[];members:{id:string;name:string}[]}
+export function displayDefinition(catalog:Catalog|undefined,item:{id:string;name:string}){
+ const ref=catalog?.references?.[item.id];
+ return ref ? item.name+" · "+ref.name : item.name;
+}
+export function organizationVersions(catalog?:Catalog){
+ return Object.fromEntries(Object.values(catalog?.references??{}).map(r=>[r.id,r.revision]));
+}
+const orgVersions=z.record(z.string(),z.number().int().nonnegative()).optional();
 export interface AccountDirectory {
   workspace:PersonalWorkspace;organizations:Organization[];
   email:string; name:string; admin:boolean; revision:number; catalog:SharedCatalog;
@@ -977,12 +988,12 @@ export const requests = {
   "team.manage": z.object({ revision: z.number().int(), change: libraryChange.or(
     z.object({ op: z.literal("importShared"), host: id, name: z.string().min(1).max(200), config: sharedConfig })).or(
     z.object({ op: z.literal("roster"), roster: rosterConfig })).or(z.object({ op: z.literal("deleteRoster"), id })) }),
-  "team.previewRole": z.object({ role: roleConfig, projectId: id.optional() }),
-  "team.roleTask": z.object({ roleId: id, projectId: id, title: z.string().trim().max(180), description: text }),
+  "team.previewRole": z.object({ reference:id.optional(), role: roleConfig, projectId: id.optional() }),
+  "team.roleTask": z.object({ orgVersions, roleId: id, projectId: id, title: z.string().trim().max(180), description: text }),
 
   "team.list": z.object({}),
   "team.plan": z.object({ projectId: id, goal: z.string().trim().min(1).max(8000), model: id.optional() }),
-  "team.start": z.object({
+  "team.start": z.object({ orgVersions,
     rosterId: id.optional(), taskTitle: z.string().trim().max(180).optional(),
     executionPrompt: z.string().trim().max(2000).optional(),
     stagedId: id.optional(), revision: z.number().int().nonnegative().optional(), captainControl: z.boolean().optional(),
@@ -992,7 +1003,7 @@ export const requests = {
     maxRepairs: z.number().int().min(0).max(5).optional(),
     members: z.array(teamMember).min(1).max(48),
   }),
-  "team.control": z.object({
+  "team.control": z.object({ orgVersions,
     id, action: z.enum(["pause", "resume", "cancel", "retry", "archive", "restore", "halt", "add", "amend", "remove", "assign", "release", "message", "claim", "dismiss"]),
     index: z.number().int().nonnegative().optional(), member: teamMember.optional(),
     revision: z.number().int().nonnegative().optional(), text: z.string().trim().min(1).max(4000).optional(),

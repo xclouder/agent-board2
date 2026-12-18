@@ -122,9 +122,12 @@ function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
       throw Error("个人空间已有不同的同名来源，未覆盖");
     await local.call("team.manage", {
       revision: db.revision,
-      change: { op: "sync", source: { ...orgSource.parse(source), id: old?.id } },
+      change: {
+        op: "sync",
+        source: { ...orgSource.parse(source), organizationId: old ? old.organizationId : org.id, id: old?.id },
+      },
     });
-    show("已同步到本机个人空间。请在能力管理中审查并批准需要的版本。");
+    show("扫描完成。请在能力管理中批准需要的版本。");
   }
   return (
     <View style={s.box}>
@@ -157,7 +160,7 @@ function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
                 disabled={busy}
                 onPress={() =>
                   ask({
-                    label: "移除 " + m.name + " 的访问权限？已下载的个人副本会保留。",
+                    label: "移除 " + m.name + " 的访问权限？该成员将不能再引用组织配置。",
                     run: () => mutate("org-remove", { member: m.id }),
                   })
                 }
@@ -172,10 +175,12 @@ function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
               onPress={() =>
                 run(async () => {
                   const db = await local.call("team.library", {});
-                  const sources = db.sources.flatMap(({ kind, scope, location, ref }) => {
-                    const parsed = orgSource.safeParse({ kind, scope, location, ref });
-                    return parsed.success ? [parsed.data] : [];
-                  });
+                  const sources = db.sources
+                    .filter((s) => !s.organizationId)
+                    .flatMap(({ kind, scope, location, ref }) => {
+                      const parsed = orgSource.safeParse({ kind, scope, location, ref });
+                      return parsed.success ? [parsed.data] : [];
+                    });
                   set(sources);
                   if (!sources.length) show("请先在个人能力管理中订阅不含凭据的 Git 仓库。");
                 })
@@ -208,7 +213,7 @@ function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
         <Button
           disabled={busy}
           onPress={() =>
-            ask({ label: "退出组织后将停止接收更新，已订阅的个人来源仍保留。", run: () => mutate("org-leave") })
+            ask({ label: "退出后新任务不能再引用组织配置，已有执行记录保留。", run: () => mutate("org-leave") })
           }
         >
           退出组织
@@ -229,7 +234,7 @@ function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
                 })
               }
             >
-              同步到个人空间
+              扫描并审查版本
             </Button>
           )}
           {org.owner && (

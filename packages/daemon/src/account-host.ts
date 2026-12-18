@@ -209,6 +209,13 @@ export class AccountHost {
       if (!this.stopped && this.binding === b) this.timer = setTimeout(() => void this.start(), 10000);
     }
   }
+  async references() {
+    const b = this.binding;
+    if (!b?.id || this.stopped) return [];
+    const refs = await accountRequest<unknown>(b.server, "references", {}, b.token);
+    if (this.binding !== b || this.stopped) throw Error("绑定已解除");
+    return refs;
+  }
   async authorize(id: string, ticket: string) {
     const b = this.binding;
     if (!b || b.id !== id || this.stopped) throw Error("未绑定");

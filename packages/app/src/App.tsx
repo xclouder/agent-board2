@@ -367,7 +367,7 @@ function WorkspaceBoard({fleet,setShowAccount}:{fleet:Fleet;setShowAccount(show:
       {teamClient && teamHost?.snapshot && library && <LibraryPanel key={teamKey+panelKey} section={panelKey!}
         fleet={fleet} hostKey={teamKey} snapshot={teamHost.snapshot} client={teamClient}/>}
       {teamClient && teamHost?.snapshot && showTeams && <TeamPanel key={JSON.stringify([teamKey,teamTarget])}
-        target={teamTarget} client={teamClient} snapshot={teamHost.snapshot}
+        generation={JSON.stringify(fleet.account.directory?.organizations.map(o=>[o.id,o.revision]))} target={teamTarget} client={teamClient} snapshot={teamHost.snapshot}
         open={task => task.stage === "todo" ? setSelection({ machine: teamKey, task: task.id }) : openChat(teamKey, task)} />}
       {!currentProjectKey && !selectedPanel && !library && !showTeams && <>
       <View style={[styles.boardHeader, compact && styles.compactBoardHeader]}>

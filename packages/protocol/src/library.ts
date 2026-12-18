@@ -4,6 +4,7 @@ const key = z.string().trim().min(1).max(120);
 const slot = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/);
 export const sourceConfig = z.object({
   id: z.string().uuid().optional(),
+  organizationId:z.string().uuid().optional(),
   kind: z.enum(["local", "git", "codex", "project"]),
   scope: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
   location: z.string().trim().max(2048),
@@ -44,7 +45,7 @@ export interface Release extends Artifact {
   deprecated?: boolean;
   missing?: boolean;
 }
-const requirement = z.object({ name: key, range: key, optional: z.boolean() });
+const requirement = z.object({ organizationId:z.string().uuid().optional(), name: key, range: key, optional: z.boolean() });
 export const roleConfig = z.object({
   shared: z.boolean().optional(),
   id: z.string().uuid().optional(),
@@ -56,7 +57,7 @@ export const roleConfig = z.object({
   manual: z.boolean(),
   skills: z.array(requirement).max(64),
   mode: z.enum(["inherit", "only", "extend"]),
-  servers: z.array(z.object({ name: key, tools: z.array(key).max(128), alias: slot })).max(32),
+  servers: z.array(z.object({ organizationId:z.string().uuid().optional(), name: key, tools: z.array(key).max(128), alias: slot })).max(32),
 });
 export type RoleConfig = z.infer<typeof roleConfig>;
 export type Role = RoleConfig & { id: string };
@@ -81,6 +82,7 @@ export const libraryChange = z.discriminatedUnion("op", [
 ]);
 export type LibraryChange = z.infer<typeof libraryChange>;
 export interface RoleLock {
+  organization?:{id:string;name:string;revision:number};
   role: Role;
   warnings: string[];
   packages: Pick<Release, "name" | "version" | "digest" | "commit" | "kind">[];

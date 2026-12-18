@@ -135,24 +135,69 @@ test("self-hosted account, device proofs, explicit enrollment, encrypted access,
     const orgRoster = (await catalogOf()).rosters[0];
     expect(orgRoster.members[0].roleId).toBe(orgRole.id);
     await expect(saveOrg({ op: "remove", id: orgRole.id }, 3)).rejects.toThrow("解除");
-    const imported = await b.call("team.manage", {
+    const refs = await b.call("team.library", {});
+    const reference = "org:" + org.id + ":" + orgRole.id;
+    expect(refs.revision).toBe(0);
+    expect(refs.roles[0].id).toBe(reference);
+    expect(refs.rosters[0].members[0].roleId).toBe(reference);
+    expect(refs.organizationSources?.[0].scope).toBe(source.scope);
+    expect((await a.call("team.library", {})).roles.filter((r) => r.name === ownRole.name)).toHaveLength(2);
+    expect((await b.call("team.shared", {})).roles).toHaveLength(0);
+    await expect(
+      b.call("team.manage", {
+        revision: 0,
+        change: { op: "importShared", host: "org:" + org.id, name: "Research", config: { roles: [orgRole] } },
+      }),
+    ).rejects.toThrow("直接引用");
+    const ownRoster = await b.call("team.manage", {
       revision: 0,
-      change: {
-        op: "importShared",
-        host: "org:" + org.id,
-        name: "组织 · Research",
-        config: { roles: [orgRole], roster: orgRoster },
-      },
+      change: { op: "roster", roster: { ...refs.rosters[0], id: undefined, name: "personal" } },
     });
-    expect(imported.roles[0].shared).toBe(false);
-    expect(imported.origins?.[orgRoster.id].host).toBe("org:" + org.id);
+    expect(ownRoster.rosters).toHaveLength(2);
+    const localProject = await b.call("project.add", { path: root, name: "member" });
+    await b.call("provider.set", { providerId: "codex", config: { command: process.execPath, args: ["--version"] } });
+    const roleTask = {
+      roleId: reference,
+      orgVersions: { [org.id]: 3 },
+      projectId: localProject.id,
+      title: "use role",
+      description: "test",
+    };
+    const locked = await b.call("team.roleTask", roleTask);
+    const run = await b.call("team.start", {
+      ...refs.rosters[0],
+      rosterId: refs.rosters[0].id,
+      orgVersions: roleTask.orgVersions,
+      projectId: localProject.id,
+      goal: "reference test",
+    });
+    expect(run.organizationVersions).toEqual(roleTask.orgVersions);
+    expect(locked.roleLabel).toContain("Research v3");
     await saveOrg({ op: "role", role: { ...orgRole, persona: "revised" } }, 3);
     expect((await catalogOf()).roles[0].persona).toBe("revised");
-    expect((await b.call("team.library", {})).roles[0].persona).toBe("org policy");
+    expect((await b.call("team.library", {})).roles[0].persona).toBe("revised");
+    await expect(b.call("team.roleTask", roleTask)).rejects.toThrow("重新选择");
+    await expect(b.call("task.start", { taskId: locked.id })).rejects.toThrow("重新选择");
+    expect((await b.call("board.get", {})).tasks.find((t) => t.id === locked.id)?.roleLabel).toBe(locked.roleLabel);
+    expect((await b.call("team.list", {})).find((t) => t.id === run.id)?.organizationVersions).toEqual(
+      roleTask.orgVersions,
+    );
     expect((await directory(other.token)).catalog.roles).toEqual([]);
     await saveOrg({ op: "remove", id: orgRoster.id }, 4);
     await saveOrg({ op: "remove", id: orgRole.id }, 5);
     expect(await catalogOf()).toEqual({ roles: [], rosters: [] });
+    const remaining = await b.call("team.library", {});
+    expect(remaining.roles).toHaveLength(0);
+    expect(remaining.rosters).toHaveLength(1);
+    await expect(
+      b.call("team.start", {
+        ...remaining.rosters[0],
+        rosterId: remaining.rosters[0].id,
+        projectId: localProject.id,
+        goal: "no",
+      }),
+    ).rejects.toThrow("无权访问");
+    await saveOrg(createRole, 6);
     const project = await c.call("project.add", { path: root, name: "existing" });
     const task = await c.call("task.create", { projectId: project.id, title: "keep", description: "safe" });
     const role = {
@@ -212,7 +257,14 @@ test("self-hosted account, device proofs, explicit enrollment, encrypted access,
       remote.call("workspace.open", { server, token: other.token, workspaceId: randomUUID() }),
     ).rejects.toThrow("仅本机");
     expect((await directory(other.token)).hosts).toEqual([]);
+    const fromHost = await remote.call("team.library", {});
+    const remoteRole = fromHost.roles.find((r) => r.id.startsWith("org:"))!;
+    expect(remoteRole.persona).toBe("org policy");
     await call("org-remove", { id: org.id, member: next.workspace.id }, owner.token);
+    expect((await b.call("team.library", {})).roles).toEqual([]);
+    await expect(
+      b.call("team.roleTask", { ...roleTask, roleId: remoteRole.id, orgVersions: { [org.id]: 7 } }),
+    ).rejects.toThrow("无权访问");
     expect((await directory(other.token)).organizations).toEqual([]);
     await call("logout", {}, second.token);
     await expect(getTicket(second.token)).rejects.toThrow();
