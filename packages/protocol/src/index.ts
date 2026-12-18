@@ -938,7 +938,13 @@ export const orgSource=sourceConfig.pick({scope:true,location:true,ref:true}).ex
  ref:z.string().max(200).regex(/^[a-zA-Z0-9_][\w./-]*$/).optional()
 }).strict();
 export type OrgSource=z.infer<typeof orgSource>;
-export interface Organization {id:string;name:string;owner:boolean;revision:number;sources:OrgSource[];members:{id:string;name:string}[]}
+export const organizationChange = z.discriminatedUnion("op", [
+  z.object({op:z.literal("role"),role:roleConfig}),
+  z.object({op:z.literal("roster"),roster:rosterConfig}),
+  z.object({op:z.literal("remove"),id:z.string().uuid()}),
+]);
+export type OrganizationChange = z.infer<typeof organizationChange>;
+export interface Organization {catalog?:SharedCatalog;id:string;name:string;owner:boolean;revision:number;sources:OrgSource[];members:{id:string;name:string}[]}
 export interface AccountDirectory {
   workspace:PersonalWorkspace;organizations:Organization[];
   email:string; name:string; admin:boolean; revision:number; catalog:SharedCatalog;

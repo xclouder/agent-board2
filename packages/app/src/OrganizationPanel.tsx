@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
+import { OrganizationConfigs } from "./OrganizationConfigs";
 import { orgSource, type Organization, type OrgSource, type AccountDirectory } from "@agentboard2/protocol";
 import { Button, ErrorText, Field, palette as p } from "./ui";
 import { SettingMenu } from "./ProviderSettings";
@@ -10,6 +11,7 @@ export function OrganizationPanel({ fleet }: { fleet: Fleet }) {
   const orgs = account.directory?.organizations ?? [];
   const [selected, select] = useState("");
   const org = orgs.find((o) => o.id === selected) ?? orgs[0];
+  const [adding, toggle] = useState(false);
   const [name, rename] = useState("");
   const [code, enter] = useState("");
   const [error, fail] = useState("");
@@ -24,6 +26,7 @@ export function OrganizationPanel({ fleet }: { fleet: Fleet }) {
       );
       await account.refresh();
       select(result.id);
+      toggle(false);
       enter("");
       rename("");
     } catch (e) {
@@ -34,38 +37,43 @@ export function OrganizationPanel({ fleet }: { fleet: Fleet }) {
   }
   return (
     <>
-      <Text style={s.note}>
-        组织只同步 Skill 和 MCP 的 Git 来源。主机、工程、任务、角色、团队及凭据仅属于个人空间。
-      </Text>
-      <View style={s.row}>
-        <View style={{ flex: 1 }}>
-          <Field label="新组织名称" value={name} onChange={rename} />
-        </View>
-        <Button disabled={busy || !name.trim()} onPress={() => submit(false)}>
-          创建组织
-        </Button>
-      </View>
-      <View style={s.row}>
-        <View style={{ flex: 1 }}>
-          <Field label="组织邀请码" value={code} onChange={enter} />
-        </View>
-        <Button disabled={busy || !code.trim()} onPress={() => submit(true)}>
-          加入组织
-        </Button>
-      </View>
-      <ErrorText error={error} />
+      <Text style={s.note}>组织可定义角色、常驻团队和能力来源。个人配置独立保存，主机、工程和任务仅本人可访问。</Text>
       {org && (
+        <View style={s.row}>
+          <View style={{ flex: 1 }}>
+            <SettingMenu
+              label="切换组织"
+              align="start"
+              options={orgs.map((o) => ({ id: o.id, label: o.name }))}
+              value={org.name}
+              onSelect={select}
+            />
+          </View>
+          <Button onPress={() => toggle(!adding)}>{adding ? "收起" : "创建或加入组织"}</Button>
+        </View>
+      )}
+      {(!org || adding) && (
         <>
-          <SettingMenu
-            label="切换组织"
-            align="start"
-            options={orgs.map((o) => ({ id: o.id, label: o.name }))}
-            value={org.name}
-            onSelect={select}
-          />
-          <Library key={org.id} org={org} fleet={fleet} />
+          <View style={s.row}>
+            <View style={{ flex: 1 }}>
+              <Field label="新组织名称" value={name} onChange={rename} />
+            </View>
+            <Button disabled={busy || !name.trim()} onPress={() => submit(false)}>
+              创建组织
+            </Button>
+          </View>
+          <View style={s.row}>
+            <View style={{ flex: 1 }}>
+              <Field label="组织邀请码" value={code} onChange={enter} />
+            </View>
+            <Button disabled={busy || !code.trim()} onPress={() => submit(true)}>
+              加入组织
+            </Button>
+          </View>
         </>
       )}
+      <ErrorText error={error} />
+      {org && <Library key={org.id} org={org} fleet={fleet} />}
     </>
   );
 }
@@ -123,6 +131,8 @@ function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
       <Text style={s.title}>
         {org.name} · {org.owner ? "所有者" : "成员"} · {org.sources.length} 个来源
       </Text>
+      <OrganizationConfigs org={org} fleet={fleet} />
+      <Text style={s.title}>成员与能力库</Text>
       {org.owner ? (
         <>
           <Button

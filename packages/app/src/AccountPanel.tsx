@@ -174,7 +174,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
       close={() => {
         if (!busy && !recovery) close();
       }}
-      maxWidth={630}
+      maxWidth={tab==="organizations"?880:630}
     >
       <ScrollView
         style={{ flexShrink: 1 }}
@@ -295,7 +295,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                   {[
                     ["hosts", "我的主机"],
                     ["configs", "个人配置"],
-                    ["organizations", "组织能力库"],
+                    ["organizations", "组织空间"],
                     ["devices", "登录设备"],
                   ].map(([key, label]) => (
                     <Button

@@ -6,6 +6,7 @@ import { resolve, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   orgSource,
+  organizationChange,
   type OrgSource,
   accountCatalog,
   accountOrigin,
@@ -49,6 +50,7 @@ export function accountServer(options: Options) {
  CREATE TABLE IF NOT EXISTS users(email TEXT PRIMARY KEY,name TEXT,salt TEXT,password TEXT,recovery TEXT,admin INTEGER,revision INTEGER DEFAULT 0,catalog TEXT DEFAULT '{"roles":[],"rosters":[]}');
  CREATE TABLE IF NOT EXISTS personal(email TEXT PRIMARY KEY REFERENCES users(email),id TEXT UNIQUE NOT NULL);
  CREATE TABLE IF NOT EXISTS organizations(id TEXT PRIMARY KEY,owner TEXT REFERENCES personal(id),name TEXT,revision INTEGER DEFAULT 0,sources TEXT DEFAULT '[]');
+ CREATE TABLE IF NOT EXISTS org_catalogs(org TEXT PRIMARY KEY REFERENCES organizations(id),catalog TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS memberships(org TEXT REFERENCES organizations(id),member TEXT REFERENCES personal(id),PRIMARY KEY(org,member));
  CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,email TEXT,token TEXT UNIQUE,name TEXT,created INTEGER,expires INTEGER);
  CREATE TABLE IF NOT EXISTS codes(digest TEXT PRIMARY KEY,purpose TEXT,expires INTEGER);
@@ -261,6 +263,57 @@ export function accountServer(options: Options) {
         run("INSERT INTO codes VALUES(?,?,?)", hash(value), "org:" + id, Date.now() + 10 * minute);
         return { code: value };
       }
+      if (action === "org-config") {
+        const parsed = organizationChange.safeParse(input.change);
+        if (!parsed.success) deny("请检查角色、团队名称及成员分工", 400);
+        const change = parsed.data;
+        const current = one("SELECT catalog FROM org_catalogs WHERE org=?", id);
+        const catalog = accountCatalog.parse(
+          current ? JSON.parse(String(current.catalog)) : { roles: [], rosters: [] },
+        );
+        if (change.op === "remove") {
+          if (catalog.rosters.some((t) => t.members.some((m) => m.roleId === change.id)))
+            deny("请先解除组织团队对该角色的引用");
+          catalog.roles = catalog.roles.filter((r) => r.id !== change.id);
+          catalog.rosters = catalog.rosters.filter((t) => t.id !== change.id);
+        } else {
+          const item = change.op === "role" ? change.role : change.roster;
+          const items = change.op === "role" ? catalog.roles : catalog.rosters;
+          if (item.id && !items.some((v) => v.id === item.id)) deny("此配置不属于当前组织");
+          if (items.some((v) => v.name === item.name && v.id !== item.id)) deny("组织内已有同名配置");
+          const key = item.id ?? randomUUID();
+          if (change.op === "role") {
+            catalog.roles = [...catalog.roles.filter((r) => r.id !== key), { ...change.role, id: key, shared: true }];
+          } else {
+            if (
+              change.roster.members.some(
+                (m, i) => m.needs.some((n) => n >= i) || (m.roleId && !catalog.roles.some((r) => r.id === m.roleId)),
+              )
+            )
+              deny("团队只能引用本组织角色和前置任务");
+            catalog.rosters = [
+              ...catalog.rosters.filter((t) => t.id !== key),
+              { ...change.roster, id: key, shared: true },
+            ];
+          }
+        }
+        const json = JSON.stringify(catalog);
+        if (!accountCatalog.safeParse(catalog).success || Buffer.byteLength(json) > 1500000) deny("组织配置过大");
+        if (typeof input.revision !== "number" || org.revision !== input.revision) deny("组织配置已变更，请刷新", 409);
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          if (
+            !run("UPDATE organizations SET revision=revision+1 WHERE id=? AND revision=?", id, input.revision).changes
+          )
+            deny("请刷新", 409);
+          run("INSERT OR REPLACE INTO org_catalogs VALUES(?,?)", id, json);
+          db.exec("COMMIT");
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
+        return {};
+      }
       if (action !== "org-source" && action !== "org-drop") deny();
       const parsed = orgSource.safeParse(input.source);
       if (action === "org-source" && !parsed.success) deny("只允许不含凭据的 Git 仓库、命名空间和分支或标签");
@@ -304,6 +357,12 @@ export function accountServer(options: Options) {
           owner: org.owner === me,
           revision: Number(org.revision),
           sources: JSON.parse(String(org.sources)),
+          catalog: JSON.parse(
+            String(
+              one("SELECT catalog FROM org_catalogs WHERE org=?", String(org.id))?.catalog ??
+                '{"roles":[],"rosters":[]}',
+            ),
+          ),
           members:
             org.owner === me
               ? all(

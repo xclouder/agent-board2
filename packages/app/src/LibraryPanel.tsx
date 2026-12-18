@@ -539,7 +539,8 @@ function Health({
   return error ? <ErrorText error={error} /> : <Text style={s.hint}>依赖预览　{result || "检查中…"}</Text>;
 }
 
-function RoleEditor({
+export function RoleEditor({
+  organization,
   db,
   client,
   snapshot,
@@ -548,7 +549,7 @@ function RoleEditor({
   save,
   role: r,
   edit,
-}: Editor & { role: RoleConfig; edit(r?: RoleConfig): void }) {
+}: Editor & { organization?:boolean; role: RoleConfig; edit(r?: RoleConfig): void }) {
   const change = (patch: Partial<RoleConfig>) => edit({ ...r, ...patch });
   const skills = db.releases.filter(
     (p) => p.kind === "skill" && !p.deprecated && !r.skills.some((v) => v.name === p.name),
@@ -669,10 +670,10 @@ function RoleEditor({
             )
           }
         >
-          保存角色
+          {organization ? "保存组织角色" : "保存角色"}
         </Button>
         <Button onPress={() => edit()}>取消</Button>
-        {r.id && <Remove label="删除角色" run={() => save({ op: "deleteRole", id: r.id! }, () => edit())} />}
+        {!organization && r.id && <Remove label="删除角色" run={() => save({ op: "deleteRole", id: r.id! }, () => edit())} />}
       </View>
     </>
   );

@@ -109,6 +109,50 @@ test("self-hosted account, device proofs, explicit enrollment, encrypted access,
     expect(member.organizations[0].sources).toEqual([source]);
     expect(member.catalog.roles).toEqual([]);
     expect(member.hosts).toEqual([]);
+    const saveOrg = (change: unknown, revision: number, token = owner.token) =>
+      call("org-config", { id: org.id, change, revision }, token);
+    const createRole = { op: "role", role: { ...ownRole, persona: "org policy" } };
+    await expect(saveOrg(createRole, 1, other.token)).rejects.toThrow("所有者");
+    await saveOrg(createRole, 1);
+    await expect(saveOrg({ op: "role", role: { ...ownRole, name: "stale" } }, 1)).rejects.toThrow("刷新");
+    const catalogOf = async () => (await directory(other.token)).organizations[0].catalog!;
+    const orgRole = (await catalogOf()).roles[0];
+    expect(orgRole.persona).toBe("org policy");
+    const localRole = (await a.call("team.library", {})).roles[0];
+    expect(localRole.persona).toBe("private");
+    const rosterFor = (roleId: string) => ({
+      op: "roster",
+      roster: {
+        name: "engineering",
+        captain: { providerId: "codex" },
+        maxParallel: 1,
+        maxRepairs: 1,
+        members: [{ roleId, providerId: "codex", title: "client", instruction: "build", needs: [], write: false }],
+      },
+    });
+    await expect(saveOrg(rosterFor(localRole.id), 2)).rejects.toThrow("本组织角色");
+    await saveOrg(rosterFor(orgRole.id), 2);
+    const orgRoster = (await catalogOf()).rosters[0];
+    expect(orgRoster.members[0].roleId).toBe(orgRole.id);
+    await expect(saveOrg({ op: "remove", id: orgRole.id }, 3)).rejects.toThrow("解除");
+    const imported = await b.call("team.manage", {
+      revision: 0,
+      change: {
+        op: "importShared",
+        host: "org:" + org.id,
+        name: "组织 · Research",
+        config: { roles: [orgRole], roster: orgRoster },
+      },
+    });
+    expect(imported.roles[0].shared).toBe(false);
+    expect(imported.origins?.[orgRoster.id].host).toBe("org:" + org.id);
+    await saveOrg({ op: "role", role: { ...orgRole, persona: "revised" } }, 3);
+    expect((await catalogOf()).roles[0].persona).toBe("revised");
+    expect((await b.call("team.library", {})).roles[0].persona).toBe("org policy");
+    expect((await directory(other.token)).catalog.roles).toEqual([]);
+    await saveOrg({ op: "remove", id: orgRoster.id }, 4);
+    await saveOrg({ op: "remove", id: orgRole.id }, 5);
+    expect(await catalogOf()).toEqual({ roles: [], rosters: [] });
     const project = await c.call("project.add", { path: root, name: "existing" });
     const task = await c.call("task.create", { projectId: project.id, title: "keep", description: "safe" });
     const role = {
