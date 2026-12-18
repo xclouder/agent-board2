@@ -111,7 +111,45 @@ export interface PermissionRequest {
   timelineItemId?: string;
 }
 
+const pluginKey = z.string().regex(/^[a-zA-Z][\w.-]{0,79}$/).refine(key => !Object.hasOwn(Object.prototype, key));
+const pluginSetting = z.object({
+  key: pluginKey, title: label, description: z.string().max(500).optional(),
+  type: z.enum(["string", "multiline", "project", "provider", "boolean"]),
+  default: z.string().max(8000).optional(),
+});
+export const panelManifest = z.object({
+  manifestVersion: z.literal(1), id: pluginKey, name: label, version: label,
+  description: z.string().max(500).optional(), main: label.optional(),
+  contributes: z.object({
+    panels: z.array(z.object({ id: pluginKey, title: label, entry: label })).min(1).max(12),
+    settings: z.array(pluginSetting).max(40).default([]),
+  }),
+  tasks: z.boolean().default(false),
+}).refine(({ contributes: { panels, settings } }) =>
+  new Set(panels.map(p => p.id)).size === panels.length && new Set(settings.map(s => s.key)).size === settings.length,
+  "面板或设置键重复");
+export type PanelManifest = z.infer<typeof panelManifest>;
+const pluginValues = z.record(pluginKey, z.string().max(8000));
+export const panelRegistry = z.array(z.object({
+  id: pluginKey, path: z.string().min(1).max(4096), enabled: z.boolean(), values: pluginValues,
+}));
+export interface PanelPlugin {
+  id: string; path: string; enabled: boolean; values: Record<string, string>; manifest?: PanelManifest; error?: string;
+}
+export const pluginContent = z.object({
+  data: z.json().optional(),
+  items: z.array(z.object({
+    key: id, title: label, description: text, label, status: label, url: z.string().max(2048).url().regex(/^https:\/\//),
+    hidden: z.boolean().optional(), data: z.json().optional(),
+  })).max(2000).default([]),
+});
+export type PluginContent = z.infer<typeof pluginContent>;
+export type PluginItem = PluginContent["items"][number];
+
 export interface Task {
+  source?: Pick<PluginItem, "key" | "label" | "status" | "url"> & {
+    pluginId: string; customTitle?: boolean; customDescription?: boolean;
+  };
   id: string;
   projectId: string;
   title: string;
@@ -622,7 +660,7 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
+  capabilities?: { providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; relaySettings?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskReviewActions?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
   projectParent?: string;
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
@@ -770,6 +808,13 @@ export const diagnosticReport = z.object({
 export type DiagnosticReport = z.infer<typeof diagnosticReport>;
 
 export const requests = {
+  "plugin.list": z.object({}),
+  "plugin.install": z.object({ path: z.string().trim().min(1).max(4096) }),
+  "plugin.configure": z.object({ id: pluginKey, enabled: z.boolean().optional(), values: pluginValues.optional() }),
+  "plugin.remove": z.object({ id: pluginKey }),
+  "plugin.panel": z.object({ id: pluginKey, panel: pluginKey }),
+  "plugin.refresh": z.object({ id: pluginKey, force: z.boolean().optional() }),
+  "plugin.start": z.object({ id: pluginKey, key: id }),
   "diagnostics.upload": diagnosticReport,
   "diagnostics.ping": z.object({}),
   "chat.browser": chatBrowserRequest,
@@ -790,7 +835,7 @@ export const requests = {
   "project.dictation.terms": z.object({ projectId: id, change: dictationTermChange }),
   "provider.set": z.object({ providerId: id, config: providerConfig }),
   "provider.detect": z.object({ providerId: id.optional() }),
-  "provider.models": z.object({ providerId: id }),
+  "provider.models": z.object({ providerId: id, refresh: z.boolean().optional() }),
   "provider.default": z.object({ providerId: id.optional() }),
   "provider.defaults": providerDefaults,
   "provider.environment": z.object({
@@ -911,7 +956,7 @@ export const requests = {
     from: z.number().int().nonnegative(), to: z.number().int().nonnegative(), ordinal: z.number().int().nonnegative().optional(),
     ordered: z.boolean().optional(), fileEdits: z.boolean().optional(), proseOnly: z.boolean().optional() })
     .refine(({ from, to }) => to >= from && to - from <= 16_384),
-  "chat.send": z.object({ taskId: id, messageId: id, draft: chatDraft, intent: z.enum(["queue", "steer"]).optional(),
+  "chat.send": z.object({ taskId: id, messageId: id, draft: chatDraft, intent: z.enum(["queue", "steer", "revise"]).optional(),
     expectedTurn: id.optional(), command: z.enum(["compact", "clear"]).optional() }),
   "chat.send.status": z.object({ taskId: id, messageId: id }),
   "chat.queue.edit": z.object({ taskId: id, messageId: id, draft: chatDraft, leaseId: id.optional() }),
@@ -1004,15 +1049,22 @@ export const requests = {
   "task.get": z.object({ taskId: id }),
   "task.options": z.object({ providerId: id, projectId: id.optional(), cwd: text.optional(), model: id.optional() }),
   "task.start": z.object({ taskId: id, providerId: id.optional(), options: taskOptions.nullish() }),
-  "task.message": z.object({ taskId: id, text, attachments: z.array(chatAttachment).max(3).optional() }),
+  "task.message": z.object({ taskId: id, text, attachments: z.array(chatAttachment).max(3).optional(), revise: z.boolean().optional() }),
   "task.cancel": z.object({ taskId: id, expectedTurn: id.optional() }),
-  "task.finish": z.object({ taskId: id }),
+  "task.finish": z.object({ taskId: id, fromWaiting: z.boolean().optional() }),
   "task.permission": z.object({ taskId: id, permissionId: id, optionId: z.string().min(1).max(16_384), answer: text.optional() }),
 } as const;
 
 export type Method = keyof typeof requests;
 export type Params<M extends Method> = z.input<(typeof requests)[M]>;
 export interface Results {
+  "plugin.list": PanelPlugin[];
+  "plugin.install": PanelPlugin[];
+  "plugin.configure": PanelPlugin[];
+  "plugin.remove": PanelPlugin[];
+  "plugin.panel": string;
+  "plugin.refresh": PluginContent & { syncedAt: string };
+  "plugin.start": Task;
   "diagnostics.upload": { file: string };
   "diagnostics.ping": { relayMs?: number };
   "chat.browser": ChatBrowserResult;

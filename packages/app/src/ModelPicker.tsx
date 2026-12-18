@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
 import type { AgentOption, ProviderApproval, ProviderInfo, Results } from "@agentboard2/protocol";
 import { AndroidChatSheet } from "./AndroidChatSheet";
 import { approvalIcons, ComposerIcon, ProviderIcon } from "./ComposerIcons";
 import { ComposerPopover } from "./ComposerPopover";
+import { cachedProviderModels, loadProviderModels, providerModelSignature } from "./providerModelsCache";
 import { ErrorText, palette } from "./ui";
 
 const isModel = ({ category, id }: AgentOption) => category === "model" || id === "model";
@@ -29,6 +30,23 @@ function FastToggle({ option, disabled, select }: {
   </Pressable>;
   return Platform.OS === "web"
     ? <span style={{ display: "flex" }} title={enabled ? "关闭 Fast 快速模式" : "开启 Fast 快速模式"}>{button}</span>
+    : button;
+}
+
+function RefreshButton({ spinning, disabled, onPress }: {
+  spinning: boolean; disabled: boolean; onPress(): void;
+}) {
+  const phone = Platform.OS === "android";
+  const button = <Pressable accessibilityRole="button" accessibilityLabel="刷新模型列表"
+    accessibilityState={{ disabled, busy: spinning }} disabled={disabled} hitSlop={phone ? 6 : 2}
+    onPress={onPress}
+    style={({ pressed }) => [styles.refreshButton, phone && styles.phoneRefreshButton, pressed && styles.hover,
+      disabled && styles.fastDisabled]}>
+    {spinning ? <ActivityIndicator size="small" color={palette.accent} />
+      : <ComposerIcon name="refresh" size={phone ? 17 : 14} />}
+  </Pressable>;
+  return Platform.OS === "web"
+    ? <span style={{ display: "flex" }} title={spinning ? "正在刷新模型…" : "刷新模型列表"}>{button}</span>
     : button;
 }
 
@@ -151,29 +169,44 @@ function ModelMenu({ provider, providers, options, selectedModel, client, canLis
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [choice, setChoice] = useState<string>();
-  const [catalog, setCatalog] = useState<Results["provider.models"]>();
+  const target = available.find(({ id }) => id === browsing) ?? provider;
+  const targetSignature = providerModelSignature(target);
+  const currentProvider = target.id === provider.id;
+  const model = currentProvider ? options.find(isModel) : undefined;
+  const [catalog, setCatalog] = useState<Results["provider.models"] | undefined>(() =>
+    model?.choices.length || !canList ? undefined : cachedProviderModels(client, target.id, targetSignature));
+  const [preferCatalogFor, setPreferCatalogFor] = useState<string>();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const [catalogError, setCatalogError] = useState<string>();
-  const target = available.find(({ id }) => id === browsing) ?? provider;
-  const currentProvider = target.id === provider.id;
-  const model = currentProvider ? options.find(isModel) : undefined;
+  const requestId = useRef(0);
+
+  useEffect(() => () => { requestId.current++; }, []);
 
   useEffect(() => {
-    if (model?.choices.length || !canList || !client) return;
-    let live = true;
+    const seq = ++requestId.current;
+    if (model?.choices.length || !canList || !client) {
+      setLoading(false);
+      return;
+    }
+    const cached = cachedProviderModels(client, target.id, targetSignature);
+    if (cached) {
+      setCatalog(cached);
+      setCatalogError(undefined);
+      setLoading(false);
+      return;
+    }
     setCatalog(undefined);
     setCatalogError(undefined);
     setLoading(true);
-    void client.call("provider.models", { providerId: target.id }).then(
-      (result) => { if (live) setCatalog(result); },
-      (err: unknown) => { if (live) setCatalogError(err instanceof Error ? err.message : String(err)); },
-    ).finally(() => { if (live) setLoading(false); });
-    return () => { live = false; };
-  }, [target.id, client, canList, model?.choices.length]);
+    void loadProviderModels(client, target.id, { signature: targetSignature }).then(
+      (result) => { if (requestId.current === seq) setCatalog(result); },
+      (err: unknown) => { if (requestId.current === seq) setCatalogError(err instanceof Error ? err.message : String(err)); },
+    ).finally(() => { if (requestId.current === seq) setLoading(false); });
+  }, [target.id, targetSignature, client, canList, model?.choices.length]);
 
-  const models = model?.choices.length ? model : catalog;
+  const models = preferCatalogFor === target.id && catalog ? catalog : model?.choices.length ? model : catalog;
   const chosen = currentProvider ? model?.current ?? selectedModel ?? catalog?.current : choice ?? catalog?.current;
   const term = search.trim().toLowerCase();
   const matches = models?.choices.filter(({ id, label }) => !term || id.toLowerCase().includes(term) || label.toLowerCase().includes(term)) ?? [];
@@ -182,6 +215,26 @@ function ModelMenu({ provider, providers, options, selectedModel, client, canLis
   const fast = fastOption(target, adjustments);
   const effort = adjustments.find(option => option.id === "effort");
   const searchLabel = `搜索 ${target.name} 模型`;
+
+  function refreshModels() {
+    if (!canList || !client || loading || saving) return;
+    const seq = ++requestId.current;
+    const providerId = target.id;
+    setCatalogError(undefined);
+    setError(undefined);
+    setLoading(true);
+    void loadProviderModels(client, providerId, { refresh: true, signature: targetSignature }).then(
+      (result) => {
+        if (requestId.current !== seq) return;
+        setCatalog(result);
+        setPreferCatalogFor(providerId);
+      },
+      (err: unknown) => {
+        if (requestId.current !== seq) return;
+        setCatalogError(err instanceof Error ? err.message : String(err));
+      },
+    ).finally(() => { if (requestId.current === seq) setLoading(false); });
+  }
 
   async function apply(action: () => Promise<void>, dismiss: boolean) {
     setSaving(true);
@@ -202,14 +255,19 @@ function ModelMenu({ provider, providers, options, selectedModel, client, canLis
         style={({ pressed }) => [styles.tab, pressed && styles.hover, item.id === target.id && styles.activeTab]}
         onPress={() => {
           if (item.id === target.id) return;
+          const nextIsCurrent = item.id === provider.id;
+          const nextModel = nextIsCurrent ? options.find(isModel) : undefined;
+          const nextCached = nextModel?.choices.length || !canList ? undefined
+            : cachedProviderModels(client, item.id, providerModelSignature(item));
           setBrowsing(item.id);
           setSearch("");
           setExpanded(false);
           setChoice(undefined);
-          setCatalog(undefined);
+          setPreferCatalogFor(undefined);
+          setCatalog(nextCached);
           setCatalogError(undefined);
           setError(undefined);
-          setLoading(Boolean(canList));
+          setLoading(Boolean(canList && client && !nextModel?.choices.length && !nextCached));
         }}>
         <ProviderIcon id={item.id} label={item.name} size={17} />
       </Pressable>)}
@@ -218,6 +276,7 @@ function ModelMenu({ provider, providers, options, selectedModel, client, canLis
       <ComposerIcon name="search" size={16} />
       <TextInput accessibilityLabel={searchLabel} placeholder={`${searchLabel}…`} placeholderTextColor={palette.muted}
         autoFocus={Platform.OS === "web"} autoCorrect={false} autoCapitalize="none" value={search} onChangeText={setSearch} style={[styles.searchField, Platform.OS === "web" && { outlineWidth: 0 }]} />
+      {canList && client && <RefreshButton spinning={loading && Boolean(models?.choices.length)} disabled={saving || loading} onPress={refreshModels} />}
     </View>
     <ScrollView style={styles.list} contentContainerStyle={styles.listInner} keyboardShouldPersistTaps="handled">
       {visible.map(({ id, label }) => <Pressable key={id} accessibilityRole="menuitem" accessibilityLabel={label}
@@ -236,7 +295,7 @@ function ModelMenu({ provider, providers, options, selectedModel, client, canLis
         <Text style={styles.label}>更多模型 ({matches.length - 4})</Text>
         <ComposerIcon name="chevron" size={15} />
       </Pressable>}
-      {!visible.length && (loading && !model?.choices.length ? <ActivityIndicator size="small" color={palette.accent} style={styles.empty} />
+      {!visible.length && (loading && !models?.choices.length ? <ActivityIndicator size="small" color={palette.accent} style={styles.empty} />
         : <Text style={styles.empty}>{term ? "没有匹配的模型" : catalogError ?? "此 Provider 暂未返回可选模型"}</Text>)}
     </ScrollView>
     {adjustments.length > 0 && <ScrollView style={styles.adjustments} keyboardShouldPersistTaps="handled">
@@ -251,7 +310,7 @@ function ModelMenu({ provider, providers, options, selectedModel, client, canLis
         </Pressable>)}
       </View>)}
     </ScrollView>}
-    {error && <View style={styles.error}><ErrorText error={error} /></View>}
+    {(error || (visible.length > 0 && catalogError)) && <View style={styles.error}><ErrorText error={error ?? catalogError} /></View>}
     {!currentProvider && <View style={styles.footer}>
       <Pressable accessibilityRole="button" disabled={saving || loading} style={[styles.switch, (saving || loading) && { opacity: 0.5 }]}
         onPress={() => void apply(() => changeProvider(target.id, chosen), true)}>
@@ -286,6 +345,8 @@ const styles = StyleSheet.create({
   search: { flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 11, borderBottomWidth: 1, borderColor: palette.edge },
   searchField: { flex: 1, minHeight: 36, paddingVertical: 0, paddingHorizontal: 0, fontSize: 13, color: palette.ink,
     ...Platform.select({ web: { outlineColor: palette.accent, outlineOffset: -2 } }) },
+  refreshButton: { width: 26, height: 26, borderRadius: 6, alignItems: "center", justifyContent: "center" },
+  phoneRefreshButton: { width: 32, height: 32, borderRadius: 8 },
   list: { minHeight: 58, maxHeight: 222, flexGrow: 0, flexShrink: 1 },
   listInner: { padding: 4, gap: 2 },
   row: { minHeight: Platform.OS === "android" ? 44 : 29, paddingHorizontal: 8, paddingVertical: 4, flexDirection: "row", borderRadius: 6,

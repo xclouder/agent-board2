@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Linking, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from "react-native";
 import type { ProviderApproval, ProviderConfig, ProviderInfo, Results } from "@agentboard2/protocol";
 import { desktopBridge } from "./connectionStorage";
+import { invalidateProviderModels, loadProviderModels } from "./providerModelsCache";
 import { Button, ErrorText, palette } from "./ui";
 import type { Machine, useFleet } from "./useFleet";
 
@@ -96,7 +97,11 @@ export function ProviderCatalog({ machine, client }: { machine: Machine; client(
     const request = ++detection.current;
     setWorking(true);
     setError(undefined);
-    try { await access.current().call("provider.detect", {}); }
+    try {
+      const targetClient = access.current();
+      await targetClient.call("provider.detect", {});
+      invalidateProviderModels(targetClient);
+    }
     catch (err) {
       if (detection.current === request) setError(err instanceof Error ? err.message : String(err));
     } finally { if (detection.current === request) setWorking(false); }
@@ -182,7 +187,10 @@ function ProviderRow({ item, enabled, expanded, toggle, client, onRefresh, histo
   if (item.acceptEditsApproval) permissions.splice(2, 0, { id: "accept-edits", label: "接受编辑" });
   const update = (config: ProviderConfig) => {
     setError(undefined);
-    void client().call("provider.set", { providerId: item.id, config }).catch((err) => setError(String(err)));
+    const targetClient = client();
+    void targetClient.call("provider.set", { providerId: item.id, config })
+      .then(() => invalidateProviderModels(targetClient, item.id))
+      .catch((err) => setError(String(err)));
   };
   return <View style={ui.providerRow}>
     <View style={ui.providerHeader}>
@@ -214,7 +222,9 @@ function ProviderRow({ item, enabled, expanded, toggle, client, onRefresh, histo
       </View>
       <InlineField label="命令" value={item.defaultCommand === item.command ? "" : item.command}
         placeholder={item.defaultCommand ?? item.command} disabled={!enabled} onSave={async (command) => {
-          await client().call("provider.set", { providerId: item.id, config: { command: command.trim() || null } });
+          const targetClient = client();
+          await targetClient.call("provider.set", { providerId: item.id, config: { command: command.trim() || null } });
+          invalidateProviderModels(targetClient, item.id);
           void onRefresh();
         }} />
       {installed ? <>
@@ -222,7 +232,9 @@ function ProviderRow({ item, enabled, expanded, toggle, client, onRefresh, histo
         {item.detection?.chat && <InlineField label="Chat 启动参数" disabled={!enabled}
           value={JSON.stringify(item.args) === JSON.stringify(item.defaultArgs) ? "" : item.args.map(formatArgument).join(" ")}
           placeholder={item.defaultArgs?.map(formatArgument).join(" ")} onSave={async (value) => {
-            await client().call("provider.set", { providerId: item.id, config: { args: value.trim() ? parseArguments(value) : null } });
+            const targetClient = client();
+            await targetClient.call("provider.set", { providerId: item.id, config: { args: value.trim() ? parseArguments(value) : null } });
+            invalidateProviderModels(targetClient, item.id);
             void onRefresh();
           }} />}
         <EnvironmentSettings item={item} client={client} disabled={!enabled} />
@@ -248,7 +260,7 @@ function ProviderModels({ providerId, name, client, enabled, supported }: {
     setPending(true);
     setError(undefined);
     setModels(undefined);
-    try { setModels(await client().call("provider.models", { providerId })); }
+    try { setModels(await loadProviderModels(client(), providerId, { refresh: true })); }
     catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { setPending(false); }
   }
@@ -329,7 +341,12 @@ export function InlineField({ label, value, placeholder, disabled, secret, onSav
 function EnvironmentSettings({ item, client, disabled }: { item: ProviderInfo; client(): SettingsClient; disabled: boolean }) {
   const [name, setName] = useState("");
   const key = name.trim();
-  const write = (name: string, value?: string) => client().call("provider.environment", { providerId: item.id, name, value });
+  const write = async (name: string, value?: string) => {
+    const targetClient = client();
+    const updated = await targetClient.call("provider.environment", { providerId: item.id, name, value });
+    invalidateProviderModels(targetClient, item.id);
+    return updated;
+  };
   return <View style={ui.field}>
     <Text style={ui.label}>环境变量</Text>
     {item.envKeys.map((key) => <InlineField key={key} label={key} value="" disabled={disabled} secret

@@ -13,7 +13,7 @@ export type DetachedQueueEdit = {
   id: string; messageId: string; leaseId?: string; unsaved: Draft;
   attempt?: { saved: Draft; receipts?: boolean; bodyKey?: string };
 };
-export type StoredDraft = Draft & { delivery?: { id: string; intent: "queue" | "steer"; command?: "compact" | "clear" }; rewind?: PendingRewind;
+export type StoredDraft = Draft & { delivery?: { id: string; intent: "queue" | "steer" | "revise"; command?: "compact" | "clear" }; rewind?: PendingRewind;
   queueRecovery?: RecoveredQueueDraft[]; detachedQueueEdit?: DetachedQueueEdit };
 export const emptyDraft: Draft = { text: "", attachments: [] };
 

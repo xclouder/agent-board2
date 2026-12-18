@@ -1,0 +1,203 @@
+import { useEffect, useRef, useState } from "react";
+import { Pressable, ScrollView, Switch, Text, View } from "react-native";
+import type { BoardClient } from "@agentboard2/client";
+import type { PanelPlugin, Results, Task } from "@agentboard2/protocol";
+import { desktopBridge } from "./connectionStorage";
+import { SettingMenu, SettingsGroup, ui } from "./ProviderSettings";
+import { Button, Dialog, ErrorText, Field, palette, stageStyle, taskDisplayStage } from "./ui";
+import type { Machine, useFleet } from "./useFleet";
+
+export function usePanelPlugins(fleet: ReturnType<typeof useFleet>) {
+  const machine = fleet.machines.find(m => m.key === "local");
+  const client = machine?.status === "online" ? fleet.connectedClient("local") : undefined;
+  const [plugins, setPlugins] = useState<PanelPlugin[]>([]);
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let current = true;
+    setPlugins([]);
+    setError(undefined);
+    void client?.call("plugin.list", {}).then(list => {
+      if (current) setPlugins(list);
+    }).catch(() => { if (current) setError("无法读取插件列表，请检查本机服务版本和插件配置"); });
+    return () => { current = false; };
+  }, [client, machine?.connectionEpoch]);
+  async function run(action: (client: BoardClient) => Promise<PanelPlugin[]>) {
+    if (!client || busy) return;
+    setBusy(true);
+    setError(undefined);
+    try { setPlugins(await action(client)); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  }
+  const panels = plugins.flatMap(p => p.enabled && p.manifest
+    ? p.manifest.contributes.panels.map(panel => ({ ...panel, key: p.id + "/" + panel.id, plugin: p })) : []);
+  return { client, machine, plugins, panels, error, busy, run };
+}
+
+type Manager = ReturnType<typeof usePanelPlugins>;
+type Panel = Manager["panels"][number];
+
+export function PluginSettings({ manager, initial }: { manager: Manager; initial?: string }) {
+  const [path, setPath] = useState("");
+  const [editing, setEditing] = useState(initial ?? "");
+  const [removing, setRemoving] = useState("");
+  const { client, plugins, run, busy, machine } = manager;
+  if (!client || !machine) return <Text style={ui.hint}>请连接本机服务。</Text>;
+  return <>
+    <SettingsGroup title="添加本地插件" description="选择含 agentboard-plugin.json 的目录。启用后插件可用当前用户权限执行代码，请只启用可信插件。">
+      <Field label="插件目录" value={path} onChange={setPath} placeholder="插件所在文件夹的完整路径" trailing={<>
+        <Button onPress={() => void desktopBridge?.pickFolder().then(p => { if (p) setPath(p); })}>浏览</Button>
+        <Button kind="primary" disabled={busy || !path.trim()} onPress={() => void run(async c => {
+          const list = await c.call("plugin.install", { path });
+          setPath("");
+          setEditing(list.at(-1)?.id ?? "");
+          return list;
+        })}>添加</Button>
+      </>} />
+    </SettingsGroup>
+    <ErrorText error={manager.error} />
+    {plugins.map(plugin => {
+      const { id, enabled, manifest } = plugin;
+      return <SettingsGroup key={id} title={manifest ? manifest.name + "  ·  " + manifest.version : id}
+        description={manifest?.description} action={<Switch accessibilityLabel={"启用 " + (manifest?.name ?? id)}
+          disabled={busy || (!enabled && !manifest)} value={enabled} trackColor={{ true: palette.accent }}
+          onValueChange={value => void run(c => c.call("plugin.configure", { id, enabled: value }))} />}>
+        <Text selectable style={ui.hint}>{plugin.path}</Text>
+        <ErrorText error={plugin.error} />
+        <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          {!!manifest?.contributes.settings.length && <Button onPress={() => setEditing(editing === id ? "" : id)}>
+            {editing === id ? "收起设置" : "插件设置"}
+          </Button>}
+          {removing === id ? <>
+            <Text style={ui.hint}>移除本机配置，保留任务和插件文件。</Text>
+            <Button onPress={() => setRemoving("")}>取消</Button>
+            <Button disabled={busy} onPress={() => void run(c => c.call("plugin.remove", { id }))}>确认移除</Button>
+          </> : <Button kind="ghost" onPress={() => setRemoving(id)}>移除</Button>}
+        </View>
+        {editing === id && manifest && <PluginFields plugin={plugin} machine={machine} busy={busy}
+          save={values => void run(async c => {
+            const list = await c.call("plugin.configure", { id, values });
+            setEditing("");
+            return list;
+          })} />}
+      </SettingsGroup>;
+    })}
+  </>;
+}
+
+function PluginFields({ plugin, machine, busy, save }: {
+  plugin: PanelPlugin; machine: Machine; busy: boolean; save(values: PanelPlugin["values"]): void;
+}) {
+  const [values, setValues] = useState(plugin.values);
+  return <View style={{ gap: 14, marginTop: 10 }}>
+    {plugin.manifest?.contributes.settings.map(({ key, title, description, type }) => {
+      const value = values[key] ?? "";
+      const change = (next: string) => setValues(prev => ({ ...prev, [key]: next }));
+      const choices = type === "project" ? machine.snapshot?.projects :
+        machine.snapshot?.providers.filter(p => p.enabled && p.detection?.chat !== false);
+      const options = [{ id: "", label: type === "project" ? "请选择项目" : "默认 Agent" },
+        ...(choices ?? []).map(({ id, name }) => ({ id, label: name }))];
+      return <View key={key} style={{ gap: 4 }}>
+        {type === "project" || type === "provider" || type === "boolean" ?
+          <View style={ui.groupRow}>
+            <Text style={ui.label}>{title}</Text>
+            {type === "boolean" ? <Switch accessibilityLabel={title} value={value === "true"} onValueChange={v => change(String(v))} /> :
+              <SettingMenu label={title} options={options} value={options.find(o => o.id === value)?.label ?? "请重新选择"} onSelect={change} />}
+          </View> : <Field label={title} value={value} onChange={change} multiline={type === "multiline"} />}
+        {description && <Text style={ui.hint}>{description}</Text>}
+      </View>;
+    })}
+    <Button kind="primary" disabled={busy} onPress={() => save(values)}>保存插件设置</Button>
+  </View>;
+}
+
+export function TaskSource({ task }: { task: Task }) {
+  const [details, setDetails] = useState(false);
+  const source = task.source;
+  if (!source) return null;
+  return <>
+    <Pressable accessibilityRole="button" onPress={() => setDetails(true)}
+      style={{ flexDirection: "row", backgroundColor: palette.accentSoft, paddingHorizontal: 16, paddingVertical: 6, gap: 10 }}>
+      <Text style={{ fontSize: 13, color: palette.accent, fontWeight: "600" }}>{source.label} · {source.status}</Text>
+      <Text numberOfLines={1} style={[ui.hint, { flex: 1 }]}>{task.title}</Text>
+      <Text style={{ color: palette.accent, fontSize: 13 }}>查看详情</Text>
+    </Pressable>
+    {details && <Dialog title={source.label + " · " + source.status} close={() => setDetails(false)}>
+      <ScrollView style={{ maxHeight: 430 }}><Text selectable style={{ color: palette.ink, lineHeight: 22 }}>{task.description}</Text></ScrollView>
+      {/^https:\/\//.test(source.url) && <Button onPress={() => void desktopBridge?.openExternal(source.url)}>在浏览器打开原文</Button>}
+    </Dialog>}
+  </>;
+}
+
+const policy = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
+ content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">`;
+
+export function PluginPanel({ client, machine, panel, open, configure }: {
+  client: BoardClient; machine: Machine; panel: Panel; open(task: Task): void; configure(): void;
+}) {
+  const id = panel.plugin.id;
+  const [html, setHtml] = useState<string>();
+  const [port, setPort] = useState<MessagePort>();
+  const [content, setContent] = useState<Results["plugin.refresh"]>();
+  const [error, setError] = useState<string>();
+  const [loading, setLoading] = useState(false);
+  const [starting, setStarting] = useState<string>();
+  const frame = useRef<HTMLIFrameElement>(null);
+  const tasks = machine.snapshot?.tasks;
+  const action = useRef<(message: { type: string; key: string }) => void>(() => {});
+  async function refresh(force = false) {
+    setError(undefined);
+    setLoading(true);
+    try { setContent(await client.call("plugin.refresh", { id, force })); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => {
+    void client.call("plugin.panel", { id, panel: panel.id }).then(setHtml).catch(e => setError(String(e)));
+    void refresh();
+    const timer = setInterval(() => void refresh(), 60_000);
+    return () => clearInterval(timer);
+  }, [client, id, panel.id]);
+  useEffect(() => () => port?.close(), [port]);
+  useEffect(() => {
+    const links = tasks?.filter(t => t.source?.pluginId === id).map(t => ({
+      key: t.source!.key, stage: stageStyle[taskDisplayStage(t)].title,
+    }));
+    port?.postMessage({ type: "state", content, links, loading, starting, error });
+  }, [port, content, tasks, loading, starting, error]);
+
+  action.current = ({ type, key }) => {
+    if (type === "refresh" && !loading) return void refresh(true);
+    if (!navigator.userActivation.isActive) return;
+    if (type === "settings") return configure();
+    const item = content?.items.find(i => i.key === key);
+    if (!item || starting) return;
+    if (type === "external") return void desktopBridge?.openExternal(item.url).catch(e => setError(String(e)));
+    if (type !== "task") return;
+    const linked = tasks?.find(t => t.source?.pluginId === id && t.source.key === key);
+    if (linked) return open(linked);
+    if (item.hidden || loading || error) return;
+    if (!panel.plugin.values.projectId) return configure();
+    setStarting(key);
+    void client.call("plugin.start", { id, key }).then(open).catch(e => setError(e.message)).finally(() => setStarting(undefined));
+  };
+
+  return <View style={{ flex: 1, padding: 20, gap: 12 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+      <Text accessibilityRole="header" style={{ flex: 1, fontSize: 22, fontWeight: "700", color: palette.ink }}>{panel.title}</Text>
+      {content && <Text style={ui.hint}>同步于 {new Date(content.syncedAt).toLocaleTimeString()}</Text>}
+      <Button disabled={loading} onPress={() => void refresh(true)}>{loading ? "同步中…" : "刷新"}</Button>
+      <Button onPress={configure}>插件设置</Button>
+    </View>
+    <ErrorText error={error} />
+    {html && <iframe title={panel.title} ref={frame} sandbox="allow-scripts" referrerPolicy="no-referrer"
+      style={{ flex: 1, width: "100%", border: 0, minHeight: 0 }} srcDoc={policy + html}
+      onLoad={() => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = event => { if (event.data) action.current(event.data); };
+        frame.current?.contentWindow?.postMessage({ type: "agentboard", panel: panel.id }, "*", [channel.port2]);
+        setPort(channel.port1);
+      }} />}
+  </View>;
+}

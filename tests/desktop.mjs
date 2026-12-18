@@ -383,6 +383,10 @@ try {
     }
   }
   assert.equal(await runningTasks.getByRole("button", { name: disposable.title, exact: true }).count(), 0);
+  await disposableCard.click();
+  await page.getByRole("button", { name: "手动验收完成", exact: true }).click();
+  await page.getByRole("button", { name: /全局看板/u }).click();
+  await wait(page.getByTestId("task-column-done").getByRole("button", { name: disposable.title, exact: true }));
   await disposableCard.click({ button: "right" });
   await page.getByRole("menuitem", { name: "删除", exact: true }).click();
   await page.getByRole("button", { name: "取消", exact: true }).click();
@@ -396,6 +400,10 @@ try {
   assert.equal(await page.getByRole("button", { name: "预览附件 brief.txt" }).count(), 0);
   await page.getByRole("button", { name: "启动任务", exact: true }).click();
   await wait(page.getByText("fixture session", { exact: false }));
+  await page.getByLabel("审核反馈", { exact: true }).fill("Which branch?");
+  await page.getByRole("button", { name: "发送追问", exact: true }).click();
+  await wait(page.getByText(/fixture session.*Which branch/u));
+  await wait(page.getByRole("button", { name: "验收完成", exact: true }));
   await page.getByLabel("审核反馈", { exact: true }).fill("Submit the revised result");
   await page.getByRole("button", { name: "退回继续执行", exact: true }).click();
   await wait(page.getByText(/fixture session.*Submit the revised result/u));

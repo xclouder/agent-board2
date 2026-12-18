@@ -4,6 +4,7 @@ import type { BoardClient } from "@agentboard2/client";
 import type { AntigravityChatAccount, AntigravityChatAuth } from "@agentboard2/protocol";
 import { ComposerIcon } from "./ComposerIcons";
 import { ComposerPopover } from "./ComposerPopover";
+import { invalidateProviderModels } from "./providerModelsCache";
 import { AntigravityAuth, antigravityMethods } from "./SettingsPanel";
 import { Dialog, ErrorText, palette } from "./ui";
 
@@ -43,7 +44,11 @@ export function DesktopChatAntigravityAuth({ client }: { client?: BoardClient })
     revision.current++;
     setBusy(true);
     setError(undefined);
-    try { setStatus(await client.call("provider.antigravity.configure", { auth: { method } })); close(); }
+    try {
+      setStatus(await client.call("provider.antigravity.configure", { auth: { method } }));
+      invalidateProviderModels(client, "antigravity");
+      close();
+    }
     catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { inFlight.current = false; setBusy(false); }
   }

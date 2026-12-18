@@ -15,6 +15,7 @@ import {
 import { builtInProviders, type ProviderPlugin } from "@agentboard2/providers";
 import { startRelayTransport, type RelaySocketLike } from "./relay-transport.js";
 import { RelayGroupHosts } from "./relay-groups.js";
+import { PanelPlugins } from "./panel-plugins.js";
 import { Board } from "./board.js";
 import { Diagnostics } from "./diagnostics.js";
 import { boardUpdates } from "./board-delta.js";
@@ -144,12 +145,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         ]);
       });
     }
+    const plugins = new PanelPlugins(home, board);
     const dictation = new HostDictation(home);
     const cleanup = new DictationCleanup(home, (id) => board.textTaskTarget(id), () => board.dictationCleanupProviders());
     const searches = new WeakMap<AbortSignal, { id?: string; controller: AbortController }>();
 
     const diagnostics = new Diagnostics(home);
     const methods = {
+      "plugin.list": () => plugins.list(),
+      "plugin.install": (input: unknown) => plugins.install(requests["plugin.install"].parse(input)),
+      "plugin.configure": (input: unknown) => plugins.configure(requests["plugin.configure"].parse(input)),
+      "plugin.remove": (input: unknown) => plugins.remove(requests["plugin.remove"].parse(input)),
+      "plugin.panel": (input: unknown) => plugins.panel(requests["plugin.panel"].parse(input)),
+      "plugin.refresh": (input: unknown) => plugins.refresh(requests["plugin.refresh"].parse(input)),
+      "plugin.start": (input: unknown, _owner: string, signal: AbortSignal) => plugins.start(requests["plugin.start"].parse(input), signal),
       "diagnostics.upload": (input: unknown) => diagnostics.upload(input),
       "diagnostics.ping": () => ({ relayMs: relay?.latency() }),
       "chat.linkPreview": (input: unknown) => getLinkPreview(requests["chat.linkPreview"].parse(input).url),
@@ -171,7 +180,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "provider.set": (input: unknown) => board.setProvider(requests["provider.set"].parse(input)),
       "provider.detect": (input: unknown) => board.detect(requests["provider.detect"].parse(input).providerId),
       "provider.models": (input: unknown, _owner: string, signal: AbortSignal) =>
-        board.listModels(requests["provider.models"].parse(input).providerId, signal),
+        (({ providerId, refresh }) => board.listModels(providerId, signal, refresh))(requests["provider.models"].parse(input)),
       "provider.default": (input: unknown) => board.setDefault(requests["provider.default"].parse(input).providerId),
       "provider.defaults": (input: unknown) => board.setProviderDefaults(requests["provider.defaults"].parse(input)),
       "provider.environment": (input: unknown) => board.setProviderEnvironment(requests["provider.environment"].parse(input)),
@@ -307,7 +316,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         const { taskId, expectedTurn } = requests["task.cancel"].parse(input);
         return board.cancel(taskId, expectedTurn);
       },
-      "task.finish": (input: unknown) => board.finish(requests["task.finish"].parse(input).taskId),
+      "task.finish": (input: unknown) => board.finish(requests["task.finish"].parse(input)),
       "task.permission": (input: unknown) => board.decide(requests["task.permission"].parse(input)),
     };
 
@@ -527,6 +536,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             send({ id, error: protocolUpgradeMessage("client"), upgrade: "client" });
             return;
           }
+          if (protectedRelay && method.startsWith("plugin.")) throw new Error("仅本机可使用面板插件");
           if (protectedRelay && method.startsWith("speech.cleanup.")) {
             throw new Error("请在本机使用 AI 语音修订");
           }
@@ -701,6 +711,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
     let closing: Promise<void> | undefined;
     closeDaemon = () => closing ??= (async () => {
       shuttingDown = true;
+      plugins.close();
       browser?.close();
       preview?.close();
       for (const socket of sockets) socket.terminate();
@@ -714,6 +725,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       stopped.reject(error);
       throw error;
     });
+    plugins.startPolling();
     return { connection, closed: stopped.promise, close: closeDaemon };
   } catch (error) {
     browser?.close();

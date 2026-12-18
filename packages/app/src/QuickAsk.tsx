@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Platform, ScrollView, Text, type TextInput, View } from "react-native";
 import type { Params, Results } from "@agentboard2/protocol";
+import { loadProviderModels } from "./providerModelsCache";
 import { QuickAskTriggers } from "./QuickAskTriggers";
 import { SettingMenu, SettingsGroup } from "./ProviderSettings";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
@@ -60,7 +61,7 @@ export function QuickAskSettings({ fleet }: { fleet: Fleet }) {
     setHint("");
     if (!client) return;
     setHint("正在检测模型…");
-    void client.call("provider.models", { providerId }).then(result => {
+    void loadProviderModels(client, providerId).then(result => {
       if (!active) return;
       setModels(result.choices);
       setHint("");

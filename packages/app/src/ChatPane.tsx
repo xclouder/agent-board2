@@ -126,6 +126,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const blank = task.providerId === "blank-terminal";
   const terminalChat = modern && ["codex", "claude", "codebuddy"].includes(task.providerId ?? "");
   const canReply = !blank && !task.nativeConversationPending && (task.stage === "running" || task.stage === "review");
+  const reviewActions = modern && machine.snapshot?.capabilities?.taskReviewActions;
   const controls = task.controls;
   const replyMode = task.providerId === "codex" && modern ? controls?.options.find(option => option.id === "replyMode") : undefined;
   const provider = machine.snapshot?.providers.find(({ id }) => id === task.providerId);
@@ -831,7 +832,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       if (typeof saved.text === "string" && Array.isArray(saved.attachments)) {
         const restored = { text: saved.text, attachments: saved.attachments };
         if (saved.delivery && typeof saved.delivery.id === "string" &&
-            (saved.delivery.intent === "queue" || saved.delivery.intent === "steer")) {
+            (saved.delivery.intent === "queue" || saved.delivery.intent === "steer" || saved.delivery.intent === "revise")) {
           delivery.current = { ...saved.delivery, draft: restored };
         }
         if (saved.rewind?.id && saved.rewind.entry?.id && typeof saved.rewind.entry.text === "string") {
@@ -1101,8 +1102,9 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     resumeHistory({ task, query });
   }
 
-  function send(intent: "queue" | "steer" = "queue", expectedTurn?: string, textOnly = false) {
+  function send(intent: "queue" | "steer" | "revise" = "queue", expectedTurn?: string, textOnly = false) {
     if (desktopRecording) {
+      if (intent === "revise") return;
       const turn = expectedTurn ?? task.activeChatTurn;
       if (intent !== "steer" || turn) dictationSend.current = { intent, expectedTurn: intent === "steer" ? turn : undefined };
       else setError("当前回合已结束，转写会留在草稿中");
@@ -2489,7 +2491,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
             : (!phoneLayout || hasDraft) && <ComposerIconButton icon="send" phone={phoneLayout} primary
               disabled={!loaded || busy || !hasDraft && !desktopRecording || resumeQuery === undefined && (!online || !!draftLimit)}
               label={resumeQuery !== undefined ? "打开会话历史" : forkCommand ? forkCommand[1].toLowerCase() === "fork" ? "分叉对话" : "分屏追问"
-                : task.active && !phoneLayout ? "加入队列" : task.stage === "review" ? "退回继续执行" : "发送消息"}
+                : task.active && !phoneLayout ? "加入队列" : task.stage === "review" ? (reviewActions ? "发送追问" : "退回继续执行") : "发送消息"}
               onPress={() => send()} onLongPress={canChooseFollowUp ? () => setFollowUp({ turn: task.activeChatTurn }) : undefined} />)}
         </View>
       </View>}
@@ -2500,9 +2502,20 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         branchSwitch={Boolean(machine.snapshot?.capabilities?.workspaceBranchSwitch)}
         account={task.providerId === "antigravity" && machine.snapshot?.capabilities?.workspaceComposer
           ? <DesktopChatAntigravityAuth client={online ? fleet.connectedClient(machine.key) : undefined} /> : undefined} />}
-      {!terminal && canReply && task.stage === "review" && !task.active && !task.permission &&
-        <View style={styles.reviewActions}><Button disabled={!online || busy}
-          onPress={() => void act(() => client().call("task.finish", { taskId: task.id }))}>验收完成</Button></View>}
+      {!terminal && canReply && task.kind !== "chat" && !task.active && !task.permission && !task.pendingRewindMessageId &&
+        (task.stage === "review" || reviewActions) && !recording && !desktopRecording &&
+        <View style={styles.reviewActions}>
+          {task.stage === "review" && reviewActions && hasDraft && !forkCommand && !compactCommand && !clearCommand &&
+            resumeQuery === undefined && <>
+              <Text style={styles.reviewHint}>直接发送为追问</Text>
+              <Button disabled={!online || !loaded || busy || !!draftLimit || !!queued.length}
+                onPress={() => send("revise")}>退回继续执行</Button>
+            </>}
+          {!hasDraft && <Button disabled={!online || !loaded || busy || !!queued.length}
+            onPress={() => void act(() => client().call("task.finish", { taskId: task.id, fromWaiting: task.stage === "running" }))}>
+            {task.stage === "running" ? "手动验收完成" : "验收完成"}
+          </Button>}
+        </View>}
       {!modern && task.active && !terminal && !task.permission && <Button disabled={!online || busy} onPress={stop}>停止</Button>}
     </View>
     {followUp && canChooseFollowUp && followUp.turn === task.activeChatTurn && <AndroidChatActions close={() => setFollowUp(undefined)} actions={[
@@ -2825,7 +2838,8 @@ const styles = StyleSheet.create({
   composerToolbar: { flexDirection: "row", alignItems: "center", gap: 2 },
   desktopComposerToolbar: { flexWrap: "wrap" },
   toolbarSpace: { flex: 1, minWidth: 2 },
-  reviewActions: { alignItems: "flex-end" },
+  reviewActions: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 10 },
+  reviewHint: { fontSize: 12, color: palette.secondary },
   accessMenu: { padding: 5, maxHeight: 230, flexGrow: 0, flexShrink: 1 },
   accessRow: { minHeight: 32, paddingHorizontal: 8, alignItems: "center", gap: 7, flexDirection: "row", borderRadius: 6 },
   accessLabel: { flex: 1, color: palette.ink, fontSize: 13, fontWeight: "600" },

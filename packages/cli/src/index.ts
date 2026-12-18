@@ -114,9 +114,12 @@ task.command("add <projectId> <title>")
   }));
 task.command("start <taskId> <providerId>").action((taskId, providerId) => call("task.start", { taskId, providerId }));
 task.command("show <taskId>").action((taskId) => call("task.get", { taskId }));
-task.command("message <taskId> <text>").description("Continue a task or send review feedback")
-  .action((taskId, text) => call("task.message", { taskId, text }));
-task.command("finish <taskId>").description("Accept a submitted task").action((taskId) => call("task.finish", { taskId }));
+task.command("message <taskId> <text>").description("Continue a task or ask a follow-up question")
+  .option("--revise", "Return the task for changes and require a new submission")
+  .action((taskId, text, { revise }) => call("task.message", { taskId, text, revise }));
+task.command("finish <taskId>").description("Accept a submitted task")
+  .option("--waiting", "Manually accept an idle task that is waiting to continue")
+  .action((taskId, { waiting }) => call("task.finish", { taskId, fromWaiting: waiting }));
 task.command("permission <taskId> <permissionId> <optionId>").action((taskId, permissionId, optionId) =>
   call("task.permission", { taskId, permissionId, optionId }));
 

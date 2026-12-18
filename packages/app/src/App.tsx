@@ -8,6 +8,7 @@ import { desktopBridge } from "./connectionStorage";
 import { BackgroundDictationStatus } from "./DesktopDictation";
 import { BoardForm, useTaskExecution, type FormName } from "./forms";
 import { TaskAttachments, useTaskAttachments } from "./TaskAttachments";
+import { PluginPanel, usePanelPlugins } from "./PanelPlugins";
 import { ProjectDrawer } from "./ProjectDrawer";
 import { SettingsPanel, useReleaseUpdates } from "./SettingsPanel";
 import { useAndroidAsk } from "./QuickAskTriggers";
@@ -82,6 +83,9 @@ function AskWindow() {
 
 function Workspace() {
   const fleet = useFleet();
+  const plugins = usePanelPlugins(fleet);
+  const [panelKey, setPanelKey] = useState<string>();
+  const selectedPanel = plugins.panels.find(p => p.key === panelKey);
   const { width } = useWindowDimensions();
   const compact = width < 760;
   const denseBoard = !compact && width < 1240;
@@ -113,7 +117,7 @@ function Workspace() {
   const [form, setForm] = useState<FormName>();
   const [pairingLink, setPairingLink] = useState<string>();
   const [asking, setAsking] = useState(false);
-  const [settings, setSettings] = useState<"providers" | "updates" | "ask">();
+  const [settings, setSettings] = useState<"providers" | "updates" | "ask" | "plugins">();
   const [filter, setFilter] = useState("");
   const updates = useReleaseUpdates();
   const openAsk = useCallback(() => {
@@ -208,6 +212,7 @@ function Workspace() {
 
   function changeScope(next?: Scope, taskId?: string) {
     cancelStartupRestore();
+    setPanelKey(undefined);
     saveStartupProject(next);
     setScope(next);
     setFocus(taskId);
@@ -238,9 +243,18 @@ function Workspace() {
         {compact && <SidebarAction icon="close" label="关闭侧边栏" onPress={() => setShowProjects(false)} />}
       </View>
       <Pressable accessibilityRole="button" onPress={() => changeScope()}
-        style={[styles.navItem, !scope && styles.navCurrent]}>
+        style={[styles.navItem, !scope && !selectedPanel && styles.navCurrent]}>
         <ComposerIcon name="board" color="#b7b2ff" /><Text style={styles.navText}>全局看板</Text>
       </Pressable>
+      {!!plugins.panels.length && <ScrollView style={{ maxHeight: "25%", flexGrow: 0 }}>
+        {plugins.panels.map(panel => <Pressable key={panel.key} accessibilityRole="button"
+          accessibilityState={{ selected: selectedPanel?.key === panel.key }}
+          style={[styles.navItem, selectedPanel?.key === panel.key && styles.navCurrent]}
+          onPress={() => { changeScope(); setPanelKey(panel.key); }}>
+          <ComposerIcon name="board" color="#b7b2ff" />
+          <Text numberOfLines={1} style={[styles.navText, { flex: 1 }]}>{panel.title}</Text>
+        </Pressable>)}
+      </ScrollView>}
       <View style={styles.railHeader}>
         <Text style={styles.railLabel}>机器与项目</Text>
         <View style={styles.railActions}>
@@ -322,7 +336,12 @@ function Workspace() {
           mobileActions={{ back: openProjects, ask: openAsk, createTask: () => openForm("task"),
             openTodo: (task) => setSelection({ machine: machine.key, task: task.id }) }} />;
       })}
-      {!currentProjectKey && <>
+      {selectedPanel && plugins.client && plugins.machine && <PluginPanel
+        key={JSON.stringify([selectedPanel.key, selectedPanel.plugin.values, selectedPanel.plugin.manifest?.version])}
+        client={plugins.client} panel={selectedPanel} machine={plugins.machine}
+        configure={() => setSettings("plugins")} open={task => task.stage === "todo"
+          ? setSelection({ machine: "local", task: task.id }) : openChat("local", task)} />}
+      {!currentProjectKey && !selectedPanel && <>
       <View style={[styles.boardHeader, compact && styles.compactBoardHeader]}>
         <View style={{ flex: 1 }}>
           <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, compact && styles.compactTitle]}>
@@ -394,7 +413,7 @@ function Workspace() {
       pairingLink={pairingLink} close={() => { setForm(undefined); setPairingLink(undefined); }} />}
     {asking && <QuickAskDialog fleet={fleet} close={() => setAsking(false)}
       configure={() => { setAsking(false); setSettings("ask"); }} />}
-    {settings && <SettingsPanel key={settings} fleet={fleet} close={() => setSettings(undefined)}
+    {settings && <SettingsPanel key={settings} plugins={plugins} pluginId={selectedPanel?.plugin.id} fleet={fleet} close={() => setSettings(undefined)}
       connect={() => { setSettings(undefined); openForm("relay"); }}
       primaryMachine={scopedMachine?.key} project={scopedProject} updates={updates} initial={settings} />}
   </SafeAreaView>;
@@ -520,6 +539,7 @@ function TaskCard({ item: { task, machine, project }, dense, open, act }: {
     style={({ pressed }) => [styles.card, dense && { padding: 7 }, pressed && { backgroundColor: palette.accentSoft }]}>
     <Text style={styles.cardScope} numberOfLines={1}>{[machine.name, project?.name].filter(Boolean).join(" / ")}</Text>
     <Text style={styles.cardTitle} numberOfLines={2}>{task.title || "未标记任务"}</Text>
+    {task.source && <Text numberOfLines={1} style={styles.providerTag}>{task.source.label} · {task.source.status}</Text>}
     <Text style={styles.cardDescription} numberOfLines={2}>{task.description}</Text>
     {!!task.draftAttachmentCount && <Text style={styles.cardScope}>{task.draftAttachmentCount} 个附件</Text>}
     <View style={styles.cardFooter}>

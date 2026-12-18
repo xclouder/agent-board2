@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { effortChoice, internalTaskProjectId, type ChatAttachment, type Params, type Project, type Results, type Task } from "@agentboard2/protocol";
 import { TaskAttachments, TaskInput, useTaskAttachments } from "./TaskAttachments";
 import type { Machine } from "./useFleet";
 import { desktopBridge } from "./connectionStorage";
+import { cachedProviderModels, loadProviderModels, providerModelSignature } from "./providerModelsCache";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
 import { ProjectPicker, ProjectRow } from "./ProjectPicker";
 import { PairingEditor } from "./PairingEditor";
@@ -38,26 +39,52 @@ export function preferredProvider(machine: Machine) {
 export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, onEdit?: () => void) {
   const providers = machine?.snapshot?.providers.filter(canChat) ?? [];
   const [provider, setProvider] = useState(task?.providerId ?? task?.execution?.providerId);
-  const providerId = providers.find(({ id }) => id === provider)?.id ?? (machine && preferredProvider(machine)?.id);
+  const activeProvider = providers.find(({ id }) => id === provider) ?? (machine && preferredProvider(machine));
+  const providerId = activeProvider?.id;
+  const providerSignature = providerModelSignature(activeProvider);
   const [model, setModel] = useState(task?.selectedOptions?.model ?? task?.execution?.model ?? undefined);
   const [effort, setEffort] = useState(task?.selectedOptions?.effort ?? task?.execution?.effort ?? undefined);
   const [fast, setFast] = useState(task?.selectedOptions?.speed === "priority");
-  const [catalog, setCatalog] = useState<Results["provider.models"]>();
-  const [error, setError] = useState<string>();
-  const [retry, setRetry] = useState(0);
   const supported = machine?.snapshot?.capabilities?.taskSettings;
   const client = machine?.status === "online" && supported ? fleet.clientFor(machine.key) : undefined;
+  const [catalog, setCatalog] = useState<Results["provider.models"] | undefined>(() =>
+    providerId ? cachedProviderModels(client, providerId, providerSignature) : undefined);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string>();
+  const requestId = useRef(0);
+
+  useEffect(() => () => { requestId.current++; }, []);
+
   useEffect(() => {
-    setCatalog(undefined);
+    const seq = ++requestId.current;
     setError(undefined);
-    if (!client || !providerId) return;
-    let cancelled = false;
-    void client.call("provider.models", { providerId }).then(
-      (result) => { if (!cancelled) setCatalog(result); },
-      (failure) => { if (!cancelled) setError(failure.message); },
+    setRefreshing(false);
+    if (!client || !providerId) {
+      setCatalog(undefined);
+      return;
+    }
+    const cached = cachedProviderModels(client, providerId, providerSignature);
+    if (cached) {
+      setCatalog(cached);
+      return;
+    }
+    setCatalog(undefined);
+    void loadProviderModels(client, providerId, { signature: providerSignature }).then(
+      (result) => { if (requestId.current === seq) setCatalog(result); },
+      (failure: unknown) => { if (requestId.current === seq) setError(failure instanceof Error ? failure.message : String(failure)); },
     );
-    return () => { cancelled = true; };
-  }, [client, providerId, retry]);
+  }, [client, providerId, providerSignature]);
+
+  function refreshModels() {
+    if (!client || !providerId || refreshing) return;
+    const seq = ++requestId.current;
+    setError(undefined);
+    setRefreshing(true);
+    void loadProviderModels(client, providerId, { refresh: true, signature: providerSignature }).then(
+      (result) => { if (requestId.current === seq) setCatalog(result); },
+      (failure: unknown) => { if (requestId.current === seq) setError(failure instanceof Error ? failure.message : String(failure)); },
+    ).finally(() => { if (requestId.current === seq) setRefreshing(false); });
+  }
 
   const choices = catalog?.choices ?? [];
   const selected = choices.find(({ id }) => id === model)?.id ??
@@ -81,20 +108,28 @@ export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, o
       onChange={(id) => {
         if (id === providerId) return;
         onEdit?.();
-        setCatalog(undefined);
+        const nextProvider = providers.find((item) => item.id === id);
+        setCatalog(cachedProviderModels(client, id, providerModelSignature(nextProvider)));
         setProvider(id);
         changeModel();
       }} />
     {!providerId ? <Text style={style.hint}>请先启用可用的 Provider</Text>
       : !supported ? <Text style={style.hint}>升级主机后可设置模型、推理强度和 Fast。</Text>
-      : error ? <>
+      : error && !catalog ? <>
         <ErrorText error={error} />
-        <Button onPress={() => setRetry(retry + 1)}>重新加载模型</Button>
+        <Button disabled={refreshing} onPress={refreshModels}>{refreshing ? "正在刷新…" : "重新加载模型"}</Button>
         <Button onPress={() => { setError(undefined); setCatalog({ choices: [] }); }}>使用 Provider 默认模型</Button>
       </>
       : !catalog ? <Text style={style.hint}>正在加载模型…</Text>
-      : !selected ? <Text style={style.hint}>使用 Provider 默认模型</Text> : <>
-        <Text style={style.choiceLabel}>模型</Text>
+      : !selected ? <View style={style.row}>
+        <Text style={style.hint}>使用 Provider 默认模型</Text>
+        <Button kind="ghost" label="刷新模型列表" disabled={refreshing} onPress={refreshModels}>{refreshing ? "刷新中…" : "刷新"}</Button>
+      </View> : <>
+        <View style={style.row}>
+          <Text style={style.choiceLabel}>模型</Text>
+          <Button kind="ghost" label="刷新模型列表" disabled={refreshing} onPress={refreshModels}>{refreshing ? "刷新中…" : "刷新"}</Button>
+        </View>
+        {error && <ErrorText error={error} />}
         <ChoiceList options={choices} selected={selected} onChange={(id) => { if (id !== selected) { onEdit?.(); changeModel(id); } }} />
         {!!intensity && <>
           <Text style={style.choiceLabel}>推理强度</Text>

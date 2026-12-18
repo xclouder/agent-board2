@@ -24,6 +24,20 @@ function agyOptions() {
   ] };
 }
 if (agyCatalog && process.argv.at(-1) === "models") {
+  const counterFile = process.env.FIXTURE_AGY_MODELS_COUNTER;
+  let count = 1;
+  if (counterFile) {
+    try { count = Number(readFileSync(counterFile, "utf8")) + 1; } catch { count = 1; }
+    writeFileSync(counterFile, String(count));
+  }
+  if (process.env.FIXTURE_AGY_MODELS_FAIL_ONCE === "1" && count === 1) {
+    console.error("transient model probe error");
+    process.exit(1);
+  }
+  if (counterFile) {
+    console.log(`gemini-4-neon-v${count}\tGemini 4 Neon v${count}`);
+    process.exit(0);
+  }
   console.log("gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)");
   process.exit(0);
 }

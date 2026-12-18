@@ -12,17 +12,18 @@ export function DesktopChatQuickToolbar({ commands, host, projectId, projectLabe
   commands: Commands; host: BoardClient; projectId: string; projectLabel: string; providers: readonly ProviderInfo[];
 }) {
   const recent = commands.recent;
-  const label = recent ? `运行快捷命令：${recent.label}` : "快捷命令";
+  const runLabel = recent && `运行快捷命令：${recent.label}`;
+  const menuLabel = recent ? "更多快捷命令" : "快捷命令";
   return <div data-chat-quick-toolbar style={{ display: "flex", flexShrink: 0, alignItems: "center",
     border: `1px solid ${palette.edge}`, borderRadius: 6 }}>
     {recent && <button type="button" className="ab2-chat-quick-button" style={{ ...button, padding: "0 6px" }}
-      disabled={!commands.canRun(recent)} aria-label={label} title={recent.preview ?? label} onClick={() => commands.run(recent)}>
+      disabled={!commands.canRun(recent)} aria-label={runLabel} title={recent.preview ?? runLabel} onClick={() => commands.run(recent)}>
       <ComposerIcon name="play" size={13} /><span data-quick-run-label style={{ ...ellipsis, maxWidth: 160 }}>{recent.label}</span>
     </button>}
-    <ComposerPopover label={recent ? "更多快捷命令" : label} hasPopup="dialog" width={480} height={300} preferBelow restoreFocus
-      onOpen={commands.reload} triggerStyle={{ minHeight: 26, paddingHorizontal: 6, borderRadius: 0,
+    <ComposerPopover label={menuLabel} hoverTip={menuLabel} hasPopup="dialog" width={480} height={300} preferBelow restoreFocus
+      onOpen={commands.reload} triggerStyle={{ minHeight: 26, width: 26, justifyContent: "center", borderRadius: 0,
         borderLeftWidth: recent ? 1 : 0, borderLeftColor: palette.edge }}
-      trigger={<ComposerIcon name={recent ? "chevron" : "more"} size={13} />}>
+      trigger={<ComposerIcon name={recent ? "chevron" : "command"} size={recent ? 13 : 16} />}>
       {(close) => <QuickCommandList commands={commands} host={host} projectId={projectId} projectLabel={projectLabel}
         providers={providers} close={close} />}
     </ComposerPopover>

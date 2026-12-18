@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
 import type { ProviderInfo, Results, ResumeSessionSource, Task } from "@agentboard2/protocol";
+import { loadProviderModels } from "./providerModelsCache";
 import { ComposerIcon, ProviderIcon } from "./ComposerIcons";
 import { ComposerPopover } from "./ComposerPopover";
 import { ResumeMenu, ResumeMenuRow } from "./ResumeHistoryControls";
@@ -79,7 +80,7 @@ export function HistoryHandoff({ client, session, title, sourceName, providers, 
     if (!client || !canListModels || !provider) return;
     let live = true;
     setCatalog(undefined);
-    void client.call("provider.models", { providerId: provider }).then(({ choices }) => {
+    void loadProviderModels(client, provider).then(({ choices }) => {
       if (live) setCatalog({ provider, choices });
     }, (err: Error) => { if (live) setModelError(err.message); });
     return () => { live = false; };

@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { effortChoice, surfaceText } from "@agentboard2/protocol";
 import { setImmediate as yieldToDaemon } from "node:timers/promises";
 import type {
-  AgentControls, AgentOption, AgentQuestion, ApprovalContext, ChatAttachment, Conversation, ConversationPage, DictationCleanupProvider, Message, Params, PermissionRequest, ProviderInfo, QueuedMessage, Results, ResumeHistoryDepth, ResumeSessionSource, ServerFrame, Snapshot, Task, TimelineItem,
+  AgentControls, AgentOption, AgentQuestion, ApprovalContext, ChatAttachment, Conversation, ConversationPage, DictationCleanupProvider, Message, Params, PermissionRequest, PluginItem, ProviderInfo, QueuedMessage, Results, ResumeHistoryDepth, ResumeSessionSource, ServerFrame, Snapshot, Task, TimelineItem,
 } from "@agentboard2/protocol";
 import { internalTaskProjectId, acceptedChatPlan, changeDictationTerms, chatOutlineEntries, chatPlanDocumentText, precedingChatPlans, dictationTermsFor, formatWorkspaceReviewNotes, isChatClearCommand, isChatPlanDocument, isCodexCompactionCommand, logicalProjectId } from "@agentboard2/protocol";
 import { chatApprovalModes, createConversationPreview, cursorTerminalSession, fileConversations, findAcpConversationLogs, findCodexConversationLog, findFileConversationLog, isAcpTranscriptProvider, listAcpModels, listAgyModels, listCodexModels,
@@ -179,6 +179,12 @@ export class Board {
   private stopping = false;
   private readonly detection = new Map<string, NonNullable<ProviderInfo["detection"]>>();
   private readonly detecting = new Map<string, symbol>();
+  private readonly modelCatalogs = new Map<string, { signature: string; catalog: Results["provider.models"] }>();
+  private readonly modelQueries = new Map<string, {
+    signature: string;
+    token: symbol;
+    promise: Promise<Results["provider.models"]>;
+  }>();
   private readonly accounts: Accounts;
   readonly antigravity: AntigravityAccount;
   private readonly terminals: TerminalSessions;
@@ -208,7 +214,7 @@ export class Board {
         chatWorkspace: true, chatWorkspaceWrite: true, chatQueueActions: true, chatQueueEditReceipts: true,
         chatRewindReceipts: true, chatForkFromReply: true, chatCompaction: true, chatContextClear: true,
         chatResumeHistory: true, chatResumeScopes: true, chatResumeHostWide: true, chatResumePreview: true, chatResumeSummaries: true, chatResumeDepth: true, chatResumeActions: true, chatMessageOutline: true, chatFindOccurrences: true, chatFindOrdered: true, chatFindProse: true, chatFindFileEdits: true,
-        projectAssociations: true, projectRemoval: true, taskEditing: true, taskSettings: true, taskWorkspace: true, quickAsk: true, dictationVocabulary: true,
+        projectAssociations: true, projectRemoval: true, taskEditing: true, taskSettings: true, taskReviewActions: true, taskWorkspace: true, quickAsk: true, dictationVocabulary: true,
         hostDictation: supportsHostDictation, workspaceDocuments: true, workspaceFileLinks: true, workspaceNativePaths: true, workspaceDownload: true,
         chatImages: true, taskAttachments: true, diagnostics: true, chatWorkers: true, chatLinkPreview: true, chatGitHubLinkPreview: true,
         remoteChatBrowser: this.remoteChatBrowser, remotePortPreview: this.remotePortPreview,
@@ -1109,12 +1115,14 @@ export class Board {
       this.detection.delete(providerId);
       this.detecting.delete(providerId);
     }
+    this.invalidateModelCatalog(providerId);
     this.publishBoard();
     return this.providerInfo(provider);
   }
 
   async detect(providerId?: string): Promise<ProviderInfo[]> {
     const selected = providerId ? [this.provider(providerId)] : [...this.providers.values()];
+    for (const plugin of selected) this.invalidateModelCatalog(plugin.id);
     const detection = Promise.all(selected.map(async (plugin) => {
       const info = this.providerInfo(plugin);
       const request = Symbol();
@@ -1134,10 +1142,67 @@ export class Board {
     return [...this.providers.values()].map((plugin) => this.providerInfo(plugin));
   }
 
-  listModels(providerId: string, peer: AbortSignal) {
-    const listing = this.queryModels(providerId, peer);
+  private modelCatalogSignature(plugin: ProviderPlugin, provider: ProviderInfo): string {
+    const env = this.store.state.providers[plugin.id]?.env ?? {};
+    const sortedEnv = Object.keys(env).sort().map((key) => [key, env[key]]);
+    return JSON.stringify({
+      command: provider.command,
+      args: provider.args,
+      env: sortedEnv,
+      accountId: this.accounts.status(plugin).selected ?? null,
+      antigravityRevision: plugin.id === "antigravity" ? this.antigravity.revision : null,
+    });
+  }
+
+  private invalidateModelCatalog(providerId?: string) {
+    if (providerId) {
+      this.modelCatalogs.delete(providerId);
+      this.modelQueries.delete(providerId);
+      return;
+    }
+    this.modelCatalogs.clear();
+    this.modelQueries.clear();
+  }
+
+  private awaitWithPeer<T>(promise: Promise<T>, peer: AbortSignal): Promise<T> {
+    if (peer.aborted) return Promise.reject(peer.reason);
+    return new Promise<T>((resolvePromise, rejectPromise) => {
+      const onAbort = () => rejectPromise(peer.reason);
+      peer.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (value) => { peer.removeEventListener("abort", onAbort); resolvePromise(value); },
+        (error) => { peer.removeEventListener("abort", onAbort); rejectPromise(error); },
+      );
+    });
+  }
+
+  listModels(providerId: string, peer: AbortSignal, refresh = false): Promise<Results["provider.models"]> {
+    const plugin = this.provider(providerId);
+    const provider = this.providerInfo(plugin);
+    const signature = this.modelCatalogSignature(plugin, provider);
+    if (!refresh) {
+      const cached = this.modelCatalogs.get(providerId);
+      if (cached?.signature === signature) {
+        return peer.aborted ? Promise.reject(peer.reason) : Promise.resolve(cached.catalog);
+      }
+      const active = this.modelQueries.get(providerId);
+      if (active?.signature === signature) return this.awaitWithPeer(active.promise, peer);
+    } else {
+      this.modelCatalogs.delete(providerId);
+    }
+    const token = Symbol();
+    const listing = this.queryModels(plugin, provider).then((catalog) => {
+      if (!this.stopping && this.modelQueries.get(providerId)?.token === token &&
+          this.modelCatalogSignature(plugin, this.providerInfo(plugin)) === signature) {
+        this.modelCatalogs.set(providerId, { signature, catalog });
+      }
+      return catalog;
+    }).finally(() => {
+      if (this.modelQueries.get(providerId)?.token === token) this.modelQueries.delete(providerId);
+    });
+    this.modelQueries.set(providerId, { signature, token, promise: listing });
     this.track(listing.then(() => undefined, () => undefined));
-    return listing;
+    return this.awaitWithPeer(listing, peer);
   }
 
   dictationCleanupProviders() {
@@ -1178,10 +1243,8 @@ export class Board {
     return { providerId, label: provider.name, launch, ...runtime };
   }
 
-  private async queryModels(providerId: string, peer: AbortSignal) {
-    const plugin = this.provider(providerId);
-    const provider = this.providerInfo(plugin);
-    const signal = AbortSignal.any([peer, this.lifetime.signal, AbortSignal.timeout(25_000)]);
+  private async queryModels(plugin: ProviderPlugin, provider: ProviderInfo) {
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(25_000)]);
     signal.throwIfAborted();
     const cwd = await mkdtemp(join(tmpdir(), "agentboard2-models-"));
     try {
@@ -1189,8 +1252,8 @@ export class Board {
       const launch = await this.prepareLaunch(plugin, provider, cwd, accountId);
       signal.throwIfAborted();
       if (plugin.native === "codex") return await listCodexModels(launch, signal);
-      if (providerId === "antigravity") return await listAgyModels(launch, signal);
-      if (plugin.native === "acp") return await listAcpModels(providerId, launch, signal);
+      if (plugin.id === "antigravity") return await listAgyModels(launch, signal);
+      if (plugin.native === "acp") return await listAcpModels(plugin.id, launch, signal);
       throw new Error("此 Provider 没有提供模型检测接口。");
     } finally { await rm(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {}); }
   }
@@ -1225,14 +1288,25 @@ export class Board {
 
   accountStatus({ providerId }: Params<"provider.accounts">) { return this.accounts.status(this.provider(providerId)); }
   accountAdd({ providerId, label }: Params<"provider.account.add">) {
-    return this.withAccountChange(providerId, () =>
-      this.accounts.add(this.provider(providerId), label, this.store.state.providers[providerId]?.env));
+    return this.withAccountChange(providerId, async () => {
+      const status = await this.accounts.add(this.provider(providerId), label, this.store.state.providers[providerId]?.env);
+      this.invalidateModelCatalog(providerId);
+      return status;
+    });
   }
   accountSelect({ providerId, accountId }: Params<"provider.account.select">) {
-    return this.withAccountChange(providerId, () => this.accounts.select(this.provider(providerId), accountId));
+    return this.withAccountChange(providerId, async () => {
+      const status = await this.accounts.select(this.provider(providerId), accountId);
+      this.invalidateModelCatalog(providerId);
+      return status;
+    });
   }
   accountRemove({ providerId, accountId }: Params<"provider.account.remove">) {
-    return this.withAccountChange(providerId, () => this.accounts.remove(this.provider(providerId), accountId));
+    return this.withAccountChange(providerId, async () => {
+      const status = await this.accounts.remove(this.provider(providerId), accountId);
+      this.invalidateModelCatalog(providerId);
+      return status;
+    });
   }
 
   accountRename({ providerId, accountId, label }: Params<"provider.account.rename">) {
@@ -2059,7 +2133,11 @@ export class Board {
   }
 
   renameChat({ taskId, title }: Params<"chat.rename">): Task {
-    const changed = this.change(taskId, (entry) => { entry.task.title = title; entry.autoChatTitle = false; });
+    const changed = this.change(taskId, (entry) => {
+      if (entry.task.source) entry.task.source.customTitle = true;
+      entry.task.title = title;
+      entry.autoChatTitle = false;
+    });
     this.publishTask(taskId);
     return changed.task;
   }
@@ -2269,10 +2347,37 @@ export class Board {
     return { ...conversation, draftAttachments: this.store.draftAttachments(conversation.task) };
   }
 
-  create({ projectId, title = "", description, cwd, execution, attachments }: Params<"task.create">): Task {
+  syncPluginItems(pluginId: string, items: PluginItem[]) {
+    const byKey = new Map(items.map(item => [item.key, item]));
+    const changes = new Map<string, Partial<Task>>();
+    for (const { task } of this.store.state.tasks) {
+      const source = task.source;
+      if (source?.pluginId !== pluginId) continue;
+      const item = byKey.get(source.key);
+      if (!item) continue;
+      const next = {
+        source: { ...source, label: item.label, status: item.status, url: item.url },
+        title: source.customTitle ? task.title : item.title,
+        description: source.customDescription ? task.description : item.description,
+      };
+      if (task.title !== next.title || task.description !== next.description || !isDeepStrictEqual(source, next.source)) {
+        changes.set(task.id, next);
+      }
+    }
+    if (!changes.size) return;
+    this.store.update(state => {
+      for (const { task } of state.tasks) {
+        const change = changes.get(task.id);
+        if (change) Object.assign(task, change);
+      }
+    });
+    this.publishBoard();
+  }
+
+  create({ projectId, title = "", description, cwd, execution, attachments }: Params<"task.create">, source?: Task["source"]): Task {
     const workspace = this.taskWorkspace(projectId, cwd);
     const task: Task = {
-      id: randomUUID(), ...workspace, title, description,
+      id: randomUUID(), ...workspace, title, description, ...(source && { source }),
       ...(attachments?.length && { draftAttachmentCount: attachments.length }),
       execution: execution ?? (projectId ? undefined : null),
       ...(execution && { providerId: execution.providerId, selectedOptions: execution.options }),
@@ -2316,6 +2421,10 @@ export class Board {
     const keepPath = nextProject === task.projectId && nextProject !== internalTaskProjectId && cwd === undefined;
     const workspace = moving ? this.taskWorkspace(nextProject, keepPath ? task.cwd : cwd ?? undefined) : undefined;
     const changed = this.change(taskId, ({ task }) => {
+      if (task.source) {
+        if (title !== undefined && title !== task.title) task.source.customTitle = true;
+        if (description !== task.description) task.source.customDescription = true;
+      }
       task.title = title ?? task.title;
       task.description = description;
       if (attachments) task.draftAttachmentCount = attachments.length || undefined;
@@ -2343,12 +2452,12 @@ export class Board {
     return true;
   }
 
-  send({ taskId, text, attachments }: Params<"task.message">): Task {
+  send({ taskId, text, attachments, revise }: Params<"task.message">): Task {
     const { task } = this.entry(taskId);
     if ((task.stage !== "running" && task.stage !== "review") || !task.providerId) {
       throw new Error("当前阶段无法继续对话");
     }
-    return this.queue(taskId, task.providerId, text, attachments);
+    return this.queue(taskId, task.providerId, text, attachments, { revise });
   }
 
   chatSendStatus({ taskId, messageId }: Params<"chat.send.status">): boolean {
@@ -2361,6 +2470,10 @@ export class Board {
     if (this.hasAcceptedMessage(entry, messageId)) return this.visibleTask(entry);
     const inFlight = this.queueSending.get(`${taskId}/${messageId}`);
     if (inFlight) return inFlight.result;
+    if (intent === "revise" && command) throw new Error("不能用会话命令退回修改");
+    if (intent === "revise" && (entry.task.active || entry.queued?.length)) {
+      throw new Error("请先结束当前回合并处理排队消息，再退回修改");
+    }
     if (command && draft.attachments?.length) throw new Error("使用聊天会话命令前，请先移除附件");
     if (command === "clear") {
       if (!isChatClearCommand(draft.text, draft.attachments)) throw new Error("请单独发送 /clear");
@@ -2393,7 +2506,7 @@ export class Board {
       this.publishTask(taskId);
       return task;
     }
-    return this.queue(taskId, providerId, queued.text, queued.attachments, messageId, false, command, acknowledge);
+    return this.queue(taskId, providerId, queued.text, queued.attachments, { messageId, command, acknowledge, revise: intent === "revise" });
   }
 
   private async clearChatContext(entry: StoredTask, messageId: string): Promise<Task> {
@@ -2570,7 +2683,7 @@ export class Board {
       }
       return this.steerChat(taskId, queued, true);
     }
-    return this.queue(taskId, this.replyProvider(entry.task), queued.text, queued.attachments, queued.id, true, queued.command);
+    return this.queue(taskId, this.replyProvider(entry.task), queued.text, queued.attachments, { messageId: queued.id, dequeue: true, command: queued.command });
   }
 
   resumeQueue(taskId: string) {
@@ -2578,7 +2691,7 @@ export class Board {
     const first = entry.queued?.find(({ heldByClear }) => !heldByClear);
     if (!first || entry.task.active) return this.visibleTask(entry);
     this.assertQueueEditable(taskId, first.id);
-    return this.queue(taskId, this.replyProvider(entry.task), first.text, first.attachments, first.id, true, first.command);
+    return this.queue(taskId, this.replyProvider(entry.task), first.text, first.attachments, { messageId: first.id, dequeue: true, command: first.command });
   }
 
   private queueEditKey(taskId: string, messageId: string) {
@@ -2691,10 +2804,15 @@ export class Board {
     return this.visibleTask(this.entry(taskId));
   }
 
-  finish(taskId: string): Task {
-    const { task } = this.entry(taskId);
-    if (task.kind === "chat" || task.stage !== "review" || task.active) throw new Error("只能验收待审核的任务");
-    if (this.entry(taskId).queued?.length) throw new Error("请先处理队列中的审核反馈");
+  finish({ taskId, fromWaiting }: Params<"task.finish">): Task {
+    const { task, queued, pendingRewind } = this.entry(taskId);
+    if (task.kind === "chat" || task.stage !== (fromWaiting ? "running" : "review") || task.active) {
+      throw new Error(fromWaiting ? "只能手动验收等待继续的任务" : "只能验收待审核的任务");
+    }
+    if (queued?.length) throw new Error("请先处理队列中的审核反馈");
+    if (pendingRewind || this.terminalOpening.has(taskId) || this.terminals.state(taskId)?.active) {
+      throw new Error("请先确认回退或关闭终端再验收");
+    }
     const entry = this.change(taskId, ({ task }) => { task.stage = "done"; });
     this.track(this.closeSession(taskId));
     this.publishTask(taskId);
@@ -2782,11 +2900,15 @@ export class Board {
   }
 
   private queue(taskId: string, target: string | (Params<"task.start"> & { providerId: string }), text: string, attachments: ChatAttachment[] = [],
-    messageId?: string, dequeue = false, command?: QueuedMessage["command"], acknowledge?: (task: Task) => void): Task {
+    { messageId, dequeue, command, acknowledge, revise }: {
+      messageId?: string; dequeue?: boolean; command?: QueuedMessage["command"]; acknowledge?: (task: Task) => void; revise?: boolean;
+    } = {}): Task {
     const providerId = typeof target === "string" ? target : target.providerId;
-    const { task } = this.entry(taskId);
+    const { task, queued, pendingRewind } = this.entry(taskId);
     if (this.stopping || task.active || this.adopting.has(taskId)) throw new Error("任务正在执行");
-    if (this.entry(taskId).pendingRewind) throw new Error("请先确认上一次回退");
+    if (revise && (task.stage !== "review" || queued?.length)) throw new Error("只能退回没有排队消息的待审核任务");
+    const restoreReview = task.stage === "review" && !revise;
+    if (pendingRewind) throw new Error("请先确认上一次回退");
     if (this.terminalOpening.has(taskId) || this.terminals.state(taskId)?.active) throw new Error("请先关闭此会话的终端");
     if (task.nativeConversationPending) throw new Error("请先选择接续的 CLI 会话，或明确开始新的 Chat");
     this.validateWorkspace(task);
@@ -2819,7 +2941,7 @@ export class Board {
       messages.push({ ...message("user", text), ...(messageId && { id: messageId }), ...(attachments.length && { attachments }), command });
     });
     acknowledge?.(entry.task);
-    this.track(this.run(entry, plugin, text, attachments, command));
+    this.track(this.run(entry, plugin, text, attachments, command, restoreReview));
     this.publishTask(taskId);
     return entry.task;
   }
@@ -2846,7 +2968,7 @@ export class Board {
   }
 
   private async run(entry: StoredTask, plugin: ProviderPlugin, input: string, attachments: ChatAttachment[],
-    command?: QueuedMessage["command"]): Promise<void> {
+    command?: QueuedMessage["command"], restoreReview = false): Promise<void> {
     const taskId = entry.task.id;
     const promptId = entry.messages.at(-1)?.id;
     const startedAt = entry.messages.at(-1)?.at;
@@ -2883,6 +3005,7 @@ export class Board {
         /^(?:in_progress|inprogress|running|started|pending)$/iu.test(item.status ?? "");
       return { ...row, nativeTurnId: run.nativeTurnId, ...(interrupted && { timeline: { ...item, status: "interrupted" } }) };
     });
+    let submitted = false;
     let dirtyIndex: number | undefined;
     const recordEnd = (messages: Message[], endedAt: string, failure?: string) => {
       const interrupted = Boolean(run.cancelled);
@@ -3035,8 +3158,8 @@ export class Board {
       if (this.stopping) return;
       const lines = text.trimEnd().split(/\r?\n/u);
       const hasMarker = entry.task.kind !== "chat" && lines.at(-1)?.trim() === marker;
-      const submitted = !run.cancelled && hasMarker;
       const summary = (hasMarker ? lines.slice(0, -1).join("\n") : text).trim();
+      submitted = !run.cancelled && hasMarker && !!summary;
       this.change(taskId, (row) => {
         const { task, messages } = row;
         messages.push(...settledTimeline(Boolean(run.cancelled)));
@@ -3049,7 +3172,7 @@ export class Board {
         recordEnd(messages, endedAt);
         task.active = false;
         if (!run.cancelled && !compact) delete row.sessionContextPending;
-        if (submitted && summary) task.stage = "review";
+        if (submitted || (restoreReview && !run.cancelled && summary)) task.stage = "review";
       });
     } catch (error) {
       run.settling = true;
@@ -3072,7 +3195,8 @@ export class Board {
       this.active.delete(taskId);
       if (!this.stopping) {
         const updated = this.entry(taskId);
-        if (updated.queued?.some(({ heldByClear }) => !heldByClear) && (run.cancelled || updated.task.error || updated.task.stage !== "running")) {
+        // Only a new submission pauses the queue. Follow-up answers reuse the existing review.
+        if (updated.queued?.some(({ heldByClear }) => !heldByClear) && (run.cancelled || updated.task.error || submitted)) {
           this.change(taskId, (row) => { row.queuePaused = true; });
         }
         this.publishTask(taskId, dirtyIndex);

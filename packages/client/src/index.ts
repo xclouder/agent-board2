@@ -264,7 +264,7 @@ export class BoardClient {
     const timeout = method === "quick.ask" || method === "speech.record.finish" || method === "chat.workspace.push" ? 180_000 :
       this.connection.kind !== "direct" && (method === "chat.workspace.download" || method === "chat.image") ? 40_000 :
       method === "chat.browser" ? 30_000 :
-      method === "chat.resume.history" ? 135_000 :
+      method === "chat.resume.history" || method === "plugin.refresh" || method === "plugin.start" ? 135_000 :
       method === "chat.adopt" || method === "chat.history" || method === "chat.resume.workspaces" || method === "chat.resume.nativeSearch" ? 90_000 :
       method.startsWith("chat.resume.handoff") ? 45_000 :
       method === "chat.workspace.commit" || method === "chat.workspace.stage" || method === "chat.workspace.switchBranch" ? 90_000 :

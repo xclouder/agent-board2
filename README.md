@@ -2,6 +2,10 @@
 
 AgentBoard2 在一个桌面看板里管理多台机器上的 Agent 任务。每台机器安装自己的 Provider CLI，daemon 在机器上运行 Agent 并保存任务和会话。
 
+## 面板插件
+
+桌面端在「设置 → 插件管理」添加本地插件目录，填写插件设置并启用。面板入口位于「全局看板」下方。请只启用可信目录，插件的 Node.js 后台代码拥有本机用户权限。详见[面板插件开发与任务同步](PANEL_PLUGINS.md)。
+
 ## 本地运行
 
 使用 Node.js 22.13+ LTS 或 24.3+。在仓库根目录运行以下命令。
@@ -199,7 +203,13 @@ npm run cli -- provider set codex /path/to/provider.json
 npm run cli -- provider detect
 ```
 
-自定义 Provider 模块通过 `settings.json` 的 `plugins` 数组加载。路径可相对于 daemon 数据目录。模块默认导出 `ProviderPlugin`，接口定义见 [Provider SDK](packages/providers/src/index.ts)。任务通过每轮独立的显式提交信号进入待审核，Provider 需要返回最终助手文本才能识别该信号。
+自定义 Provider 模块通过 `settings.json` 的 `plugins` 数组加载。路径可相对于 daemon 数据目录。模块默认导出 `ProviderPlugin`，接口定义见 [Provider SDK](packages/providers/src/index.ts)。首次送审和退回后的再次送审都需要当轮的显式提交信号，Provider 需要返回最终助手文本才能识别该信号。
+
+## 追问与验收
+
+- 在「待审核」任务里直接发送消息即可追问。收到正常回复后，任务会回到「待审核」。
+- 要求修改时，输入反馈后点「退回继续执行」。命令行可用 `task message <taskId> <text> --revise`。
+- 「等待继续」表示当前没有正在执行的回合。确认成果后，清空输入框并处理完排队消息，即可点「手动验收完成」，也可以用 `task finish <taskId> --waiting`。已完成的任务保留会话记录，不能再发送消息。
 
 ## 客户端与 daemon 版本
 

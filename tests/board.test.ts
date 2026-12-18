@@ -2020,6 +2020,75 @@ test("keeps standalone tabs outside the board and preserves a conversation acros
   expect((await after.call("task.get", { taskId: chat.id })).messages.at(-1)?.text).toContain("Continue chat");
 });
 
+test("review questions keep the submission, explicit revisions require resubmission or manual acceptance", async () => {
+  const home = scratch();
+  const daemon = await start({ home });
+  const client = await connect(daemon.connection.direct);
+  expect((await client.call("board.get", {})).capabilities?.taskReviewActions).toBe(true);
+  const { id: projectId } = await client.call("project.add", { path: scratch() });
+  await client.call("provider.set", { providerId: "codex", config: { command: process.execPath, args: [fixture, "codex"] } });
+  const { id: taskId } = await client.call("task.create", { projectId, description: "Submit initial fix" });
+  const manual = { taskId, fromWaiting: true };
+  await expect(client.call("task.finish", manual)).rejects.toThrow();
+  await client.call("task.start", { taskId, providerId: "codex" });
+  await waitTask(client, taskId, "review");
+  await expect(client.call("task.finish", manual)).rejects.toThrow();
+
+  const question = { taskId, messageId: "follow-up", draft: { text: "push到哪儿了？" } };
+  expect(await client.call("chat.send", question)).toMatchObject({ stage: "running", active: true });
+  const answered = await waitTask(client, taskId, "review");
+  expect(answered.messages.at(-1)?.text).toContain(question.draft.text);
+
+  // A follow-up should drain the queue, but a fresh submission still pauses it.
+  await client.call("task.message", { taskId, text: "Permission to check the branch" });
+  const readPermission = async () => (await client.call("task.get", { taskId })).task.permission;
+  await expect.poll(readPermission).toBeDefined();
+  await client.call("chat.send", { taskId, messageId: "new-result", draft: { text: "Submit updated fix" } });
+  await client.call("chat.send", { taskId, messageId: "another-question", draft: { text: "Which branch?" } });
+  await client.call("task.permission", { taskId, permissionId: (await readPermission())!.id, optionId: "accept" });
+  const resubmitted = await waitTask(client, taskId, "review");
+  expect(resubmitted.messages.at(-1)?.text).toContain("Submit updated fix");
+  expect(resubmitted.queuePaused).toBe(true);
+  await expect(client.call("task.finish", { taskId })).rejects.toThrow("队列");
+  await client.call("chat.queue.resume", { taskId });
+  const followUps = await waitTask(client, taskId, "review");
+  expect(followUps.messages.at(-1)?.text).toContain("Which branch?");
+  expect(followUps.queued?.length ?? 0).toBe(0);
+
+  const revision = { taskId, messageId: "revision", draft: { text: "Change the fix" }, intent: "revise" as const };
+  await client.call("chat.send", revision);
+  const waiting = await waitTask(client, taskId, "running");
+  expect(waiting.messages.at(-1)?.turnEnd?.state).toBe("completed");
+  await expect(client.call("task.finish", { taskId })).rejects.toThrow();
+  await expect(client.call("chat.send", { ...revision, messageId: "stale" })).rejects.toThrow();
+  client.close();
+  await daemon.close();
+  const after = await connect((await start({ home })).connection.direct);
+  expect(await after.call("task.finish", manual)).toMatchObject({ stage: "done", active: false });
+  expect((await after.call("task.get", { taskId })).messages).toEqual(waiting.messages);
+  await expect(after.call("task.finish", manual)).rejects.toThrow();
+});
+
+test("stopping a review question leaves it waiting and manual acceptance cannot skip active or queued work", async () => {
+  const client = await connect((await start()).connection.direct);
+  const { id: projectId } = await client.call("project.add", { path: scratch() });
+  await client.call("provider.set", { providerId: "codex", config: { command: process.execPath, args: [fixture, "codex"] } });
+  const chat = await client.call("chat.create", { projectId, providerId: "codex" });
+  await expect(client.call("task.finish", { taskId: chat.id, fromWaiting: true })).rejects.toThrow();
+  const { id: taskId } = await client.call("task.create", { projectId, description: "Submit first result" });
+  await client.call("task.start", { taskId, providerId: "codex" });
+  await waitTask(client, taskId, "review");
+  await client.call("task.message", { taskId, text: "Wait forever" });
+  await expect(client.call("task.finish", { taskId, fromWaiting: true })).rejects.toThrow();
+  await client.call("chat.send", { taskId, messageId: "queued", draft: { text: "What changed?" } });
+  await client.call("task.cancel", { taskId });
+  await waitTask(client, taskId, "running");
+  await expect(client.call("task.finish", { taskId, fromWaiting: true })).rejects.toThrow("队列");
+  await client.call("chat.queue.resume", { taskId });
+  await waitTask(client, taskId, "running");
+  expect((await client.call("task.finish", { taskId, fromWaiting: true })).stage).toBe("done");
+});
+
 test.each(["codex", "antigravity", "cursor", "codebuddy"])("%s supports the complete task and review flow", async (providerId) => {
   const home = scratch();
   const daemon = await start({ home });
@@ -2059,7 +2128,7 @@ test.each(["codex", "antigravity", "cursor", "codebuddy"])("%s supports the comp
   const restarted = await start({ home });
   const after = await connect(restarted.connection.direct);
   expect((await after.call("board.get", {})).host.id).toBe(hostId);
-  await after.call("task.message", { taskId: task.id, text: "Submit revised deliverable" });
+  await after.call("task.message", { taskId: task.id, text: "Submit revised deliverable", revise: true });
   const revised = await waitTask(after, task.id, "review");
   expect(revised.messages.at(-1)?.text).toContain(`${nativeSession}: Submit revised deliverable [restored]`);
   expect(revised.messages.slice(0, review.messages.length)).toEqual(review.messages);
@@ -2083,6 +2152,45 @@ test.each([
   const snapshot = await client.call("board.get", {});
   expect(snapshot.capabilities?.providerModels).toBe(true);
   expect(snapshot.chats).toEqual([]);
+});
+
+test("caches provider.models until refresh or provider configuration changes, and never caches failures", async () => {
+  const daemon = await start();
+  const client = await connect(daemon.connection.direct);
+  const counterFile = join(scratch(), "agy-models.count");
+  await client.call("provider.set", { providerId: "antigravity", config: {
+    command: process.execPath,
+    args: [fixture, "antigravity"],
+    env: { FIXTURE_AGY_MODELS: "1", FIXTURE_AGY_MODELS_COUNTER: counterFile, FIXTURE_AGY_MODELS_FAIL_ONCE: "1" },
+  } });
+
+  await expect(client.call("provider.models", { providerId: "antigravity" })).rejects.toThrow("无法查询 Antigravity 模型");
+  expect(readFileSync(counterFile, "utf8")).toBe("1");
+
+  const [first, concurrent] = await Promise.all([
+    client.call("provider.models", { providerId: "antigravity" }),
+    client.call("provider.models", { providerId: "antigravity" }),
+  ]);
+  expect(first.choices).toEqual([{ id: "gemini-4-neon-v2", label: "Gemini 4 Neon v2" }]);
+  expect(concurrent.choices).toEqual(first.choices);
+  expect(readFileSync(counterFile, "utf8")).toBe("2");
+
+  const cached = await client.call("provider.models", { providerId: "antigravity" });
+  expect(cached.choices).toEqual(first.choices);
+  expect(readFileSync(counterFile, "utf8")).toBe("2");
+
+  const refreshed = await client.call("provider.models", { providerId: "antigravity", refresh: true });
+  expect(refreshed.choices).toEqual([{ id: "gemini-4-neon-v3", label: "Gemini 4 Neon v3" }]);
+  expect(readFileSync(counterFile, "utf8")).toBe("3");
+
+  const cachedAfterRefresh = await client.call("provider.models", { providerId: "antigravity" });
+  expect(cachedAfterRefresh.choices).toEqual(refreshed.choices);
+  expect(readFileSync(counterFile, "utf8")).toBe("3");
+
+  await client.call("provider.environment", { providerId: "antigravity", name: "EXTRA_FLAG", value: "1" });
+  const afterConfigChange = await client.call("provider.models", { providerId: "antigravity" });
+  expect(afterConfigChange.choices).toEqual([{ id: "gemini-4-neon-v4", label: "Gemini 4 Neon v4" }]);
+  expect(readFileSync(counterFile, "utf8")).toBe("4");
 });
 
 test("persists Provider defaults and overrides without exposing secret values or restarting live chats", async () => {

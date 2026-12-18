@@ -5,6 +5,7 @@ import { AppState, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet,
 import { SafeAreaView } from "react-native-safe-area-context";
 import { internalTaskProjectId, type NativeConversation, type Project, type Task } from "@agentboard2/protocol";
 import { reconcileChats, syncDesktopTabs, syncPhoneTabs, type ChatReceipts, type PhoneTabs as Tabs } from "./chatTabSync";
+import { TaskSource } from "./PanelPlugins";
 import { ChatPane } from "./ChatPane";
 import { ChatSplitLanding } from "./ChatSplitLanding";
 import { DesktopChatGroups } from "./DesktopChatGroups";
@@ -558,6 +559,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
             if (!chat) return [];
             const shown = visible && id === group.selected && !selectedTab;
             return <View key={id} style={[styles.chatSurface, !shown && { display: "none" }]}>
+            {chat.source && <TaskSource task={chat} />}
             <ChatPane machine={machine} fleet={fleet} task={chat} desktopGroupActive={focused && shown} visible={shown}
               openSource={(target) => openSource(chat, target)}
               openBrowser={embeddedBrowser ? (url, placement) => openBrowserPage(group.id, url, placement, id) : undefined}

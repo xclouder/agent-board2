@@ -2,6 +2,7 @@ import { useEffect, useState, type CSSProperties } from "react";
 import { Switch, Text, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
 import type { DictationCleanupProvider, DictationCleanupSettings, Params, Results } from "@agentboard2/protocol";
+import { cachedProviderModels, loadProviderModels } from "./providerModelsCache";
 import { ComposerIcon, ProviderIcon } from "./ComposerIcons";
 import { ComposerPopover } from "./ComposerPopover";
 import { SettingsGroup } from "./ProviderSettings";
@@ -148,17 +149,26 @@ function CleanupModelMenu({ client, providers, current, model, choose }: {
   const [active, setActive] = useState(providers.find(({ id }) => id === current)?.id ?? providers[0]?.id);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
-  const [models, setModels] = useState<Results["provider.models"]>();
+  const [models, setModels] = useState<Results["provider.models"] | undefined>(() =>
+    active ? cachedProviderModels(client, active) : undefined);
   const [error, setError] = useState<string>();
   const [refresh, setRefresh] = useState(0);
   const provider = providers.find(({ id }) => id === active);
   useEffect(() => {
     if (!active) return;
+    const force = refresh > 0;
+    const cached = force ? undefined : cachedProviderModels(client, active);
+    if (cached) {
+      setModels(cached);
+      setError(undefined);
+      setLoading(false);
+      return;
+    }
     let mounted = true;
     setLoading(true);
-    setModels(undefined);
+    if (!force) setModels(undefined);
     setError(undefined);
-    void client.call("provider.models", { providerId: active }).then((result) => {
+    void loadProviderModels(client, active, { refresh: force }).then((result) => {
       if (mounted) setModels(result);
     }, (reason: unknown) => {
       if (mounted) setError(reason instanceof Error ? reason.message : String(reason));
@@ -171,7 +181,7 @@ function CleanupModelMenu({ client, providers, current, model, choose }: {
   return <div role="dialog" aria-label="修订模型" style={{ display: "grid", color: palette.ink, fontSize: 13 }}>
     <div role="tablist" aria-label="修订 Provider" style={{ ...menuLine, justifyContent: "flex-start" }}>
       {providers.map(({ id, label }) => <button key={id} type="button" role="tab" aria-label={label} title={label} aria-selected={active === id}
-        onClick={() => { if (id !== active) { setQuery(""); setModels(undefined); setActive(id); } }}
+        onClick={() => { if (id !== active) { setQuery(""); setRefresh(0); setModels(cachedProviderModels(client, id)); setActive(id); } }}
         style={{ ...menuButton, padding: "5px 7px", borderBottom: `2px solid ${active === id ? palette.accent : "transparent"}` }}>
         <ProviderIcon id={id} label={label} />
       </button>)}

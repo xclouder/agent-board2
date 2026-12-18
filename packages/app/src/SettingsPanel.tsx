@@ -3,6 +3,7 @@ import { nativeApplicationVersion } from "expo-application";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions } from "react-native";
 import type { AntigravityChatAccount, AntigravityChatAuth, Project, ProviderAccount, ProviderAccounts, ProviderInfo } from "@agentboard2/protocol";
+import { PluginSettings, type usePanelPlugins } from "./PanelPlugins";
 import { ProjectParentSettings } from "./ProjectPicker";
 import { desktopBridge } from "./connectionStorage";
 import { setChatDiffVisible, setChatLinkPreviews, setChatLinksInApp, setChatMarkNewMessages, setChatScrollOnSend, setChatWorkspaceVisible,
@@ -12,6 +13,7 @@ import { DictationSettings } from "./DictationSetup";
 import { RelaySettings } from "./RelaySettings";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { openProviderLink, ProviderCatalog, SettingMenu, SettingsGroup, ui } from "./ProviderSettings";
+import { invalidateProviderModels } from "./providerModelsCache";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
 import { checkAndroidUpdate, releasePage, type UpdateState } from "./updates";
 import { downloadAndroidApk, installAndroidApk } from "./androidUpdateInstall";
@@ -111,6 +113,7 @@ export function useReleaseUpdates() {
 const pages = [
   { id: "providers", label: "Agents" },
   { id: "projects", label: "项目" },
+  { id: "plugins", label: "插件管理" },
   { id: "accounts", label: "AI Provider 账号" },
   { id: "chat", label: "聊天" },
   { id: "ask", label: "快速问答" },
@@ -120,14 +123,16 @@ const pages = [
   { id: "updates", label: "应用更新" },
 ] as const;
 
-export function SettingsPanel({ fleet, close, primaryMachine, project, updates, connect, initial = "providers" }: {
+export function SettingsPanel({ plugins, pluginId, fleet, close, primaryMachine, project, updates, connect, initial = "providers" }: {
   fleet: Fleet;
   close(): void;
   connect(): void;
   primaryMachine?: string;
   project?: Project;
   updates: ReturnType<typeof useReleaseUpdates>;
-  initial?: "providers" | "updates" | "ask";
+  plugins: ReturnType<typeof usePanelPlugins>;
+  pluginId?: string;
+  initial?: "providers" | "updates" | "ask" | "plugins";
 }) {
   const [section, setSection] = useState<typeof pages[number]["id"]>(initial);
   const [key, setKey] = useState(primaryMachine ?? "");
@@ -144,7 +149,7 @@ export function SettingsPanel({ fleet, close, primaryMachine, project, updates, 
   return <Dialog title="设置" close={close} maxWidth={1020}>
     <View style={[styles.layout, compact && { flexDirection: "column" }]}>
       <View style={[styles.navigation, compact && styles.mobileNavigation]}>
-        {pages.filter(({ id }) => (id !== "voice" || Platform.OS === "web") && (id !== "diagnostics" || Platform.OS === "android"))
+        {pages.filter(({ id }) => (id !== "plugins" || !!desktopBridge) && (id !== "voice" || Platform.OS === "web") && (id !== "diagnostics" || Platform.OS === "android"))
           .map(({ id, label }) => <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: section === id }}
           onPress={() => setSection(id)} style={[styles.navItem, section === id && styles.navSelected]}>
           <Text style={[styles.title, section === id && { color: palette.accent }]}>{label}</Text>
@@ -159,6 +164,7 @@ export function SettingsPanel({ fleet, close, primaryMachine, project, updates, 
         </View>
         {section === "diagnostics" ? <DiagnosticsPanel key={machine?.key} machine={machine} client={machine && fleet.connectedClient(machine.key)} version={installed} /> :
           section === "relay" ? <RelaySettings connect={connect} groups={fleet.relayGroups} /> : section === "updates" ? <UpdateSettings updates={updates} /> :
+          section === "plugins" ? <PluginSettings manager={plugins} initial={pluginId} /> :
           section === "ask" ? <QuickAskSettings fleet={fleet} /> :
           section === "chat" ? <ChatSettings fleet={fleet} /> :
           section === "voice" ? <DictationSettings client={fleet.connectedClient("local")} scope={vocabularyProject} /> : !machine
@@ -330,8 +336,12 @@ function ProviderAccountGroup({ plugin, client, online }: {
     {!shared && <View style={ui.groupRow}>
       <View style={{ flex: 1 }}><Text style={styles.title}>主机默认登录</Text>
         {!accounts?.selected && <Text style={styles.hint}>当前使用</Text>}</View>
-      {accounts?.selected && <Button disabled={disabled} onPress={() => void run(() =>
-        client().call("provider.account.select", { providerId }))}>选择</Button>}
+      {accounts?.selected && <Button disabled={disabled} onPress={() => void run(async () => {
+        const targetClient = client();
+        const next = await targetClient.call("provider.account.select", { providerId });
+        invalidateProviderModels(targetClient, providerId);
+        return next;
+      })}>选择</Button>}
     </View>}
     {accounts?.accounts.map((account) => <View key={account.id} style={ui.groupRow}>
       <View style={{ flex: 1 }}>
@@ -340,7 +350,12 @@ function ProviderAccountGroup({ plugin, client, online }: {
           ({ ready: "已登录", pending: "等待登录", error: "登录未完成" })[account.status]}</Text>
       </View>
       {!shared && accounts.selected !== account.id && <Button disabled={disabled || account.status !== "ready"}
-        onPress={() => void run(() => client().call("provider.account.select", { providerId, accountId: account.id }))}>选择</Button>}
+        onPress={() => void run(async () => {
+          const targetClient = client();
+          const next = await targetClient.call("provider.account.select", { providerId, accountId: account.id });
+          invalidateProviderModels(targetClient, providerId);
+          return next;
+        })}>选择</Button>}
       <SettingMenu label={`${account.label} 操作`} value="···" icon disabled={disabled}
         options={[{ id: "rename", label: "重命名" }, { id: "remove", label: "移除" }]}
         onSelect={(kind) => edit({ kind: kind === "rename" ? "rename" : "remove", account })} />
@@ -362,10 +377,14 @@ function ProviderAccountGroup({ plugin, client, online }: {
       <ErrorText error={error} />
       <View style={[styles.actions, { justifyContent: "flex-end" }]}>
         <Button disabled={busy} onPress={() => { setAction(undefined); setError(undefined); }}>取消</Button>
-        <Button kind="primary" disabled={disabled || (action.kind !== "remove" && !label.trim())} onPress={() => void run(() =>
-          action.kind === "remove" ? client().call("provider.account.remove", { providerId, accountId: action.account.id })
-            : action.kind === "rename" ? client().call("provider.account.rename", { providerId, accountId: action.account.id, label })
-              : client().call("provider.account.add", { providerId, label }))}>{action.kind === "remove" ? "移除" : "保存"}</Button>
+        <Button kind="primary" disabled={disabled || (action.kind !== "remove" && !label.trim())} onPress={() => void run(async () => {
+          const targetClient = client();
+          const next = await (action.kind === "remove" ? targetClient.call("provider.account.remove", { providerId, accountId: action.account.id })
+            : action.kind === "rename" ? targetClient.call("provider.account.rename", { providerId, accountId: action.account.id, label })
+              : targetClient.call("provider.account.add", { providerId, label }));
+          if (action.kind !== "rename") invalidateProviderModels(targetClient, providerId);
+          return next;
+        })}>{action.kind === "remove" ? "移除" : "保存"}</Button>
       </View>
     </Dialog>}
   </SettingsGroup>;
@@ -428,7 +447,9 @@ export function AntigravityAuth({ client, online, initialMethod }: {
       const auth: AntigravityChatAuth = needsCloud
         ? { method, gcpProject: cloud.project, gcpLocation: cloud.location }
         : { method };
-      const next = await client().call("provider.antigravity.configure", { auth, apiKey });
+      const targetClient = client();
+      const next = await targetClient.call("provider.antigravity.configure", { auth, apiKey });
+      invalidateProviderModels(targetClient, "antigravity");
       setMethod(undefined);
       setCloud(undefined);
       setKey("");
@@ -478,7 +499,9 @@ export function AntigravityAuth({ client, online, initialMethod }: {
       </>}
       <View style={styles.actions}>
         {phase === "waiting" && <Button kind="primary" disabled={disabled || !code.trim()} onPress={() => void act(async () => {
-          const next = await client().call("provider.antigravity.answer", { flowId: flow.id!, answer: code.trim() });
+          const targetClient = client();
+          const next = await targetClient.call("provider.antigravity.answer", { flowId: flow.id!, answer: code.trim() });
+          invalidateProviderModels(targetClient, "antigravity");
           setCode("");
           return next;
         })}>提交验证码</Button>}
