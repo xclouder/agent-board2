@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Defs, Path, Pattern, Rect } from "react-native-svg";
 import dagre from "@dagrejs/dagre";
@@ -23,13 +23,18 @@ function layout(needs: number[][], all: boolean) {
   const graph = new dagre.graphlib.Graph().setGraph({
     rankdir: "LR", nodesep: 20, ranksep: 80, marginx: 22, marginy: 24,
   });
-  // The approved plan is topologically ordered. Hide shortcuts already represented
-  // by another path, without changing which reports the captain receives.
-  const ancestors: Set<number>[] = [];
+  // A repair can be inserted after its reviewer. Follow dependencies by ID.
+  const ancestors = needs.map(() => new Set<number>());
+  function visit(i: number, n: number) {
+    if (ancestors[i].has(n)) return;
+    ancestors[i].add(n);
+    for (const next of needs[n]) visit(i, next);
+  }
+  needs.forEach((parents, i) => parents.forEach(n => visit(i, n)));
   let reduced = false;
   needs.forEach((parents, i) => {
     graph.setNode(String(i), { width, height });
-    ancestors.push(new Set(parents.flatMap(n => [n, ...ancestors[n]])));
+
     for (const n of parents) {
       const redundant = parents.some(p => ancestors[p].has(n));
       if (redundant) reduced = true;
@@ -47,11 +52,12 @@ function layout(needs: number[][], all: boolean) {
     const path = curve([{ x: a.x + width / 2, y: a.y }, ...lanes, { x: b.x - width / 2, y: b.y }]);
     return { from, to, path };
   });
-  return { nodes, edges, reduced, w: graph.graph().width!, h: graph.graph().height! };
+  return { nodes, edges, ancestors, reduced, w: graph.graph().width!, h: graph.graph().height! };
 }
 
 const green = "#147755", violet = palette.accent, gray = palette.secondary, amber = "#92540c";
-function state(team: Team["status"] | undefined, member: Team["members"][number], task: Task | undefined, final: boolean) {
+export function nodeState(team: Team["status"] | undefined, member: Team["members"][number], task: Task | undefined, final: boolean) {
+  if (member.removed) return { color: gray, label: "已移除" };
   if (!team) return { color: "#365ca4", label: member.write ? "可写" : "只读" };
   if (member.error || task?.error || (member.taskId && !task)) return { color: palette.danger, label: "需处理" };
   if (task?.stage === "done") return { color: green, label: "已完成" };
@@ -69,20 +75,35 @@ export function TeamGraph({ members, tasks, status, open }: {
   const [all, setAll] = useState(false);
   const [selected, select] = useState<number>();
   const [hover, setHover] = useState<number>();
+  const [collapsed, collapse] = useState(false);
+  useEffect(() => {
+    if (selected === undefined || typeof window === "undefined") return;
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") { select(undefined); setHover(undefined); } };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [selected]);
   const focus = hover ?? selected;
+  const index = selected ?? members.findIndex(m => !m.removed);
+  const detail = members[index];
+  const refs = (items: number[]) => items.map(n => "T" + (n + 1)).join("、") || "无";
   const topology = JSON.stringify(members.map(m => m.needs));
   const data = useMemo(() => layout(JSON.parse(topology), all), [topology, all]);
   const linked = members.map(m => tasks?.find(t => t.id === m.taskId));
-  const states = members.map((m, i) => state(status, m, linked[i], i === members.length - 1));
+  const states = members.map((m, i) => nodeState(status, m, linked[i], i === members.length - 1));
   return <View style={s.frame}>
     <View style={s.header}>
       <Text style={s.heading}>任务依赖</Text>
-      <Text style={s.hint}>{open ? "点击已启动的任务进入会话" : "点击任务查看关联路径"}</Text>
+      <Text style={s.hint}>从左到右解锁，点击节点查看详情</Text>
+      {open && <><Text style={{ color: green }}>● 已提交</Text><Text style={{ color: violet }}>● 执行中</Text>
+        <Text style={{ color: gray }}>● 待执行</Text></>}
+      <Pressable accessibilityRole="button" hitSlop={6} onPress={() => collapse(!collapsed)}>
+        <Text style={s.toggle}>{collapsed ? "展开" : "收起"}</Text>
+      </Pressable>
       {data.reduced && <Pressable accessibilityRole="button" hitSlop={6} onPress={() => setAll(!all)}>
         <Text style={s.toggle}>{all ? "精简连线" : "显示全部连线"}</Text>
       </Pressable>}
     </View>
-    <View style={[s.canvas, { height: Math.min(436, data.h) + 1 }]}>
+    {!collapsed && <><View style={[s.canvas, { height: Math.min(436, data.h) + 1 }]}>
       <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} pointerEvents="none">
         <Defs><Pattern id="teamDots" width="18" height="18" patternUnits="userSpaceOnUse">
           <Circle cx={9} cy={9} r={0.95} fill="#d6dae2" />
@@ -95,7 +116,8 @@ export function TeamGraph({ members, tasks, status, open }: {
           <View style={{ width: data.w, height: data.h }}>
             <Svg width={data.w} height={data.h} pointerEvents="none">
               {data.edges.map(({ from, to, path }) => {
-                const active = from === focus || to === focus;
+                const active = focus !== undefined && (from === focus || to === focus ||
+                  data.ancestors[focus]?.has(to) || data.ancestors[from].has(focus));
                 return <Path key={from + "-" + to} d={path} fill="none" stroke={states[from].color}
                   strokeWidth={active ? 2.8 : 2} opacity={active ? 1 : focus !== undefined ? 0.2 : 0.68} />;
               })}
@@ -105,7 +127,9 @@ export function TeamGraph({ members, tasks, status, open }: {
               const title = m.title.trim() || "未命名";
               return <Pressable key={i} accessibilityRole="button" accessibilityLabel={"节点 " + (i + 1) + " · " + title}
                 accessibilityHint={label} onHoverIn={() => setHover(i)} onHoverOut={() => setHover(undefined)}
-                onPress={() => task && open ? open(task) : select(selected === i ? undefined : i)}
+                onFocus={() => setHover(i)} onBlur={() => setHover(undefined)}
+                accessibilityState={{ selected: selected === i }}
+                onPress={() => select(selected === i ? undefined : i)}
                 style={[s.node, { left: x - width / 2, top: y - height / 2, borderColor: focus === i ? color : color + "42" }]}>
                 <View style={[s.bar, { backgroundColor: color }]} />
                 <View style={s.row}>
@@ -115,8 +139,8 @@ export function TeamGraph({ members, tasks, status, open }: {
                 <Text numberOfLines={2} style={s.title}>{title}</Text>
                 <View style={[s.row, s.footer]}>
                   <View style={s.icon}><ProviderIcon id={m.providerId} label={m.providerId} size={12} /></View>
-                  <Text style={s.provider} numberOfLines={1}>{m.providerId}</Text>
-                  <Text style={s.model} numberOfLines={1}>{m.model || "默认模型"}</Text>
+                  <Text style={s.provider} numberOfLines={1}>{m.role || m.providerId}</Text>
+                  <Text style={s.model} numberOfLines={1}>{task?.selectedOptions?.model || m.model || "默认模型"}</Text>
                 </View>
                 {m.needs.length > 0 && <View style={[s.port, { left: -6, borderColor: color }]} />}
                 {data.edges.some(e => e.from === i) && <View style={[s.port, { right: -6, borderColor: color }]} />}
@@ -126,6 +150,20 @@ export function TeamGraph({ members, tasks, status, open }: {
         </ScrollView>
       </ScrollView>
     </View>
+    {detail && <View style={{ borderTopWidth: 1, borderColor: palette.edge, padding: 15, gap: 7 }}>
+      <View style={s.row}>
+        <Text style={s.id}>T{index + 1}</Text>
+        <Text style={[s.title, { flex: 1 }]}>{detail.title}</Text>
+        <Text style={{ color: states[index].color }}>{states[index].label}</Text>
+        {!!open && linked[index] && <Pressable accessibilityRole="button" hitSlop={6} onPress={() => open(linked[index]!)}>
+          <Text style={s.toggle}>打开节点会话</Text>
+        </Pressable>}
+      </View>
+      <Text style={s.hint}>{detail.role || detail.title} · {detail.providerId} / {linked[index]?.selectedOptions?.model || detail.model || "默认模型"}
+        {"    等待 " + refs(detail.needs.filter(n => !members[n].submitted))}
+        {"    完成后解锁 " + refs(members.flatMap((m, n) => m.needs.includes(index) && !m.removed ? [n] : []))}</Text>
+      <Text style={{ color: palette.secondary, fontSize: 13, lineHeight: 19 }} selectable>{detail.instruction}</Text>
+    </View>}</>}
   </View>;
 }
 

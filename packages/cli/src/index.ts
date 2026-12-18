@@ -4,7 +4,7 @@ import { Command, Option } from "commander";
 import { BoardClient } from "@agentboard2/client";
 import { defaultHome, readConnection, runDaemon } from "@agentboard2/daemon";
 import {
-  createPairingLink, createRelayGroupLink, parsePairingInput, providerConfig, requestRelayGroup,
+  requests, createPairingLink, createRelayGroupLink, parsePairingInput, providerConfig, requestRelayGroup,
   type Method, type Params, type RelayGroupRole, type Results,
 } from "@agentboard2/protocol";
 import { WebSocket } from "ws";
@@ -104,6 +104,19 @@ chat.command("create <projectId> <providerId>").option("--title <title>").option
 chat.command("get <chatId>").action((taskId) => call("task.get", { taskId }));
 chat.command("message <chatId> <text>").action((taskId, text) => call("task.message", { taskId, text }));
 chat.command("stop <chatId>").action((taskId) => call("task.cancel", { taskId }));
+
+const team = program.command("team").description("Manage local agent teams");
+team.command("list").action(() => call("team.list", {}));
+team.command("plan <projectId> <goal>").description("Open a Codex planning session for human approval")
+  .action((projectId, goal) => call("team.plan", { projectId, goal }));
+team.command("start <plan-file>").description("Approve a JSON plan and start scheduling")
+  .action(file => call("team.start", requests["team.start"].parse(JSON.parse(readFileSync(file, "utf8")))));
+team.command("control <id> <action>").option("--task <number>", "One-based task number").option("--text <text>")
+  .option("--member <file>", "New assignment or contract JSON").option("--revision <number>")
+  .action((id, action, options) => call("team.control", requests["team.control"].parse({ id, action, text: options.text,
+    revision: options.revision === undefined ? undefined : Number(options.revision),
+    index: options.task === undefined ? undefined : Number(options.task) - 1,
+    member: options.member ? JSON.parse(readFileSync(options.member, "utf8")) : undefined })));
 
 const task = program.command("task").description("Manage the task lifecycle");
 task.command("add <projectId> <title>")

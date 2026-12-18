@@ -10,6 +10,7 @@ export function record(value: unknown): Record<string, unknown> {
 }
 
 export interface Launch {
+  teamTools?: Array<{ type: "function"; name: string; description: string; inputSchema: unknown }>;
   command: string;
   args: string[];
   env: Record<string, string>;

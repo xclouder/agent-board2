@@ -283,6 +283,13 @@ export async function acpSession(
             sessionId: currentSession,
             prompt: [{ type: "text", text: prompt }, ...attachments.map(attachmentContent)],
           }, 60 * 60_000));
+          const usage = record(result.usage);
+          const { inputTokens, outputTokens, totalTokens, cachedReadTokens } = usage;
+          if (typeof inputTokens === "number" && typeof outputTokens === "number") {
+            runHooks.tokens?.({ input: inputTokens, output: outputTokens,
+              total: typeof totalTokens === "number" ? totalTokens : inputTokens + outputTokens,
+              cached: typeof cachedReadTokens === "number" ? cachedReadTokens : undefined }, "turn");
+          }
           if (result.stopReason === "cancelled") {
             runHooks.interrupted?.();
             return text;

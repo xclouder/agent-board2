@@ -9,6 +9,7 @@ import { BackgroundDictationStatus } from "./DesktopDictation";
 import { BoardForm, useTaskExecution, type FormName } from "./forms";
 import { TaskAttachments, useTaskAttachments } from "./TaskAttachments";
 import { PluginPanel, usePanelPlugins } from "./PanelPlugins";
+import { TeamNavigation, type TeamTarget } from "./teamNavigation";
 import { TeamPanel } from "./TeamPanel";
 import { ProjectDrawer } from "./ProjectDrawer";
 import { SettingsPanel, useReleaseUpdates } from "./SettingsPanel";
@@ -85,6 +86,7 @@ function AskWindow() {
 function Workspace() {
   const fleet = useFleet();
   const plugins = usePanelPlugins(fleet);
+  const [teamTarget, setTeamTarget] = useState<TeamTarget>();
   const [panelKey, setPanelKey] = useState<string>();
   const selectedPanel = plugins.panels.find(p => p.key === panelKey);
   const showTeams = panelKey === "teams" && !!plugins.client && !!plugins.machine?.snapshot;
@@ -250,7 +252,7 @@ function Workspace() {
       </Pressable>
       {plugins.client && <Pressable accessibilityRole="button" accessibilityState={{ selected: showTeams }}
         style={[styles.navItem, showTeams && styles.navCurrent]}
-        onPress={() => { changeScope(); setPanelKey("teams"); }}>
+        onPress={() => { changeScope(); setTeamTarget(undefined); setPanelKey("teams"); }}>
         <ComposerIcon name="board" color="#b7b2ff" /><Text style={styles.navText}>团队协作</Text>
       </Pressable>}
       {!!plugins.panels.length && <ScrollView style={{ maxHeight: "25%", flexGrow: 0 }}>
@@ -305,7 +307,10 @@ function Workspace() {
       </View>
     </View>;
 
-  return <SafeAreaView style={[styles.shell, phoneProject && { backgroundColor: palette.paper }]}>
+  return <TeamNavigation.Provider value={plugins.client ? target => {
+    changeScope(); setTeamTarget(target); setPanelKey("teams");
+  } : undefined}>
+    <SafeAreaView style={[styles.shell, phoneProject && { backgroundColor: palette.paper }]}>
     <StatusBar barStyle="dark-content" />
     {!compact && navigation}
     <View style={styles.main}>
@@ -348,7 +353,7 @@ function Workspace() {
         client={plugins.client} panel={selectedPanel} machine={plugins.machine}
         configure={() => setSettings("plugins")} open={task => task.stage === "todo"
           ? setSelection({ machine: "local", task: task.id }) : openChat("local", task)} />}
-      {showTeams && <TeamPanel client={plugins.client!} snapshot={plugins.machine!.snapshot!}
+      {showTeams && <TeamPanel target={teamTarget} client={plugins.client!} snapshot={plugins.machine!.snapshot!}
         open={task => task.stage === "todo" ? setSelection({ machine: "local", task: task.id }) : openChat("local", task)} />}
       {!currentProjectKey && !selectedPanel && !showTeams && <>
       <View style={[styles.boardHeader, compact && styles.compactBoardHeader]}>
@@ -425,7 +430,7 @@ function Workspace() {
     {settings && <SettingsPanel key={settings} plugins={plugins} pluginId={selectedPanel?.plugin.id} fleet={fleet} close={() => setSettings(undefined)}
       connect={() => { setSettings(undefined); openForm("relay"); }}
       primaryMachine={scopedMachine?.key} project={scopedProject} updates={updates} initial={settings} />}
-  </SafeAreaView>;
+  </SafeAreaView></TeamNavigation.Provider>;
 }
 
 function SidebarProject({ project, selected, open, remove }: {

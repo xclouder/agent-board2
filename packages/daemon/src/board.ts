@@ -161,6 +161,7 @@ interface ActiveRun {
 }
 
 export class Board {
+  teamRuntime?: Pick<import("./teams.js").Teams, "tools" | "invoke">;
   private readonly githubLinkPreviews = new GitHubLinkPreviews();
   private readonly sessions = new Map<string, AgentSession>();
   private readonly sessionAccounts = new Map<string, { id?: string; revision?: number }>();
@@ -2386,12 +2387,19 @@ export class Board {
       stage: "todo", active: false, createdAt, updatedAt: createdAt,
     };
     this.store.update((state) => {
+      let teamSummaryIndex: number | undefined;
       if (teamLink) {
-        const member = state.teams?.find(t => t.id === teamLink.id)?.members[teamLink.index];
+        const team = state.teams?.find(t => t.id === teamLink.id);
+        const member = team?.members[teamLink.index];
         if (!member || member.taskId) throw new Error("团队成员已调度或不存在");
         member.taskId = task.id;
+        task.teamId = teamLink.id;
+        teamSummaryIndex = team!.members.length - 1;
+        if (member.policy === "manual" || (!member.write && member.providerId === "codex")) task.chatApproval = "manual";
+        (team!.events ??= []).push({ at: createdAt, index: teamLink.index,
+          text: "派发至 " + (member.role || member.title) + " · " + member.providerId });
       }
-      state.tasks.push({ task, messages: [], ...(teamLink && { teamId: teamLink.id, accepted: teamLink.received }) });
+      state.tasks.push({ task, messages: [], ...(teamLink && { teamId: teamLink.id, teamSummaryIndex, accepted: teamLink.received }) });
     }, attachments && { taskId: task.id, attachments });
     this.publishBoard();
     return task;
@@ -3060,9 +3068,29 @@ export class Board {
           session.controls?.().options.find(({ id }) => id === "effort")?.current !== "persistent") {
         throw new Error("当前 Codex 模型不支持持续模式，请重新选择推理强度");
       }
+      if (entry.teamId && selected?.effort &&
+          !session.controls?.().options.some(o => ["thought_level", "effort", "reasoning_effort", "reasoning"].includes(o.id) &&
+            o.current === selected.effort)) throw new Error("该模型不支持指定的推理强度");
       const text = await session.run(firstPrompt, {
         command,
+        tokens: (usage, mode) => {
+          if (!entry.teamId || this.active.get(taskId) !== run || this.stopping ||
+              Object.values(usage).some(n => n !== undefined && (!Number.isSafeInteger(n) || n < 0))) return;
+          this.change(taskId, ({ task }) => {
+            const prior = mode === "turn" && task.tokens;
+            task.tokens = !prior ? usage : {
+              input: prior.input + usage.input, output: prior.output + usage.output, total: prior.total + usage.total,
+              cached: prior.cached === undefined || usage.cached === undefined ? undefined : prior.cached + usage.cached,
+            };
+          });
+          this.publishTask(taskId);
+        },
         interrupted: () => { run.cancelled = true; },
+        teamTool: async (name, args) => {
+          if (!this.teamRuntime || run.cancelled || run.settling || this.active.get(taskId) !== run || this.stopping)
+            throw new Error("团队执行轮次已结束");
+          return this.teamRuntime.invoke(taskId, name, args);
+        },
         started: (nativeTurnId) => {
           run.nativeTurnId = nativeTurnId;
           let promptIndex: number | undefined;
@@ -3275,6 +3303,7 @@ export class Board {
         this.copyCodexThread(entry.sessionId, this.accounts.profile(plugin, entry.sessionAccountId), this.accounts.profile(plugin, accountId));
       }
       const launch = await this.prepareLaunch(plugin, provider, entry.task.cwd, accountId);
+      if (entry.teamId) launch.teamTools = this.teamRuntime?.tools(taskId);
       if (entry.task.chatApproval) launch.approval = entry.task.chatApproval;
       let session: AgentSession;
       try {
@@ -3427,6 +3456,20 @@ export class Board {
     void job.catch((error) => {
       console.error("AgentBoard2 task error:", error);
     }).finally(() => this.jobs.delete(job));
+  }
+
+  linkTeam(taskId: string, teamId: string) {
+    this.store.update(state => {
+      state.tasks.find(e => e.task.id === taskId)!.task.teamId = teamId;
+    });
+    this.publishBoard();
+  }
+
+  teamReport(taskId: string, reportId: string, text: string) {
+    const entry = this.entry(taskId);
+    if (entry.messages.some(row => row.id === reportId)) return;
+    this.change(taskId, row => { row.messages.push({ ...message("system", text), id: reportId }); });
+    this.publishTask(taskId);
   }
 
   private change(taskId: string, change: (entry: StoredTask) => void, attachments?: ChatAttachment[]): StoredTask {

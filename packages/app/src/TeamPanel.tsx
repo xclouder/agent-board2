@@ -1,19 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
-import { requests, type Snapshot, type Task, type Team, type TeamMember, type Params } from "@agentboard2/protocol";
+import { teamDraft, requests, type Snapshot, type Task, type Team, type TeamMember, type Params } from "@agentboard2/protocol";
 import { SettingMenu } from "./ProviderSettings";
 import { TeamGraph } from "./TeamGraph";
-import { Button, ErrorText, Field, palette, stageStyle, taskDisplayStage } from "./ui";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { TeamConsole } from "./TeamConsole";
+import { MemberFields, TeamRoute, delivery } from "./TeamEditor";
+import type { TeamTarget } from "./teamNavigation";
+import { Button, ErrorText, Field, palette } from "./ui";
 
-type Props = { client: BoardClient; snapshot: Snapshot; open(task: Task): void };
+type Plan = Params<"team.start">;
+type Props = { target?: TeamTarget; client: BoardClient; snapshot: Snapshot; open(task: Pick<Task, "id" | "projectId"> & Partial<Task>): void };
 const labels = { running: "调度中", paused: "已暂停调度", completed: "已验收", cancelled: "已终止" };
 const reason = (e: unknown) => e instanceof Error ? e.message : String(e);
 
-export function TeamPanel({ client, snapshot, open }: Props) {
+export function TeamPanel({ target, client, snapshot, open }: Props) {
   const [teams, setTeams] = useState<Team[]>([]);
-  const [draft, setDraft] = useState(false);
-  const [selected, select] = useState<string>();
+  const [draft, setDraft] = useState(!!target && !target.id);
+  const [selected, select] = useState<string | undefined>(target?.id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [loadError, setLoadError] = useState<string>();
@@ -21,11 +26,67 @@ export function TeamPanel({ client, snapshot, open }: Props) {
   const team = teams.find(t => t.id === selected) ?? teams[0];
   const providers = snapshot.providers.filter(p => p.enabled).map(p => ({ id: p.id, label: p.name }));
   const projects = snapshot.projects.map(p => ({ id: p.id, label: p.name }));
-  const [projectId, setProject] = useState(projects[0]?.id ?? "");
-  const [providerId, setProvider] = useState(providers.find(p => p.id === "codex")?.id ?? providers[0]?.id ?? "");
-  const [goal, setGoal] = useState("");
+  const [projectId, setProject] = useState(target?.projectId ?? projects[0]?.id ?? "");
+  const [providerId, setProvider] = useState(target?.providerId ?? providers.find(p => p.id === "codex")?.id ?? providers[0]?.id ?? "");
+  const [goal, setGoal] = useState(target?.goal ?? "");
   const [members, setMembers] = useState<TeamMember[]>([]);
-  const [confirm, setConfirm] = useState<string>();
+  const [stage, setStage] = useState<{ id: string; revision?: number }>();
+  const [captainControl, allow] = useState(false);
+  const [name, setName] = useState("");
+  const [executionPrompt, setPrompt] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [profile, setProfile] = useState("");
+  const [templates, setTemplates] = useState<Record<string, Plan>>({});
+  const [captain, configure] = useState<{ model?: string; effort?: string }>({});
+  const [parallel, setParallel] = useState(6);
+  const [repairs, setRepairs] = useState(0);
+  const [advanced, more] = useState(false);
+  const [discard, confirm] = useState(false);
+  const [overview, browse] = useState(false);
+  const [filter, search] = useState("");
+  const [loaded, ready] = useState(false);
+  const [source, setSource] = useState(target?.sourceTaskId);
+  const key = "agentboard2.teams.v1." + snapshot.host.id;
+  const planData = { executionPrompt, goal, projectId, name, members, captain: { providerId, ...captain },
+    maxRepairs: repairs, maxParallel: parallel, sourceTaskId: source };
+  function applyPlan(data: Plan, asTemplate = false) {
+    if (!asTemplate) {
+      setGoal(data.goal); setProject(data.projectId); setName(data.name ?? ""); setSource(data.sourceTaskId);
+    }
+    setPrompt(data.executionPrompt ?? "");
+    setProvider(data.captain.providerId);
+    configure({ model: data.captain.model, effort: data.captain.effort });
+    setParallel(data.maxParallel ?? 6); setRepairs(data.maxRepairs ?? 0); setMembers(data.members);
+  }
+
+  useEffect(() => {
+    let current = true;
+    void AsyncStorage.getItem(key).then(raw => {
+      if (!current) return;
+      const local = JSON.parse(raw || "{}");
+      const saved: Record<string, Plan> = Object.create(null);
+      for (const [k, v] of Object.entries(local.templates ?? {})) {
+        const parsed = requests["team.start"].safeParse(v);
+        if (parsed.success) saved[k] = parsed.data;
+      }
+      setTemplates(saved);
+      if (target?.profile === "delivery") { setMembers(delivery(providerId, goal)); more(true); }
+      else if (target?.profile) {
+        if (saved[target.profile]) applyPlan(saved[target.profile], true);
+        else setError("没有模板 " + target.profile);
+      } else if (!target && local.draft) {
+        applyPlan(teamDraft.parse(local.draft)); setDraft(true);
+      }
+    }).catch(() => setError("无法读取本机团队草稿")).finally(() => { if (current) ready(true); });
+    return () => { current = false; };
+  }, [key]);
+
+  useEffect(() => {
+    if (!loaded || stage || target?.id && !draft) return;
+    void AsyncStorage.setItem(key, JSON.stringify({ templates, draft: goal || members.length ? planData : undefined }))
+      .catch(() => setError("本机草稿保存失败"));
+  }, [loaded, templates, goal, members, captain, projectId, providerId, parallel, repairs, name, source, executionPrompt, key]);
+
   const planning = providerId === "codex" || providerId === "antigravity";
   const creating = draft || !team;
 
@@ -65,142 +126,184 @@ export function TeamPanel({ client, snapshot, open }: Props) {
 
   async function plan() {
     if (providerId !== "codex" && providerId !== "antigravity") return;
-    const answer = await client.call("quick.ask", { providerId, question: [
+    const answer = await client.call("quick.ask", { providerId, model: captain.model, question: [
       '根据目标规划 2 到 6 个独立任务，只输出 JSON 数组，格式 [{"title":"角色","instruction":"明确的工作和交付物","write":false,"needs":[]}]。',
       "needs 为前置任务的从 0 开始的整数下标，只可依赖更早的任务。可并行的任务不要互相依赖。修改文件必须标记 write 为 true。",
+      feedback ? "修订现有计划，保留角色、验收约束和已有分工。原计划：" + JSON.stringify(members) + "。用户反馈：" + feedback : "",
       "不要包含最终汇总，系统将自动追加。目标：" + goal,
     ].join("\n") });
     try {
       const rows = JSON.parse(answer.slice(answer.indexOf("["), answer.lastIndexOf("]") + 1));
       const parsed = requests["team.start"].parse({ projectId, goal, captain: { providerId },
         members: rows.map((m: TeamMember) => ({ title: m.title, instruction: m.instruction,
-          needs: m.needs, write: m.write, providerId })) });
+          needs: m.needs, write: m.write, role: m.role, providerId })) });
       if (parsed.members.some((m, i) => m.needs.some(n => n >= i) || new Set(m.needs).size !== m.needs.length))
         throw new Error();
-      setMembers(parsed.members);
+      setMembers(parsed.members.map(m => {
+        const old = members.find(n => n.title === m.title);
+        return old ? { ...old, instruction: m.instruction, needs: m.needs, write: m.write } : m;
+      }));
+      setFeedback("");
     } catch { throw new Error("规划结果格式无效，请重新生成或手动添加任务"); }
   }
 
+  function editStage(t: Team) {
+    applyPlan({ goal: t.goal, projectId: t.projectId, captain: t.members.at(-1)!,
+      members: t.members.slice(0, -1).map(m => ({ ...m, needs: m.needs.filter(i => !t.members[i].removed)
+        .map(i => t.members.slice(0, i).filter(n => !n.removed).length) })).filter(m => !m.removed) });
+    setStage({ id: t.id, revision: t.revision }); confirm(false);
+    allow(false); setDraft(true);
+  }
+
   async function approve() {
-    const created = await client.call("team.start", { projectId, goal, captain: { providerId }, members });
+    const created = await client.call("team.start", { ...planData, stagedId: stage?.id, revision: stage?.revision, captainControl });
+    setStage(undefined); allow(false);
     revision.current++;
     setTeams(rows => [created, ...rows.filter(t => t.id !== created.id)]);
     select(created.id);
     setDraft(false);
     setMembers([]);
-    setGoal("");
+    setGoal(""); setSource(undefined); setName(""); setPrompt(""); setFeedback(""); confirm(false);
   }
 
-  function control(action: Params<"team.control">["action"], index?: number) {
+  function control(input: Omit<Params<"team.control">, "id">) {
     void run(async () => {
-      const next = await client.call("team.control", { id: team.id, action, index });
+      const next = await client.call("team.control", { id: team.id, revision: team.revision, ...input });
       revision.current++;
-      setConfirm(undefined);
       setTeams(rows => rows.map(t => t.id === next.id ? next : t));
     });
   }
 
-  const count = team?.members.filter(m => m.submitted).length ?? 0;
   return <ScrollView style={{ flex: 1, backgroundColor: palette.canvas }} contentContainerStyle={s.page}>
     <View style={s.row}>
       <Text accessibilityRole="header" style={s.heading}>团队协作</Text>
       <View style={{ flex: 1 }} />
-      {!!teams.length && <SettingMenu label="团队记录" value={creating ? "团队记录" : team.goal.slice(0, 22)}
-        options={teams.map(t => ({ id: t.id, label: labels[t.status] + " · " + t.goal.slice(0, 36) }))}
-        disabled={busy} onSelect={id => { select(id); setDraft(false); setConfirm(undefined); setError(undefined); }} />}
-      {!creating && <Button kind="primary" disabled={busy} onPress={() => { setDraft(true); setError(undefined); }}>新建团队</Button>}
+      {!stage && !!teams.length && <Button onPress={() => browse(!overview)}>{overview ? "返回团队" : "团队控制台"}</Button>}
+      {!stage && !!teams.length && <SettingMenu label="团队记录" value={creating ? "团队记录" : team.goal.slice(0, 22)}
+        options={teams.map(t => ({ id: t.id, label: (t.staged ? "待审批" : labels[t.status]) + " · " + t.goal.slice(0, 36) }))}
+        disabled={busy} onSelect={id => { select(id); setDraft(false); browse(false); setError(undefined); }} />}
+      {!creating && <Button kind="primary" disabled={busy} onPress={() => { setDraft(true); browse(false); setError(undefined); }}>新建团队</Button>}
     </View>
     <ErrorText error={loadError ?? error} />
-    {creating ? <>
+    {overview ? <>
+      <Field label="查找团队" value={filter} onChange={search} placeholder="按名称、项目、目标或成员搜索" />
+      {["活动团队", "已结束", "已归档"].map((section, i) => <View key={i} style={s.card}>
+        <Text style={s.title}>{section}</Text>
+        {teams.filter(t => (t.archived ? 2 : ["running","paused"].includes(t.status) ? 0 : 1) === i)
+          .map(t => ({ t, project: projects.find(p => p.id === t.projectId)?.label }))
+          .filter(({ t, project }) => [project, t.name, t.goal, ...t.members.map(m => m.role || m.title)].join(" ").toLowerCase().includes(filter.toLowerCase()))
+          .map(({ t, project }) => <View key={t.id} style={s.row}>
+            <View style={{ flex: 1 }}>
+              <Text numberOfLines={2} style={s.body}>{t.name || t.goal}</Text>
+              <Text style={s.hint}>{project} · {t.staged ? "待审批" : labels[t.status]} · {t.members.filter(m => m.submitted).length}/{t.members.filter(m => !m.removed).length}
+                {t.createdAt ? " · " + new Date(t.createdAt).toLocaleString() : ""}</Text>
+            </View>
+            <Button onPress={() => { select(t.id); setDraft(false); browse(false); }}>查看团队</Button>
+          </View>)}
+      </View>)}
+    </> : creating ? <>
       <View style={s.card}>
         <Text style={s.title}>团队目标</Text>
         <View style={s.row}>
           <Text style={s.hint}>本机项目</Text>
           <SettingMenu label="本机项目" value={projects.find(p => p.id === projectId)?.label ?? "请先添加项目"}
-            options={projects} disabled={busy || !projects.length} onSelect={setProject} />
+            options={projects} disabled={!!stage || busy || !projects.length} onSelect={id => { setProject(id); setSource(undefined); }} />
           <Text style={s.hint}>负责人</Text>
           <SettingMenu label="负责人" value={providers.find(p => p.id === providerId)?.label ?? "请选择"}
-            options={providers} disabled={busy} onSelect={setProvider} />
+            options={providers} disabled={busy} onSelect={id => { setProvider(id); configure({}); }} />
         </View>
         <Field label="目标与验收要求" value={goal} onChange={setGoal} multiline placeholder="例如：从性能和可靠性两个角度审查最近的提交，列出证据和修复建议" />
-        <Text style={s.hint}>自动规划仅使用目标文本。确认后各成员共享项目目录，写入任务串行启动。只读约束由提示词传达，不提供文件隔离。</Text>
+        <Text style={s.hint}>快速规划使用目标文本，项目会话规划可读取项目。成员共享目录，写入任务串行启动。只读 Codex 使用手动审批，其余 Agent 的只读要求由提示词传达。</Text>
         {!planning && <Text style={s.hint}>自动规划支持 Codex 和 Antigravity，也可手动添加任务。</Text>}
+        {!stage && providerId === "codex" && !members.length && <Button disabled={busy || !goal.trim() || !projectId} onPress={() => run(async () => {
+          const task = await client.call("team.plan", { projectId, goal, model: captain.model });
+          await AsyncStorage.setItem(key, JSON.stringify({ templates }));
+          open(task);
+        })}>在项目会话中规划</Button>}
+        {stage && <Button kind={captainControl ? "primary" : "secondary"} onPress={() => allow(!captainControl)}>
+          {captainControl ? "已允许负责人动态调整只读任务" : "允许负责人动态调整只读任务"}</Button>}
         {!members.length && <Button kind="primary" disabled={busy || !planning || !goal.trim() || !projectId}
           onPress={() => run(plan)}>{busy ? "正在规划…" : "生成协作计划"}</Button>}
+      </View>
+      <View style={s.card}>
+        <View style={s.row}>
+          <Button onPress={() => more(!advanced)}>{advanced ? "收起设置" : "模板与调度设置"}</Button>
+          {!members.length && <Button onPress={() => { setMembers(delivery(providerId, goal)); more(true); }}>质量交付模板</Button>}
+          {!!Object.keys(templates).length && <SettingMenu label="加载模板" value="加载模板"
+            options={Object.keys(templates).map(k => ({ id: k, label: k }))} onSelect={k => applyPlan(templates[k], true)} />}
+        </View>
+        {advanced && <>
+          <Field label="团队名称" value={name} onChange={setName} placeholder="默认使用团队目标" />
+          <Field label="全员执行要求" multiline value={executionPrompt} onChange={setPrompt} placeholder="例如：统一以中文提交，附验证命令和结果" />
+          <Text style={s.hint}>负责人模型</Text>
+          <TeamRoute key={providerId} client={client} member={{ ...captain, providerId }} change={patch => configure(v => ({ ...v, ...patch }))} />
+          <View style={s.row}>
+            <Text style={s.hint}>并行上限</Text>
+            <SettingMenu label="并行上限" value={String(parallel)} options={Array.from({ length: 12 }, (_, i) => ({ id: String(i + 1), label: String(i + 1) }))}
+              onSelect={v => setParallel(Number(v))} />
+            <Text style={s.hint}>自动修复上限</Text>
+            <SettingMenu label="自动修复上限" value={String(repairs)} options={[0,1,2,3,4,5].map(n => ({ id: String(n), label: String(n) }))}
+              onSelect={v => setRepairs(Number(v))} />
+          </View>
+          <Text style={s.hint}>自动修复使用已通过的实现任务权限和范围。验收基于成员上报的证据和文件清单。0 表示仅人工处理。</Text>
+          <Field label="本机模板名称" value={profile} onChange={setProfile} />
+          <View style={s.row}>
+            <Button disabled={!profile.trim() || busy} onPress={() => run(async () => {
+              const parsed = requests["team.start"].parse({ ...planData, goal: "模板", sourceTaskId: undefined });
+              setTemplates({ ...templates, [profile.trim()]: parsed }); setProfile("");
+            })}>保存当前阵容与任务</Button>
+            {Object.hasOwn(templates, profile.trim()) && <Button onPress={() => {
+              const next = { ...templates }; delete next[profile.trim()]; setTemplates(next);
+            }}>删除模板</Button>}
+          </View>
+        </>}
+        {!!members.length && planning && <>
+          <Field label="反馈给负责人" value={feedback} onChange={setFeedback} placeholder="例如：增加性能审查，拆分前端和后端任务" />
+          <Button disabled={busy || !feedback.trim()} onPress={() => run(plan)}>按反馈重新规划</Button>
+        </>}
       </View>
       {!!members.length && <TeamGraph members={[...members, { providerId, title: "负责人汇总",
         instruction: "", write: false, needs: members.map((_, i) => i) }]} />}
       {members.map((m, i) => <View key={i} style={s.card}>
         <View style={s.row}>
           <Text style={s.title}>任务 {i + 1}</Text>
-          <SettingMenu label="执行 Agent" options={providers} value={providers.find(p => p.id === m.providerId)?.label ?? m.providerId}
-            onSelect={id => update(i, { providerId: id, model: undefined })} />
-          <Button kind={m.write ? "primary" : "secondary"} onPress={() => update(i, { write: !m.write })}>{m.write ? "允许写入" : "只读"}</Button>
           <Button kind="ghost" onPress={() => remove(i)}>移除</Button>
         </View>
-        <Field label="角色或任务名" value={m.title} onChange={title => update(i, { title })} />
-        <Field label="职责与交付物" value={m.instruction} multiline onChange={instruction => update(i, { instruction })} />
-        <Field label="模型 ID（可选）" value={m.model ?? ""} placeholder="使用 Agent 默认模型" onChange={v => update(i, { model: v.trim() || undefined })} />
-        {!!i && <View style={s.row}><Text style={s.hint}>等待以下任务提交</Text>
-          {members.slice(0, i).map((prev, n) => <Button key={n} kind={m.needs.includes(n) ? "primary" : "secondary"}
-            onPress={() => update(i, { needs: m.needs.includes(n) ? m.needs.filter(x => x !== n) : [...m.needs, n] })}>
-            {n + 1} · {prev.title.slice(0, 14)}</Button>)}</View>}
+        <MemberFields client={client} snapshot={snapshot} nodes={members.slice(0, i)} member={m} change={patch => update(i, patch)} />
       </View>)}
       <View style={s.row}>
-        <Button disabled={busy || members.length >= 12} onPress={() => setMembers([...members, {
+        <Button disabled={busy || members.length >= 48} onPress={() => setMembers([...members, {
           title: "", instruction: "", providerId, needs: [], write: false,
         }])}>添加任务</Button>
         {!!members.length && <Button kind="primary" disabled={busy || !projectId || !goal.trim() || !providerId ||
           members.some(m => !m.title.trim() || !m.instruction.trim() || !m.providerId)}
           onPress={() => run(approve)}>批准并运行</Button>}
       </View>
+      {!!stage && <Button kind="ghost" disabled={busy} onPress={() => { setStage(undefined); setDraft(false); setMembers([]); setGoal(""); }}>返回审批页</Button>}
+      {(!!members.length || !!stage) && <Button disabled={busy} kind="ghost" onPress={() => {
+        if (!discard) { confirm(true); return; }
+        if (stage) {
+          void run(async () => {
+            await client.call("team.control", { id: stage.id, action: "archive", revision: stage.revision });
+            setStage(undefined); setMembers([]); setGoal(""); setDraft(false); confirm(false);
+          });
+          return;
+        }
+        setMembers([]); setGoal(""); setSource(undefined); setFeedback(""); setName(""); setDraft(false); confirm(false);
+      }}>{discard ? "确认放弃草稿" : "放弃本次计划"}</Button>}
+      <ErrorText error={error} />
       {!!members.length && <Text style={s.hint}>全部成员提交后，负责人将自动汇总并交给你验收。</Text>}
-    </> : <>
-      <View style={s.card}>
-        <Text style={s.hint}>{projects.find(p => p.id === team.projectId)?.label} · {labels[team.status]} · {count} / {team.members.length} 已提交</Text>
-        <Text style={s.title}>{team.goal}</Text>
-        <View style={s.track}><View style={{ width: `${100 * count / team.members.length}%`, height: 6, backgroundColor: palette.accent }} /></View>
-        {["running", "paused"].includes(team.status) && <View style={s.row}>
-          <Button disabled={busy} onPress={() => control(team.status === "paused" ? "resume" : "pause")}>
-            {team.status === "paused" ? "恢复调度" : "暂停后续调度"}</Button>
-          <Button disabled={busy} onPress={() => confirm === team.id ? control("cancel") : setConfirm(team.id)}>
-            {confirm === team.id ? "确认停止所有成员" : "终止团队"}</Button>
-          {confirm === team.id && <Button kind="ghost" onPress={() => setConfirm(undefined)}>返回</Button>}
-        </View>}
+    </> : team.staged ? <View style={s.card}>
+      <Text style={s.title}>等待审批 · {team.goal}</Text>
+      {team.pendingDecision && <Text style={s.hint}>负责人建议放弃本次计划并归档，请确认。</Text>}
+      {team.members.length > 1 && <TeamGraph members={team.members} />}
+      <View style={s.row}>
+        <Button kind="primary" disabled={busy} onPress={() => editStage(team)}>审查和编辑计划</Button>
+        <Button onPress={() => team.captainTaskId && open({ id: team.captainTaskId, projectId: team.projectId })}>返回对话修改</Button>
+        <Button disabled={busy} onPress={() => discard ? control({ action: "archive" }) : confirm(true)}>
+          {discard ? "确认放弃并归档" : "放弃本次计划"}</Button>
       </View>
-      <TeamGraph key={team.id} members={team.members} tasks={snapshot.tasks} status={team.status} open={open} />
-      {!!team.notes?.length && <View style={s.card}>
-        <Text style={s.title}>团队留言</Text>
-        {team.notes.map(n => <View key={n.id} style={{ gap: 4 }}>
-          <Text style={s.hint}>{team.members[n.from].title} → {team.members[n.to].title} · {n.delivered ? "已送达" : "未送达"}</Text>
-          <Text selectable style={s.body}>{n.text}</Text>
-        </View>)}
-      </View>}
-      {team.members.map((m, i) => {
-        const task = snapshot.tasks.find(t => t.id === m.taskId);
-        const failure = m.error ?? task?.error ?? (m.taskId && !task ? "任务不存在" : undefined);
-        const stage = task && stageStyle[taskDisplayStage(task)];
-        const final = i === team.members.length - 1;
-        return <View key={i} style={s.card}>
-          <View style={s.row}>
-            <Text style={s.title}>{i + 1} · {m.title}</Text>
-            <Text style={{ color: failure ? palette.danger : m.submitted ? "#247453" : stage?.color ?? palette.secondary }}>
-              {failure ? "需处理" : task?.permission ? "等待授权" : m.submitted && !final ? "已提交" : stage?.title ??
-                (team.status === "cancelled" ? "已取消" : m.needs.some(n => !team.members[n].submitted) ? "等待依赖" : "等待调度")}
-            </Text>
-          </View>
-          <Text style={s.hint}>{[m.providerId, m.model, m.write ? "写入" : "只读",
-            m.needs.length ? "依赖 " + m.needs.map(n => n + 1).join("、") : "无依赖"].filter(Boolean).join(" · ")}</Text>
-          <Text style={s.body}>{m.instruction}</Text>
-          <ErrorText error={failure} />
-          <View style={s.row}>
-            {task && <Button kind={final ? "primary" : "secondary"} onPress={() => open(task)}>{final ? "查看汇总" : "进入会话"}</Button>}
-            {team.status === "running" && !task?.active && !m.submitted && (failure || task?.stage === "running") &&
-              <Button disabled={busy} onPress={() => control("retry", i)}>重试</Button>}
-          </View>
-        </View>;
-      })}
-    </>}
+    </View> : <TeamConsole key={team.id} client={client} team={team} snapshot={snapshot} open={open} busy={busy} act={control} />}
   </ScrollView>;
 }
 

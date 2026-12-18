@@ -11,6 +11,8 @@ import type { NativeMessage } from "./history.js";
 import type { AgentControls, AgentQuestion, ApprovalContext, ChatAttachment, ChatWorkerResponse, PermissionRequest, ProviderApproval, ProviderInfo, TimelineItem } from "@agentboard2/protocol";
 
 export interface RunHooks {
+  teamTool?(name: string, args: unknown): Promise<unknown>;
+  tokens?(usage: import("@agentboard2/protocol").TokenCounts, mode: "session" | "turn"): void;
   surface?(update: import("@agentboard2/protocol").SurfaceUpdate): void;
   command?: "compact";
   text(text: string, parts?: string[]): void;

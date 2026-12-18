@@ -39,9 +39,27 @@ try {
   await button("批准并运行").click();
   await page.getByText(/3 \/ 3 已提交/u).waitFor();
   await button("查看汇总").waitFor();
+  await page.getByText("80.0%", { exact: true }).waitFor();
+  await button("团队控制台").click();
+  await button("查看团队").first().click();
   await button("节点 3 · 负责人汇总").click();
+  await button("打开节点会话").click();
   await page.getByText(/fixture session .*团队目标：Submit team demo/u).first().waitFor();
-  console.log("Team planning, approval, progress and summary passed");
+  await button("查看团队").first().click();
+  await button("新建团队").click();
+  await page.getByLabel("目标与验收要求").fill("Submit staged");
+  await button("在项目会话中规划").click();
+  await page.getByText(/Draft ready/u).first().waitFor().catch(async error => {
+    console.log((await client.call("team.list", {})).map(t => [t.staged, t.members.length]));
+    console.log((await page.locator("body").innerText()).slice(-900));
+    throw error;
+  });
+  await button("查看团队").first().click();
+  await button("审查和编辑计划").click();
+  assert.equal((await client.call("board.get", {})).tasks.length, 3);
+  await button("批准并运行").click();
+  await page.getByText(/2 \/ 2 已提交/u).waitFor();
+  console.log("Team planning, approval, console, usage, summary and project session passed");
 } finally {
   client?.close();
   if (app) await Promise.race([app.close().catch(() => {}), new Promise(resolve => setTimeout(resolve, 5000))]);

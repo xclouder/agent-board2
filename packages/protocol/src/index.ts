@@ -1,5 +1,6 @@
 import { Buffer } from "buffer";
 import { z } from "zod";
+import { makeTeamTools } from "./team-tools.js";
 export * from "./agent-ui.js";
 export * from "./chat-file-link.js";
 import type { WorkspacePullRequestDiscussionUpdate, WorkspacePullRequestFileView, WorkspacePullRequestFileViews,
@@ -146,7 +147,15 @@ export const pluginContent = z.object({
 export type PluginContent = z.infer<typeof pluginContent>;
 export type PluginItem = PluginContent["items"][number];
 
+export interface TokenCounts {
+  input: number;
+  output: number;
+  cached?: number;
+  total: number;
+}
 export interface Task {
+  teamId?: string;
+  tokens?: TokenCounts;
   source?: Pick<PluginItem, "key" | "label" | "status" | "url"> & {
     pluginId: string; customTitle?: boolean; customDescription?: boolean;
   };
@@ -808,14 +817,30 @@ export const diagnosticReport = z.object({
 });
 export type DiagnosticReport = z.infer<typeof diagnosticReport>;
 
-const teamMember = z.object({
+const route = z.object({ providerId: id, model: id.optional(), effort: id.optional() });
+export const teamMember = route.extend({
+  fallback: route.optional(),
+  policy: z.enum(["inherit", "manual"]).optional(),
+  role: z.string().trim().min(1).max(80).optional(),
+  persona: z.string().trim().max(2000).optional(),
+  pool: z.boolean().optional(),
+  kind: z.enum(["work", "requirements", "implementation", "verification", "review", "repair", "integration"]).optional(),
+  coverage: z.string().trim().max(8000).optional(),
+  acceptance: z.string().trim().max(8000).optional(),
+  scope: z.string().trim().max(2000).optional(),
+  exclude: z.string().trim().max(2000).optional(),
+  verify: z.string().trim().max(2000).optional(),
   title: z.string().trim().min(1).max(80),
   instruction: z.string().trim().min(1).max(4000),
-  providerId: id, model: id.optional(), write: z.boolean(),
+  write: z.boolean(),
   // Zero-based indices in the approved plan, always pointing backwards.
-  needs: z.array(z.number().int().nonnegative()).max(12),
+  needs: z.array(z.number().int().nonnegative()).max(64),
 });
 export type TeamMember = z.infer<typeof teamMember>;
+export const teamTools = makeTeamTools(teamMember);
+export const teamToolSpecs = Object.entries(teamTools).map(([name, spec]) => ({
+  type: "function" as const, name, description: spec.description, inputSchema: z.toJSONSchema(spec.input),
+}));
 export interface TeamNote {
   id: string;
   from: number;
@@ -823,23 +848,66 @@ export interface TeamNote {
   text: string;
   delivered: boolean;
 }
+export type TeamAttempt = { taskId: string; role: string; providerId: string; model?: string; reason: string; at: string };
+export interface TeamNode extends TeamMember {
+  lastUpdate?: string;
+  progress?: string;
+  taskId?: string; error?: string; submitted?: boolean; removed?: boolean; released?: boolean;
+  attempts?: TeamAttempt[]; handoff?: string; round?: number;
+  verdict?: string; evidence?: string; failedReply?: string;
+  tokens?: TokenCounts;
+}
+export interface TeamEvent { previous?: string; at: string; text: string; index?: number }
+export function teamCoverage(goal: string, members: TeamNode[]) {
+  const lines = (s?: string) => s?.split(/\r?\n/).map(x => x.trim()).filter(Boolean) ?? [];
+  const assignments = members.map(m => new Set(m.removed ? [] : lines(m.coverage || m.acceptance)));
+  return [...new Set(lines(goal))].map(item => {
+    const tasks = assignments.flatMap((set, i) => set.has(item) ? [i + 1] : []);
+    return { item, tasks, passed: tasks.length > 0 && tasks.every(n => members[n - 1].verdict === "pass" && members[n - 1].submitted) };
+  });
+}
 export interface Team {
+  executionPrompt?: string;
+  staged?: boolean;
+  captainTaskId?: string;
+  captainControl?: boolean;
+  pendingDecision?: { action: "archive" | "resume"; reason?: string };
+  plannerTokens?: TokenCounts;
   id: string;
   projectId: string;
   goal: string;
   status: "running" | "paused" | "cancelled" | "completed";
-  members: (TeamMember & { taskId?: string; error?: string; submitted?: boolean })[];
+  members: TeamNode[];
+  name?: string;
+  archived?: boolean;
+  createdAt?: string;
+  events?: TeamEvent[];
+  sourceTaskId?: string;
+  revision?: number;
+  maxParallel?: number;
+  maxRepairs?: number;
+  mail?: TeamNote[];
+  frozen?: boolean;
   notes?: TeamNote[];
 }
 
 export const requests = {
   "team.list": z.object({}),
+  "team.plan": z.object({ projectId: id, goal: z.string().trim().min(1).max(8000), model: id.optional() }),
   "team.start": z.object({
+    executionPrompt: z.string().trim().max(2000).optional(),
+    stagedId: id.optional(), revision: z.number().int().nonnegative().optional(), captainControl: z.boolean().optional(),
     projectId: id, goal: z.string().trim().min(1).max(8000),
-    captain: z.object({ providerId: id, model: id.optional() }),
-    members: z.array(teamMember).min(1).max(12),
+    name: z.string().trim().max(100).optional(), captain: route, sourceTaskId: id.optional(),
+    maxParallel: z.number().int().min(1).max(12).optional(),
+    maxRepairs: z.number().int().min(0).max(5).optional(),
+    members: z.array(teamMember).min(1).max(48),
   }),
-  "team.control": z.object({ id, action: z.enum(["pause", "resume", "cancel", "retry"]), index: z.number().int().nonnegative().optional() }),
+  "team.control": z.object({
+    id, action: z.enum(["pause", "resume", "cancel", "retry", "archive", "restore", "halt", "add", "amend", "remove", "assign", "release", "message", "claim", "dismiss"]),
+    index: z.number().int().nonnegative().optional(), member: teamMember.optional(),
+    revision: z.number().int().nonnegative().optional(), text: z.string().trim().min(1).max(4000).optional(),
+  }),
   "plugin.list": z.object({}),
   "plugin.install": z.object({ path: z.string().trim().min(1).max(4096) }),
   "plugin.configure": z.object({ id: pluginKey, enabled: z.boolean().optional(), values: pluginValues.optional() }),
@@ -1088,8 +1156,14 @@ export const requests = {
 } as const;
 
 export type Method = keyof typeof requests;
+export const teamDraft = requests["team.start"].extend({
+  goal: z.string(), projectId: z.string(),
+  members: teamMember.extend({ title: z.string(), instruction: z.string() }).array().max(48),
+});
+
 export type Params<M extends Method> = z.input<(typeof requests)[M]>;
 export interface Results {
+  "team.plan": Task;
   "team.list": Team[];
   "team.start": Team;
   "team.control": Team;

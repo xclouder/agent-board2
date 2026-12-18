@@ -9,6 +9,7 @@ import type { AntigravityChatAuth, ChatAttachment, ChatQuickCommand, Message, Pr
 
 export interface StoredTask {
   teamId?: string;
+  teamSummaryIndex?: number;
   task: Task;
   messages: Message[];
   queued?: QueuedMessage[];

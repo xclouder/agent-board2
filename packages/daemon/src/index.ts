@@ -149,6 +149,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       });
     }
     teams = new Teams(store, board, error => log.error({ err: error }, "Team scheduling failed"));
+    board.teamRuntime = teams;
     const plugins = new PanelPlugins(home, board);
     const dictation = new HostDictation(home);
     const cleanup = new DictationCleanup(home, (id) => board.textTaskTarget(id), () => board.dictationCleanupProviders());
@@ -157,6 +158,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
     const diagnostics = new Diagnostics(home);
     const methods = {
       "team.list": () => teams.list(),
+      "team.plan": (input: unknown) => teams.plan(requests["team.plan"].parse(input)),
       "team.start": (input: unknown) => teams.start(requests["team.start"].parse(input)),
       "team.control": (input: unknown) => teams.control(requests["team.control"].parse(input)),
       "plugin.list": () => plugins.list(),

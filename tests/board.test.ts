@@ -18,6 +18,89 @@ const temp: string[] = [];
 const daemons: Array<Awaited<ReturnType<typeof startDaemon>>> = [];
 const clients: BoardClient[] = [];
 
+test("team planner binds tool identity and requires a current human approval", async () => {
+  const client = await connect((await start()).connection.direct);
+  const path = scratch();
+  const project = await client.call("project.add", { path });
+  const providerId = "codex";
+  await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  const planner = await client.call("team.plan", { projectId: project.id, goal: "Submit staged" });
+  const current = async () => (await client.call("team.list", {}))[0];
+  const chat = await waitTask(client, planner.id, "running");
+  expect(chat.messages.some(m => m.text.includes("Draft ready"))).toBe(true);
+  const draft = await current();
+  expect(draft.staged).toBe(true);
+  expect(draft.members[0].title).toBe("项目检查");
+  expect((await client.call("board.get", {})).tasks).toHaveLength(0);
+  await expect(client.call("team.control", { id: draft.id, action: "resume" })).rejects.toThrow();
+  const approval = { stagedId: draft.id, goal: draft.goal, projectId: project.id,
+    captain: { providerId }, members: draft.members.slice(0, -1), revision: draft.revision };
+  await expect(client.call("team.start", { ...approval, revision: 0 })).rejects.toThrow();
+  await client.call("team.start", approval);
+  await expect(client.call("team.start", approval)).rejects.toThrow();
+  await expect.poll(async () => (await current()).members[1].submitted, { timeout: 15000 }).toBe(true);
+  const team = await current();
+  expect(team.members[0].tokens).toEqual({ total: 1200, input: 1000, output: 200, cached: 800 });
+  expect(JSON.parse(readFileSync(join(path, ".member-tools"), "utf8")).sort()).toEqual([
+    "agent_teams_claim_task", "agent_teams_send_message", "agent_teams_status", "agent_teams_update_task",
+  ]);
+  await client.call("team.control", { id: team.id, action: "archive" });
+  expect((await current()).archived).toBe(true);
+  await expect(client.call("team.control", { id: team.id, action: "retry", index: 0 })).rejects.toThrow();
+});
+
+test("team quality gates replace rejected attempts, run bounded repair and require fresh review", async () => {
+  const client = await connect((await start()).connection.direct);
+  const { id: projectId } = await client.call("project.add", { path: scratch() });
+  const providerId = "codex";
+  await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  const writer = { providerId, title: "Build", instruction: "Implement", write: true, needs: [], kind: "implementation" as const,
+    acceptance: "works", scope: "src", verify: "npm test" };
+  const reader = { ...writer, kind: "review" as const, title: "Review", write: false, needs: [0] };
+  const verifier = { ...reader, kind: "verification" as const, title: "Verify" };
+  const plan = { projectId, goal: "Quality", captain: { providerId },
+    members: [writer, verifier, { ...reader, needs: [1] }], maxRepairs: 1 };
+  await expect(client.call("team.start", { ...plan, members: [{ ...writer, scope: "" }] })).rejects.toThrow();
+  await client.call("team.start", plan);
+  const current = async () => (await client.call("team.list", {}))[0];
+  await expect.poll(async () => (await current()).members.length, { timeout: 12000 }).toBe(6);
+  await expect.poll(async () => !!(await current()).members[5].taskId, { timeout: 20000 }).toBe(true);
+  const { members } = await current();
+  expect(members[2]).toMatchObject({ round: 1, verdict: "pass", needs: [4, 3] });
+  expect(members[2].attempts).toHaveLength(1);
+  expect(members[3]).toMatchObject({ kind: "repair", verdict: "pass" });
+  expect(members[4]).toMatchObject({ kind: "verification", needs: [3], verdict: "pass" });
+});
+
+test("team halt, reassignment and member edits retain old attempts and reject stale mutations", async () => {
+  const client = await connect((await start()).connection.direct);
+  const { id: projectId } = await client.call("project.add", { path: scratch() });
+  const providerId = "codex";
+  await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  const m = { providerId, title: "Read", instruction: "Read", write: false, needs: [] };
+  const { id } = await client.call("team.start", { projectId, goal: "Hold writer", captain: { providerId }, members: [m] });
+  const current = async () => (await client.call("team.list", {}))[0];
+  await expect.poll(async () => !!(await current()).members[0].taskId).toBe(true);
+  const old = (await current()).members[0].taskId!;
+  await client.call("team.control", { id, action: "pause" });
+  const assigned = await client.call("team.control", { id, action: "assign", index: 0, member: { ...m, role: "new" } });
+  expect(assigned.members[0].attempts?.[0].taskId).toBe(old);
+  await expect(client.call("team.control", { id, revision: 0, action: "resume" })).rejects.toThrow();
+  await client.call("team.control", { id, action: "add", member: { ...m, needs: [0] } });
+  await expect(client.call("team.control", { id, action: "remove", index: 0 })).rejects.toThrow();
+  const pooled = await client.call("team.control", { id, action: "release", index: 0 });
+  expect(pooled.members[0]).toMatchObject({ pool: true, released: true });
+  expect(pooled.members[1].needs).toEqual([0]);
+  await client.call("team.control", { id, action: "assign", index: 0, member: m });
+  await client.call("team.control", { id, action: "remove", index: 1 });
+  await client.call("team.control", { id, action: "halt" });
+  await expect(client.call("team.control", { id, action: "resume" })).rejects.toThrow();
+  await client.call("team.control", { id, action: "resume", text: "resume after edit" });
+  await expect.poll(async () => !!(await current()).members[0].taskId).toBe(true);
+  expect((await current()).members[0].taskId).not.toBe(old);
+  await client.call("team.control", { id, action: "cancel" });
+});
+
 test("team scheduling serializes writers while allowing independent reads", async () => {
   const client = await connect((await start()).connection.direct);
   const { id: projectId } = await client.call("project.add", { path: scratch() });

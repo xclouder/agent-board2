@@ -8,6 +8,7 @@ const codex = provider === "codex";
 const wire = codex ? {} : { jsonrpc: "2.0" };
 let sessionId;
 let turnId;
+let teamToolNames = [];
 let turn;
 let permission;
 let goal = null;
@@ -97,7 +98,12 @@ function reply(prompt) {
   const marker = prompt.match(/\[\[AGENTBOARD2_SUBMIT:[a-f0-9]+\]\]/u)?.[0];
   const summary = `fixture session ${sessionId}: ${prompt.split("\n")[0]}`;
   const restored = readFileSync(sessionPath(sessionId), "utf8") === "resumed";
-  const result = prompt.startsWith("团队目标：Mailbox") && prompt.includes("你是成员 1。")
+  const quality = prompt.startsWith("团队目标：Quality") && prompt.includes("交付类型 ");
+  const reject = quality && prompt.includes("交付类型 review") && !prompt.includes("上一轮交接");
+  const result = quality ? "[TEAM_RESULT] " + JSON.stringify({
+    verdict: reject ? "needs_revision" : "pass", checks: [{ pass: true, evidence: "verified" }],
+    paths: [], commands: ["npm test"], findings: reject ? ["missing test"] : [],
+  }) + "\n" + marker : prompt.startsWith("团队目标：Mailbox") && prompt.includes("你是成员 1。")
     ? "[TEAM_WAIT]"
     : prompt.startsWith("团队目标：Mailbox") && prompt.includes("你是成员 2。")
     ? `[TEAM_TO:1] test note\n${marker}`
@@ -108,6 +114,10 @@ function reply(prompt) {
   const middle = Math.floor(result.length / 2);
   const chunks = [result.slice(0, middle), result.slice(middle)];
   if (codex) {
+    if (prompt.startsWith("团队目标：")) {
+      notify("thread/tokenUsage/updated", { threadId: sessionId, turnId,
+        tokenUsage: { total: { totalTokens: 1200, inputTokens: 1000, outputTokens: 200, cachedInputTokens: 800 } } });
+    }
     for (const delta of chunks) notify("item/agentMessage/delta", { threadId: sessionId, turnId, itemId: "message", delta });
     notify("item/completed", { threadId: sessionId, turnId, item: { id: "message", type: "agentMessage", text: result } });
     notify("turn/completed", { threadId: sessionId, turn: { id: turnId, status: "completed" } });
@@ -276,6 +286,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       notify("turn/completed", { threadId: sessionId, turn: { id: turnId, status: "interrupted" } });
       break;
     case "thread/start":
+      teamToolNames = params.dynamicTools?.map(t => t.name) ?? [];
       if (process.env.FIXTURE_RECORD_PERMISSIONS === "1") {
         writeFileSync(join(process.cwd(), ".agentboard-fixture-permissions.json"), JSON.stringify({
           policy: params.approvalPolicy, sandbox: params.sandbox, reviewer: params.approvalsReviewer,
@@ -356,6 +367,16 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (provider === "cursor") writeFileSync(join(process.cwd(), ".agentboard-cursor-prompt"), JSON.stringify({ prompt, model: cursorModel }));
       if (codex) respond(id, { turn: { id: turnId } });
       if (prompt.startsWith("Wait forever")) break;
+      if (prompt.startsWith("你是项目团队的规划负责人") && teamToolNames.includes("agent_teams_create")) {
+        send({ id: "planner", method: "item/tool/call", params: { threadId: sessionId, turnId, callId: "plan-1",
+          tool: "agent_teams_create", arguments: { members: [
+            { title: "项目检查", instruction: "检查实现", needs: [], write: false, providerId: "codex" },
+          ] } } });
+        break;
+      }
+      if (prompt.startsWith("团队目标：Submit staged")) {
+        writeFileSync(".member-tools", JSON.stringify(teamToolNames));
+      }
       if (prompt.startsWith("团队目标：Hold writer") && prompt.includes("你是成员 1。")) break;
       if (process.env.FIXTURE_HOLD_HANDOFF === "1" && prompt.startsWith("请接手此会话")) break;
       if (codex && (prompt.startsWith("Ask UI form") || prompt === "Configure my build" &&
@@ -396,6 +417,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       break;
     }
     default:
+      if (id === "planner") reply(result?.success ? "Draft ready" : "Draft failed");
       if (id === "form" && result?.action === "decline") reply("Text only");
       if (id === "form" && result?.action === "accept") {
         dashboard("update_ui", "build", 100);

@@ -272,6 +272,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         : launch.approval === "manual" ? "read-only" : "workspace-write",
     };
     const response = record(await rpc.request(previousId ? "thread/resume" : "thread/start", {
+      ...(!previousId && launch.teamTools?.length && { dynamicTools: launch.teamTools }),
       ...(previousId && { threadId: previousId, excludeTurns: true }),
       cwd: launch.cwd,
       ...approval,
@@ -586,7 +587,10 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
           }
           if (method === "thread/tokenUsage/updated") {
             const tokens = record(params.tokenUsage);
-            const used = record(tokens.total).totalTokens;
+            const { totalTokens: used, inputTokens: input, outputTokens: output, cachedInputTokens: cached } = record(tokens.total);
+            if (typeof input === "number" && typeof output === "number" && typeof used === "number") {
+              hooks.tokens?.({ input, output, total: used, cached: typeof cached === "number" ? cached : undefined }, "session");
+            }
             if (typeof used === "number" && typeof tokens.modelContextWindow === "number") {
               controls.context = { used, total: tokens.modelContextWindow };
               hooks.controls?.(controls);
@@ -652,6 +656,15 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
             const current = turnId ?? await boundTurn.promise;
             if (!current || params.turnId !== current || activeTurn !== current) {
               throw new Error("此请求不属于当前可交互的主会话轮次");
+            }
+          }
+          if (method === "item/tool/call" && params.threadId === id && typeof params.turnId === "string" &&
+              typeof params.tool === "string" && hooks.teamTool && launch.teamTools?.some(t => t.name === params.tool)) {
+            try {
+              const answer = await hooks.teamTool(params.tool, params.arguments);
+              return { success: true, contentItems: [{ type: "inputText", text: JSON.stringify(answer) }] };
+            } catch (error) {
+              return { success: false, contentItems: [{ type: "inputText", text: error instanceof Error ? error.message : String(error) }] };
             }
           }
           if (declineForm(method, params)) return { action: "decline", content: null, _meta: null };
