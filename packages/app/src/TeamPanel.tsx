@@ -3,36 +3,12 @@ import { ScrollView, StyleSheet, Text, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
 import { requests, type Snapshot, type Task, type Team, type TeamMember, type Params } from "@agentboard2/protocol";
 import { SettingMenu } from "./ProviderSettings";
-import { Graph } from "./FlowChart";
-import { layoutFlowChart } from "./flowChartLayout";
+import { TeamGraph } from "./TeamGraph";
 import { Button, ErrorText, Field, palette, stageStyle, taskDisplayStage } from "./ui";
 
 type Props = { client: BoardClient; snapshot: Snapshot; open(task: Task): void };
 const labels = { running: "调度中", paused: "已暂停调度", completed: "已验收", cancelled: "已终止" };
 const reason = (e: unknown) => e instanceof Error ? e.message : String(e);
-
-function Dependencies({ members, tasks, open }: {
-  members: Team["members"]; tasks?: Task[]; open?(task: Task): void;
-}) {
-  const linked = members.map(m => tasks?.find(t => t.id === m.taskId));
-  const data = layoutFlowChart({
-    component: "FlowChart", label: "任务依赖", direction: "LR",
-    nodes: members.map((m, i) => ({
-      id: String(i), label: (i + 1) + " · " + (m.title.trim().slice(0, 14) || "未命名"),
-      kind: m.submitted ? "end" : linked[i]?.active ? "start" : "process",
-    })),
-    edges: members.flatMap((m, i) => m.needs.map(n => ({ from: String(n), to: String(i) }))),
-  });
-  return <View style={s.card}>
-    <Text style={s.title}>任务依赖</Text>
-    <View style={{ height: Math.min(360, data.height + 56) }}>
-      <Graph data={data} scale={1} label="任务依赖" onNode={open && (id => {
-        const task = linked[Number(id)];
-        if (task) open(task);
-      })} />
-    </View>
-  </View>;
-}
 
 export function TeamPanel({ client, snapshot, open }: Props) {
   const [teams, setTeams] = useState<Team[]>([]);
@@ -152,7 +128,7 @@ export function TeamPanel({ client, snapshot, open }: Props) {
         {!members.length && <Button kind="primary" disabled={busy || !planning || !goal.trim() || !projectId}
           onPress={() => run(plan)}>{busy ? "正在规划…" : "生成协作计划"}</Button>}
       </View>
-      {!!members.length && <Dependencies members={[...members, { providerId, title: "负责人汇总",
+      {!!members.length && <TeamGraph members={[...members, { providerId, title: "负责人汇总",
         instruction: "", write: false, needs: members.map((_, i) => i) }]} />}
       {members.map((m, i) => <View key={i} style={s.card}>
         <View style={s.row}>
@@ -192,7 +168,7 @@ export function TeamPanel({ client, snapshot, open }: Props) {
           {confirm === team.id && <Button kind="ghost" onPress={() => setConfirm(undefined)}>返回</Button>}
         </View>}
       </View>
-      <Dependencies key={team.id} members={team.members} tasks={snapshot.tasks} open={open} />
+      <TeamGraph key={team.id} members={team.members} tasks={snapshot.tasks} status={team.status} open={open} />
       {!!team.notes?.length && <View style={s.card}>
         <Text style={s.title}>团队留言</Text>
         {team.notes.map(n => <View key={n.id} style={{ gap: 4 }}>
