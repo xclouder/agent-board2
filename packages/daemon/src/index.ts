@@ -157,6 +157,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
 
     const diagnostics = new Diagnostics(home);
     const methods = {
+      "team.library": () => board.library.list(),
+      "team.manage": (input: unknown) => board.library.manage(requests["team.manage"].parse(input)),
+      "team.previewRole": (input: unknown) => board.library.preview(requests["team.previewRole"].parse(input)),
+      "team.roleTask": (input: unknown) => board.createRoleTask(requests["team.roleTask"].parse(input)),
       "team.list": () => teams.list(),
       "team.plan": (input: unknown) => teams.plan(requests["team.plan"].parse(input)),
       "team.start": (input: unknown) => teams.start(requests["team.start"].parse(input)),

@@ -1,3 +1,4 @@
+import { LibraryService, rolePrompt } from "./library.js";
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
@@ -161,7 +162,8 @@ interface ActiveRun {
 }
 
 export class Board {
-  teamRuntime?: Pick<import("./teams.js").Teams, "tools" | "invoke">;
+  readonly library: LibraryService;
+  teamRuntime?: Pick<import("./teams.js").Teams, "tools" | "invoke" | "mainTasks">;
   private readonly githubLinkPreviews = new GitHubLinkPreviews();
   private readonly sessions = new Map<string, AgentSession>();
   private readonly sessionAccounts = new Map<string, { id?: string; revision?: number }>();
@@ -199,6 +201,7 @@ export class Board {
     private readonly remoteChatBrowser = false,
     private readonly remotePortPreview = false,
   ) {
+    this.library = new LibraryService(home, store);
     this.accounts = new Accounts(home, store);
     this.antigravity = new AntigravityAccount(store, home);
     this.terminals = new TerminalSessions((id) => this.publishTask(id));
@@ -209,6 +212,7 @@ export class Board {
     const entries = this.store.state.tasks.filter(({ task }) => !this.store.state.removedProjectIds?.includes(task.projectId));
     return {
       host: this.host,
+      ...(this.store.state.teams?.length && { teamTasks:this.teamRuntime?.mainTasks() }),
       chatSendStatus: true,
       capabilities: { providerDetection: true, providerSettings: true, providerModels: true, chatProviderSwitch: true,
         chatContextCopy: true, chatQuickCommands: true, chatQuickCommandToolbar: true,
@@ -2375,8 +2379,18 @@ export class Board {
     this.publishBoard();
   }
 
+  refreshTeams() { this.publishBoard(); }
+
+  createRoleTask({ roleId, projectId, title, description }: Params<"team.roleTask">) {
+    const lock = this.library.lock(roleId,projectId);
+    const { providerId, model, effort } = lock.role;
+    if (!this.providerInfo(this.provider(providerId)).enabled) throw new Error("角色执行器未启用");
+    return this.create({ projectId, title:title || description.slice(0,70), description,
+      execution:{ providerId, options:model ? {model,effort} : undefined } }, undefined, undefined, lock);
+  }
+
   create({ projectId, title = "", description, cwd, execution, attachments }: Params<"task.create">, source?: Task["source"],
-    teamLink?: { id: string; index: number; received: string[] }): Task {
+    teamLink?: { id: string; index: number; received: string[] }, roleLock?: import("@agentboard2/protocol").RoleLock): Task {
     const workspace = this.taskWorkspace(projectId, cwd);
     const createdAt = now();
     const task: Task = {
@@ -2399,7 +2413,11 @@ export class Board {
         (team!.events ??= []).push({ at: createdAt, index: teamLink.index,
           text: "派发至 " + (member.role || member.title) + " · " + member.providerId });
       }
-      state.tasks.push({ task, messages: [], ...(teamLink && { teamId: teamLink.id, teamSummaryIndex, accepted: teamLink.received }) });
+      if (roleLock) {
+        task.roleLabel = roleLock.role.name;
+        if (roleLock.role.manual) task.chatApproval = "manual";
+      }
+      state.tasks.push({ task, messages: [], roleLock, ...(teamLink && { teamId: teamLink.id, teamSummaryIndex, accepted: teamLink.received }) });
     }, attachments && { taskId: task.id, attachments });
     this.publishBoard();
     return task;
@@ -2409,9 +2427,11 @@ export class Board {
     const { taskId } = input;
     const { task } = this.entry(taskId);
     if (task.stage !== "todo") throw new Error("只能启动待办任务");
+    if (task.roleLabel && input.providerId && input.providerId !== task.providerId) throw new Error("请使用角色指定的执行器");
     const providerId = input.providerId ?? task.providerId ?? task.execution?.providerId;
     if (!providerId) throw new Error("请先完成执行设置");
     const saved = task.execution;
+    if (task.roleLabel && !input.providerId && saved?.options) input = { ...input,options:saved.options };
     if (!input.providerId && saved && !saved.options && (saved.model !== undefined || saved.effort !== undefined)) {
       if (saved.model === undefined || saved.effort === undefined) throw new Error("请先完成执行设置");
       const { model, effort } = saved;
@@ -2431,6 +2451,8 @@ export class Board {
     if (task.kind === "chat") throw new Error("此操作仅支持看板任务");
     if (this.taskWorking(task)) throw new Error("请先结束当前执行");
     if (title === "" && task.stage !== "todo") throw new Error("请输入任务标记");
+    if (task.roleLabel && (projectId !== undefined && projectId !== task.projectId || cwd ||
+        execution !== undefined && execution?.providerId !== task.providerId)) throw new Error("角色任务已锁定工程和执行器");
     const moving = projectId !== undefined || cwd !== undefined;
     if (task.stage !== "todo" && attachments) throw new Error("仅待办任务可修改附件");
     if (task.stage !== "todo" && (moving || execution !== undefined)) throw new Error("仅待办任务可修改执行设置");
@@ -3071,7 +3093,8 @@ export class Board {
       if (entry.teamId && selected?.effort &&
           !session.controls?.().options.some(o => ["thought_level", "effort", "reasoning_effort", "reasoning"].includes(o.id) &&
             o.current === selected.effort)) throw new Error("该模型不支持指定的推理强度");
-      const text = await session.run(firstPrompt, {
+      const roleContext = entry.roleLock && !compact ? rolePrompt(this.home,entry.roleLock) : "";
+      const text = await session.run(roleContext ? roleContext + "\n\n" + firstPrompt : firstPrompt, {
         command,
         tokens: (usage, mode) => {
           if (!entry.teamId || this.active.get(taskId) !== run || this.stopping ||
@@ -3303,6 +3326,10 @@ export class Board {
         this.copyCodexThread(entry.sessionId, this.accounts.profile(plugin, entry.sessionAccountId), this.accounts.profile(plugin, accountId));
       }
       const launch = await this.prepareLaunch(plugin, provider, entry.task.cwd, accountId);
+      if (entry.roleLock && entry.roleLock.role.mode !== "inherit") {
+        if (plugin.id !== "codex") throw new Error("该执行器不支持角色 MCP 隔离");
+        launch.roleMcp = { mode:entry.roleLock.role.mode, servers:entry.roleLock.servers };
+      }
       if (entry.teamId) launch.teamTools = this.teamRuntime?.tools(taskId);
       if (entry.task.chatApproval) launch.approval = entry.task.chatApproval;
       let session: AgentSession;

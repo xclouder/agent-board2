@@ -2673,3 +2673,71 @@ test("supports a separately configured provider module and recovers interrupted 
   await after.call("task.message", { taskId: interrupted.id, text: "Submit recovered result" });
   await waitTask(after, interrupted.id, "review");
 });
+
+test("team library pins Git packages, migrates roles and keeps running objectives independent", async () => {
+  const client = await connect((await start()).connection.direct);
+  const project = await client.call("project.add",{path:scratch()});
+  const providerId="codex";
+  await client.call("provider.set",{providerId,config:{command:process.execPath,args:[fixture,providerId]}});
+  const location=scratch();
+  const git = (...args:string[])=>execFileSync("git",args,{cwd:location,stdio:"pipe"});
+  git("init","-b","main");
+  const publish=(version:string)=>{
+    writeFileSync(join(location,"SKILL.md"),"# Example "+version);
+    writeFileSync(join(location,"skill.json"),JSON.stringify({name:"@test/demo",version}));
+    git("add",".");
+    git("-c","user.name=test","-c","user.email=test@example.org","commit","-m",version);
+  };
+  publish("1.0.0");
+  let db=await client.call("team.library",{});
+  const change=async (change:import("@agentboard2/protocol").Params<"team.manage">["change"])=>{
+    db=await client.call("team.manage",{change,revision:db.revision});
+  };
+  await change({op:"sync",source:{kind:"git",scope:"test",location}});
+  expect(db.releases).toEqual([]);
+  const name="@test/demo";
+  const select=()=>change({op:"select",sourceId:db.sources[0].id,name,digest:db.sources[0].packages[0].digest});
+  await select();
+  await change({op:"role",role:{name:"Developer",providerId,persona:"Be precise",manual:true,
+    skills:[{name,range:"^1.0.0",optional:false}],mode:"inherit",servers:[]}});
+  const role=db.roles[0];
+  const task=await client.call("team.roleTask",{roleId:role.id,projectId:project.id,title:"Read",description:"read"});
+  expect(task.roleLabel).toBe("Developer");
+  const member={roleId:role.id,role:role.name,providerId,title:"Check",instruction:"read",needs:[],write:false};
+  await change({op:"roster",roster:{name:"QA",members:[member],captain:{providerId},maxParallel:2,maxRepairs:0}});
+  await expect(change({op:"deleteRole",id:role.id})).rejects.toThrow();
+  const roster=db.rosters[0];
+  const {id}=await client.call("team.start",{...roster,rosterId:roster.id,projectId:project.id,goal:"Review",taskTitle:"Login"});
+  expect((await client.call("board.get",{})).teamTasks?.[0]).toMatchObject({teamId:id,title:"Login",teamMain:{label:"QA",total:2}});
+  publish("2.0.0");
+  await change({op:"sync",source:db.sources[0]});
+  expect(db.releases[0].version).toBe("1.0.0");
+  await select();
+  expect(db.releases[0].version).toBe("2.0.0");
+  expect((await client.call("team.previewRole",{role})).packages[0].version).toBe("1.0.0");
+  await expect(change({op:"remove",name})).rejects.toThrow();
+  await change({op:"remove",name,force:true});
+  await expect(client.call("team.previewRole",{role})).rejects.toThrow();
+  await change({op:"clean"});
+  await client.call("task.start",{taskId:task.id});
+  const result=await waitTask(client,task.id,"running");
+  expect(result.messages.some(m=>m.text.includes("当前专业角色：Developer"))).toBe(true);
+  await client.call("team.control",{id,action:"cancel"});
+},30000);
+
+test("team library detects local changes, missing dependencies, and conflicting MCP aliases", async () => {
+  const client=await connect((await start()).connection.direct);
+  const location=scratch();
+  writeFileSync(join(location,"SKILL.md"),"---\nname: demo\n---\n# Example");
+  writeFileSync(join(location,"mcp.yaml"),"name: android\ncommand: node\nargs: [test.js]");
+  const db=await client.call("team.manage",{revision:0,change:{op:"sync",source:{scope:"sample",kind:"local",location}}});
+  const src=db.sources[0];
+  expect(src.packages).toHaveLength(2);
+  const pkg=src.packages.find(p=>p.kind==="skill")!;
+  writeFileSync(join(location,"SKILL.md"),"# Updated");
+  await expect(client.call("team.manage",{revision:1,change:{op:"select",sourceId:src.id,name:pkg.name,digest:pkg.digest}})).rejects.toThrow();
+  const server={name:"@sample/android",alias:"logs",tools:[]};
+  const role={name:"QA",providerId:"codex",persona:"",manual:true,skills:[{name:"@sample/demo",range:"latest",optional:true}],mode:"only" as const,servers:[]};
+  expect((await client.call("team.previewRole",{role})).warnings).toHaveLength(1);
+  await expect(client.call("team.manage",{revision:1,change:{op:"role",role:{...role,servers:[server,server]}}})).rejects.toThrow();
+});

@@ -1,3 +1,4 @@
+import { mcpOverrides, verifyMcp } from "./role-mcp.js";
 import { open, realpath } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -256,7 +257,7 @@ export function withAgentForm(launch: Launch): Launch {
 }
 
 export async function codexSession(launch: Launch, previousId?: string, signal?: AbortSignal): Promise<AgentSession> {
-  const configured = withAgentForm(launch);
+  const configured = launch.roleMcp?.mode === "only" ? launch : withAgentForm(launch);
   const hasAgentUI = configured !== launch;
   let replyMode: keyof typeof replyGuidance = "auto";
   const declineForm = (method: string, params: Record<string, unknown>) =>
@@ -272,6 +273,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         : launch.approval === "manual" ? "read-only" : "workspace-write",
     };
     const response = record(await rpc.request(previousId ? "thread/resume" : "thread/start", {
+      ...await mcpOverrides(launch,rpc),
       ...(!previousId && launch.teamTools?.length && { dynamicTools: launch.teamTools }),
       ...(previousId && { threadId: previousId, excludeTurns: true }),
       cwd: launch.cwd,
@@ -280,6 +282,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
     const thread = record(response.thread);
     const id = thread.id;
     if (typeof id !== "string" || !id) throw new Error("Codex thread ID was missing");
+    await verifyMcp(launch,rpc,id);
     const workers = new CodexWorkers(id);
     const background = (method: string, params: Record<string, unknown>) => workers.observe(method, params);
     const backgroundRequest = async (method: string, params: Record<string, unknown>, requestId: string | number) => {

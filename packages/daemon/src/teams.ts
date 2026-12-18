@@ -99,6 +99,29 @@ export class Teams {
     return { ...team, notes: this.notes(team), members, plannerTokens };
   }
 
+  // One board card per user objective. Child tasks remain addressable for conversations.
+  mainTasks(): import("@agentboard2/protocol").Task[] {
+    return (this.store.state.teams ?? []).flatMap(t => {
+      if (t.archived || t.status === "cancelled" || this.store.state.removedProjectIds?.includes(t.projectId)) return [];
+      const nodes = t.members.filter(n => !n.removed);
+      const rows = nodes.map(n => this.entry(n));
+      const tasks = rows.flatMap(r => r ? [r.task] : []);
+      const done = nodes.filter(n => this.result(n)).length;
+      const last = tasks.find(task => task.id === nodes.at(-1)?.taskId);
+      const issue = t.staged ? "待批准" : t.status === "paused" ? "调度已暂停" :
+        tasks.some(task => task.permission) ? "等待授权" :
+        nodes.some((n,i) => n.error || n.taskId && !rows[i] || n.released && n.pool) || tasks.some(task => task.error) ? "需要处理" :
+        tasks.some(task => task.stage === "running" && !task.active) ? "等待继续" : undefined;
+      const createdAt = t.createdAt ?? tasks[0]?.createdAt ?? new Date(0).toISOString();
+      const updatedAt = [createdAt,t.events?.at(-1)?.at ?? "",...tasks.map(task => task.updatedAt)].sort().at(-1)!;
+      const stage = t.staged ? "todo" : t.status === "completed" ? "done" : last?.stage === "review" ? "review" : "running";
+      return [{ id:"objective-" + t.id, teamId:t.id, projectId:t.projectId, cwd:"",
+        title:t.taskTitle || t.goal, description:t.goal, createdAt, updatedAt, stage, active:stage === "running" && !issue,
+        teamMain:{ label:t.rosterId ? t.name || "常驻团队" : t.name ? "临时团队 · " + t.name : "临时团队",
+          done, total:nodes.length, issue } }];
+    });
+  }
+
   list(): Team[] {
     return (this.store.state.teams ?? []).map(t => this.view(t));
   }
@@ -145,6 +168,7 @@ export class Teams {
     const { team, index, captain } = actor;
     const { id, staged } = team;
     const fields = teamTools[name].input.parse(args) as { task?: number; text?: string; member?: TeamMember; members?: TeamMember[] };
+    if (fields.member?.roleId || fields.members?.some(m => m.roleId)) throw new Error("只有用户可以绑定本机角色");
     const target = (fields.task ?? 0) - 1;
     const node = team.members[target];
     const op = name.slice("agent_teams_".length);
@@ -215,13 +239,21 @@ export class Teams {
     return "团队已更新";
   }
 
-  start({ executionPrompt, stagedId, revision, captainControl, projectId, goal, members, captain, name, maxParallel, maxRepairs, sourceTaskId }: Params<"team.start">) {
+  start({ rosterId, taskTitle, executionPrompt, stagedId, revision, captainControl, projectId, goal, members, captain, name, maxParallel, maxRepairs, sourceTaskId }: Params<"team.start">) {
     const snapshot = this.board.snapshot();
     if (!snapshot.projects.some(p => p.id === projectId)) throw new Error("请选择有效项目");
     if (sourceTaskId) {
       if (this.board.conversation(sourceTaskId).task.projectId !== projectId) throw new Error("来源会话与项目不一致");
       if (this.store.state.teams?.some(t => t.sourceTaskId === sourceTaskId && ["running", "paused"].includes(t.status)))
         throw new Error("该会话已有活动团队");
+    }
+    const roster = this.store.state.library?.rosters.find(r => r.id === rosterId);
+    if (rosterId && !roster) throw new Error("常驻团队已移除");
+    if (roster) name = roster.name;
+    const locks = this.board.library.plan(members,projectId);
+    for (const member of members) {
+      const lock = locks.find(l => l.role.id === member.roleId);
+      if (lock && lock.role.providerId !== member.providerId) throw new Error("角色执行器已变更，请重新绑定");
     }
     const plan = [...members, {
       ...captain, title: "负责人汇总", write: false, needs: members.map((_, i) => i),
@@ -233,27 +265,34 @@ export class Teams {
       if (!draft.staged || draft.archived || draft.status !== "paused" || draft.projectId !== projectId || draft.revision !== revision)
         throw new Error("计划已更新或已批准，请重新打开草稿");
       if (draft.captainTaskId && this.board.conversation(draft.captainTaskId).task.active) throw new Error("请等待负责人完成本轮规划");
-      this.mutate(stagedId, t => {
+      this.mutate(stagedId, (t, state) => {
+        (state.teamLocks ??= {})[t.id] = locks;
+        Object.assign(t,{ rosterId,taskTitle });
         Object.assign(t, { goal, name, members: plan, staged: false, status: "running", maxParallel, maxRepairs, captainControl, executionPrompt });
         logEvent(t, "用户批准团队计划");
       });
       return this.get(stagedId);
     }
-    const team: Team = { id: randomUUID(), projectId, goal, members: plan, status: "running", revision: 0,
+    const team: Team = { id: randomUUID(), rosterId, taskTitle, projectId, goal, members: plan, status: "running", revision: 0,
       createdAt: new Date().toISOString(), name, executionPrompt, sourceTaskId, maxParallel: maxParallel ?? 6, maxRepairs: maxRepairs ?? 0 };
     logEvent(team, "批准计划，开始调度");
-    this.store.update(state => (state.teams ??= []).unshift(team));
+    this.store.update(state => {
+      (state.teamLocks ??= {})[team.id] = locks;
+      (state.teams ??= []).unshift(team);
+    });
+    if (!sourceTaskId) this.board.refreshTeams();
     if (sourceTaskId) this.board.linkTeam(sourceTaskId, team.id);
     this.schedule();
     return team;
   }
 
-  private mutate(id: string, fn: (team: Team) => void) {
+  private mutate(id: string, fn: (team: Team, state: import("./store.js").State) => void) {
     this.store.update(state => {
       const team = state.teams!.find(t => t.id === id)!;
-      fn(team);
+      fn(team,state);
       team.revision = (team.revision ?? 0) + 1;
     });
+    this.board.refreshTeams();
     this.schedule();
   }
 
@@ -290,7 +329,11 @@ export class Teams {
         throw new Error("请等待当前回合、队列和写入任务结束");
       this.board.send({ taskId: entry.task.id, text: text || "请继续原团队任务，核对已有进度后提交结果。" });
       this.mutate(id, t => logEvent(t, "继续原会话", index));
-    } else this.mutate(id, t => {
+    } else this.mutate(id, (t, state) => {
+      if (input.member?.roleId && ["claim","assign","amend","add"].includes(action)) {
+        const locks = (state.teamLocks ??= {})[id] ??= [];
+        if (!locks.some(l => l.role.id === input.member!.roleId)) locks.push(this.board.library.lock(input.member.roleId,t.projectId));
+      }
       const m = index === undefined ? undefined : t.members[index];
       const summary = t.members[last];
       if (action === "dismiss") {
@@ -329,6 +372,7 @@ export class Teams {
           if (current && current.task.active) stop.push(current.task.id);
           this.detach(n, "移除成员");
           delete n.role;
+          delete n.roleId;
           delete n.persona;
           n.pool = true;
           logEvent(t, "移除成员 " + (role || m.title) + "，任务退回共享池", i);
@@ -369,7 +413,7 @@ export class Teams {
         } else {
           if (!input.member) throw new Error("缺少新任务设置");
           const next = action === "amend" ? input.member : {
-            ...m, providerId: input.member.providerId, role: input.member.role, persona: input.member.persona,
+            ...m, roleId: input.member.roleId, providerId: input.member.providerId, role: input.member.role, persona: input.member.persona,
             model: input.member.model, effort: input.member.effort, pool: false,
           };
           this.validate(next, index, t);
@@ -581,7 +625,7 @@ export class Teams {
           if (available) {
             this.mutate(team.id, t => {
               delete t.members[index].released;
-              Object.assign(t.members[index], { role: available.role, providerId: available.providerId,
+              Object.assign(t.members[index], { roleId: available.roleId, role: available.role, providerId: available.providerId,
                 model: available.model, effort: available.effort, persona: available.persona, pool: false });
               logEvent(t, available.role + " 从共享池领取任务", index);
             });
@@ -590,6 +634,8 @@ export class Teams {
           if (member.released || team.members.some(n => n.role && !n.pool && !n.removed && !n.released && (!member.write || n.write))) continue;
         }
         const options = member.model ? { model: member.model, effort: member.effort } : undefined;
+        const lock = member.roleId ? this.store.state.teamLocks?.[team.id]?.find(l => l.role.id === member.roleId) : undefined;
+        if (member.roleId && !lock) throw new Error("角色快照缺失，请重新转派");
         const task = entry ? entry.task : this.board.create({
           projectId: team.projectId, title: "团队 · " + member.title,
           description: [
@@ -609,7 +655,7 @@ export class Teams {
               "\n" + results[n]!.slice(0, 4800) + (results[n]!.length > 4800 ? "\n[报告已截断]" : "")),
           ].filter(Boolean).join("\n\n"),
           execution: { providerId: member.providerId, options },
-        }, undefined, { id: team.id, index, received: inbox.map(n => n.id) });
+        }, undefined, { id: team.id, index, received: inbox.map(n => n.id) }, lock);
         attemptId = task.id;
         // An interrupted dispatch can leave a linked todo. Never launch a user-edited replacement.
         if (task.projectId !== team.projectId || task.providerId !== member.providerId ||

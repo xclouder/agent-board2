@@ -1,0 +1,678 @@
+import { useContext, useEffect, useState } from "react";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
+import type { BoardClient } from "@agentboard2/client";
+import type { Artifact, Catalog, Params, RoleConfig, Snapshot, SourceConfig } from "@agentboard2/protocol";
+import { TeamNavigation } from "./teamNavigation";
+import { SettingMenu } from "./ProviderSettings";
+import { TeamRoute } from "./TeamEditor";
+import { desktopBridge } from "./connectionStorage";
+import { Button, ErrorText, Field, palette as p } from "./ui";
+
+type Change = Params<"team.manage">["change"];
+type Props = { client: BoardClient; snapshot: Snapshot; section: string };
+type Editor = Props & { db: Catalog; projectId: string; busy: boolean; save(c: Change, after?: () => void): void };
+const problem = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const size = (n: number) => (n / 1048576).toFixed(2) + " MB";
+const kinds = { local: "本地目录", git: "Git 仓库", codex: "Codex 全局", project: "当前工程" };
+const modes = { inherit: "继承执行器", only: "仅指定服务", extend: "继承并添加" };
+const owners = (db: Catalog, name: string) =>
+  db.roles.filter((r) => [...r.skills, ...r.servers].some((v) => v.name === name));
+const identity = (pkg: Artifact) => pkg.version + " · " + pkg.digest.slice(0, 8);
+
+export function LibraryPanel(props: Props) {
+  const { client, snapshot, section } = props;
+  const [db, set] = useState<Catalog>();
+  const [busy, wait] = useState(false);
+  const [error, fail] = useState("");
+  const [tab, select] = useState("sources");
+  const [projectId, project] = useState(snapshot.projects[0]?.id ?? "");
+  const [query, search] = useState("");
+  const [role, edit] = useState<RoleConfig>();
+  const navigate = useContext(TeamNavigation);
+  async function run(change?: Change, after?: () => void) {
+    if (busy) return;
+    wait(true);
+    fail("");
+    try {
+      set(
+        change
+          ? await client.call("team.manage", { revision: db!.revision, change })
+          : await client.call("team.library", {}),
+      );
+      after?.();
+    } catch (e) {
+      fail(problem(e));
+    } finally {
+      wait(false);
+    }
+  }
+  useEffect(() => {
+    void run();
+  }, [client]);
+  const args = { ...props, db: db!, busy, projectId, save: run };
+  const title = section === "roles" ? "角色管理" : section === "rosters" ? "团队管理" : "能力管理";
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: p.canvas }} contentContainerStyle={s.page}>
+      <View style={s.row}>
+        <Text style={[s.heading, s.flex]}>{title}</Text>
+        <SettingMenu
+          label="当前工程"
+          options={snapshot.projects.map((v) => ({ id: v.id, label: v.name }))}
+          disabled={!snapshot.projects.length}
+          value={snapshot.projects.find((v) => v.id === projectId)?.name || "未选择工程"}
+          onSelect={project}
+        />
+        <Button disabled={busy} onPress={() => run()}>
+          {busy ? "处理中…" : "刷新"}
+        </Button>
+        {section === "roles" && !role && (
+          <Button
+            kind="primary"
+            onPress={() =>
+              edit({
+                name: "",
+                providerId:
+                  snapshot.providers.find((v) => v.enabled && v.id === "codex")?.id ||
+                  snapshot.providers.find((v) => v.enabled)?.id ||
+                  "",
+                persona: "",
+                manual: true,
+                skills: [],
+                mode: "inherit",
+                servers: [],
+              })
+            }
+          >
+            ＋ 新建角色
+          </Button>
+        )}
+        {section === "rosters" && (
+          <Button kind="primary" onPress={() => navigate?.({ projectId, manage: true })}>
+            ＋ 新建常驻团队
+          </Button>
+        )}
+      </View>
+      <ErrorText error={error} />
+      {db &&
+        (section === "roles" ? (
+          role ? (
+            <RoleEditor {...args} role={role} edit={edit} />
+          ) : (
+            <>
+              <Text style={s.hint}>同一个角色可独立执行任务，也可以加入多个团队。修改只影响后续执行。</Text>
+              {!db.roles.length && <Text style={s.card}>暂无角色。创建角色后可绑定专业技能、模型和 MCP 连接。</Text>}
+              {db.roles.map((r) => (
+                <View key={r.id} style={s.card}>
+                  <View style={s.row}>
+                    <Text style={[s.title, s.flex]}>{r.name}</Text>
+                    <Text style={s.tag}>
+                      {r.providerId} · {r.model || "默认模型"}
+                    </Text>
+                    <Button onPress={() => edit(r)}>编辑角色</Button>
+                  </View>
+                  {!!r.persona && (
+                    <Text numberOfLines={3} style={s.body}>
+                      {r.persona}
+                    </Text>
+                  )}
+                  <Text style={s.hint}>
+                    {r.skills.length} 个技能　·　MCP {modes[r.mode]}　·　
+                    {db.rosters.filter((t) => t.members.some((m) => m.roleId === r.id)).length} 个常驻团队
+                  </Text>
+                  <Health client={client} role={r} projectId={projectId} revision={db.revision} />
+                </View>
+              ))}
+            </>
+          )
+        ) : section === "rosters" ? (
+          <>
+            <Text style={s.hint}>常驻团队保存分工和执行策略。临时组队和每次执行记录可在「团队协作」查看。</Text>
+            {!db.rosters.length && <Text style={s.card}>暂无常驻团队。可以从已有的临时团队保存分工。</Text>}
+            {db.rosters.map((t) => (
+              <View key={t.id} style={s.card}>
+                <View style={s.row}>
+                  <Text style={[s.title, s.flex]}>{t.name}</Text>
+                  <Button onPress={() => navigate?.({ projectId, manage: true, rosterId: t.id })}>管理配置</Button>
+                  <Button kind="primary" onPress={() => navigate?.({ projectId, rosterId: t.id })}>
+                    创建任务
+                  </Button>
+                </View>
+                <Text style={s.hint}>
+                  负责人 {t.captain.providerId}　·　{t.members.length} 个节点　·　并行上限 {t.maxParallel}
+                </Text>
+                <View style={s.row}>
+                  {t.members.map((m, i) => (
+                    <Text style={s.tag} key={i}>
+                      T{i + 1}　{db.roles.find((r) => r.id === m.roleId)?.name || m.role || m.title}
+                    </Text>
+                  ))}
+                </View>
+                <Remove label="移除常驻团队，保留执行记录" run={() => run({ op: "deleteRoster", id: t.id })} />
+              </View>
+            ))}
+          </>
+        ) : (
+          <>
+            <View style={s.row}>
+              {[
+                ["sources", "能力源", db.sources.length],
+                ["skill", "Skills", db.releases.filter((p) => p.kind === "skill").length],
+                ["mcp", "MCP 服务", db.releases.filter((p) => p.kind === "mcp").length],
+              ].map(([id, label, count]) => (
+                <Button
+                  key={id}
+                  label={String(label)}
+                  kind={tab === id ? "primary" : "secondary"}
+                  onPress={() => {
+                    select(String(id));
+                    fail("");
+                  }}
+                >
+                  {label}　{count}
+                </Button>
+              ))}
+            </View>
+            {tab === "sources" ? (
+              <Sources {...args} select={select} />
+            ) : (
+              <>
+                <Field label="搜索能力" value={query} onChange={search} placeholder="名称、命名空间或说明" />
+                {tab === "mcp" && <Bindings {...args} />}
+                <Text style={s.hint}>同步只检查更新。请先审查来源和内容，再批准引用。已启动的任务保留原版本。</Text>
+                {db.sources.flatMap((source) =>
+                  [...source.packages, ...db.releases.filter((r) => r.sourceId === source.id && r.missing)]
+                    .filter(
+                      (pkg) =>
+                        pkg.kind === tab &&
+                        (pkg.name + " " + pkg.description).toLowerCase().includes(query.toLowerCase()),
+                    )
+                    .map((pkg) => <PackageCard key={source.id + pkg.name} {...args} pkg={pkg} sourceId={source.id} />),
+                )}
+                {!db.sources.some((src) => src.packages.some((pkg) => pkg.kind === tab)) && (
+                  <Button onPress={() => select("sources")}>添加或同步能力源</Button>
+                )}
+              </>
+            )}
+          </>
+        ))}
+      {!!error && <ErrorText error={error} />}
+    </ScrollView>
+  );
+}
+
+function Remove({ label, run }: { label: string; run(): void }) {
+  const [confirm, ask] = useState(false);
+  return (
+    <View style={s.row}>
+      <Button
+        kind="ghost"
+        onPress={() => {
+          if (confirm) run();
+          ask(!confirm);
+        }}
+      >
+        {confirm ? "确认" + label : label}
+      </Button>
+      {confirm && <Button onPress={() => ask(false)}>取消</Button>}
+    </View>
+  );
+}
+
+function Sources({ db, busy, projectId, save, select }: Editor & { select(v: string): void }) {
+  const [draft, set] = useState<SourceConfig>({ kind: "git", location: "", scope: "" });
+  const [open, toggle] = useState(!db.sources.length);
+  const { kind, location, scope, ref } = draft;
+  return (
+    <>
+      <View style={s.row}>
+        <Text style={[s.hint, s.flex]}>
+          已批准的技能快照 {size(db.storage.bytes)}　·　可回收 {size(db.storage.unused)}
+        </Text>
+        <Button disabled={busy || !db.storage.unused} onPress={() => save({ op: "clean" })}>
+          清理缓存
+        </Button>
+        <Button kind="primary" onPress={() => toggle(!open)}>
+          {open ? "收起" : "＋ 添加能力源"}
+        </Button>
+      </View>
+      {open && (
+        <View style={s.card}>
+          <Text style={s.title}>订阅能力源</Text>
+          <View style={s.row}>
+            {Object.entries(kinds).map(([id, label]) => (
+              <Button
+                key={id}
+                kind={id === kind ? "primary" : "secondary"}
+                onPress={() =>
+                  set({ kind: id as SourceConfig["kind"], location: "", scope: id === "codex" ? "codex" : "" })
+                }
+              >
+                {label}
+              </Button>
+            ))}
+          </View>
+          <Field
+            label="命名空间"
+            value={scope}
+            placeholder="例如 android，对应 @android/技能名"
+            onChange={(scope) => set({ ...draft, scope })}
+          />
+          {(kind === "git" || kind === "local") && (
+            <Field
+              label={kind === "git" ? "Git 仓库地址" : "目录路径"}
+              value={location}
+              onChange={(location) => set({ ...draft, location })}
+            />
+          )}
+          {kind === "git" && (
+            <Field label="分支或标签（默认 HEAD）" value={ref ?? ""} onChange={(ref) => set({ ...draft, ref })} />
+          )}
+          <Text style={s.hint}>
+            {kind === "git"
+              ? "支持 SSH、HTTPS 和本机 Git。使用现有 Git 凭据，地址中请勿包含令牌。"
+              : kind === "local"
+                ? "递归发现 SKILL.md、mcp.yaml 和 mcp.json，不修改原目录。"
+                : "扫描 .agents/skills、.codex/skills 和 Codex 原生 MCP。仅保存原生连接的名称和指纹。"}
+          </Text>
+          <View style={s.row}>
+            {desktopBridge && kind === "local" && (
+              <Button
+                onPress={async () => {
+                  const location = await desktopBridge?.pickFolder();
+                  if (location) set({ ...draft, location });
+                }}
+              >
+                浏览目录
+              </Button>
+            )}
+            <Button
+              disabled={busy || !scope || (kind === "project" && !projectId)}
+              kind="primary"
+              onPress={() =>
+                save({ op: "sync", source: { ...draft, projectId: kind === "project" ? projectId : undefined } }, () =>
+                  toggle(false),
+                )
+              }
+            >
+              扫描并订阅
+            </Button>
+          </View>
+        </View>
+      )}
+      {db.sources.map((src) => {
+        const count = src.packages.filter((v) => v.kind === "skill").length;
+        const updates = src.packages.filter((p) =>
+          db.releases.some((r) => r.name === p.name && r.digest !== p.digest),
+        ).length;
+        return (
+          <View key={src.id} style={s.card}>
+            <View style={s.row}>
+              <Text style={[s.title, s.flex]}>@{src.scope}</Text>
+              <Text style={s.tag}>{kinds[src.kind]}</Text>
+              <Button disabled={busy} onPress={() => save({ op: "sync", source: src })}>
+                同步
+              </Button>
+            </View>
+            <Text selectable style={s.body}>
+              {src.location || src.projectId || "Codex"} {src.ref} {src.commit?.slice(0, 10)}
+            </Text>
+            <View style={s.row}>
+              <Button onPress={() => select("skill")}>{count} Skills</Button>
+              <Button onPress={() => select("mcp")}>{src.packages.length - count} MCP</Button>
+              <Text style={s.hint}>
+                {updates} 项有变化　·　{new Date(src.updatedAt).toLocaleString()}
+              </Text>
+            </View>
+            <Remove label="取消订阅" run={() => save({ op: "forget", id: src.id })} />
+          </View>
+        );
+      })}
+    </>
+  );
+}
+
+function PackageCard({ db, pkg, sourceId, busy, save }: Editor & { pkg: Artifact; sourceId: string }) {
+  const [open, toggle] = useState(false);
+  const { name, digest } = pkg;
+  const current = db.releases.find((p) => p.name === name);
+  const changed = current && digest !== current.digest;
+  const roles = owners(db, name);
+  const rosterNames = db.rosters
+    .filter((t) => t.members.some((m) => roles.some((r) => r.id === m.roleId)))
+    .map((t) => t.name);
+  const alternatives = db.releases.filter((p) => p.name !== name && p.kind === pkg.kind && !p.deprecated);
+  const [replacement, replace] = useState("");
+  return (
+    <View style={s.card}>
+      <View style={s.row}>
+        <Text selectable style={[s.title, s.flex]}>
+          {name}
+        </Text>
+        <Text style={s.tag}>
+          {current?.missing
+            ? "来源已下架"
+            : changed
+              ? "发现变更"
+              : current?.deprecated
+                ? "已弃用"
+                : current
+                  ? "已引用"
+                  : "未引用"}
+        </Text>
+      </View>
+      {!!pkg.description && (
+        <Text numberOfLines={3} style={s.body}>
+          {pkg.description}
+        </Text>
+      )}
+      <View style={s.row}>
+        <Text style={[s.hint, s.flex]}>
+          {current && changed ? identity(current) + " → " : ""}
+          {identity(pkg)}　·　{roles.length} 个角色
+        </Text>
+        <Button onPress={() => toggle(!open)}>{open ? "收起" : "查看版本与引用"}</Button>
+      </View>
+      {open && (
+        <>
+          <Text selectable style={s.body}>
+            {pkg.path || "根目录"}　{pkg.commit?.slice(0, 12)}
+          </Text>
+          {changed && (
+            <Text selectable style={s.body}>
+              {[
+                ...pkg.files.filter((f) => !current.files.includes(f)).map((f) => "＋ " + f),
+                ...pkg.files
+                  .filter((f) => current.files.includes(f) && current.hashes?.[f] !== pkg.hashes?.[f])
+                  .map((f) => "修改 " + f),
+                ...current.files.filter((f) => !pkg.files.includes(f)).map((f) => "移除 " + f),
+              ].join("\n")}
+            </Text>
+          )}
+          <Text selectable style={s.hint}>
+            {pkg.mcp ? JSON.stringify(pkg.mcp, null, 2) : pkg.files.slice(0, 32).join("　")}
+          </Text>
+          {changed && current?.mcp && (
+            <Text selectable style={s.hint}>
+              原服务配置 {JSON.stringify(current.mcp)}
+            </Text>
+          )}
+          <Text style={s.hint}>
+            必需依赖 {Object.keys(pkg.dependencies).join("、") || "无"}　·　可选{" "}
+            {Object.keys(pkg.optionalDependencies).join("、") || "无"}
+          </Text>
+          <Text style={s.body}>
+            角色 {roles.map((r) => r.name).join("、") || "无"}　·　团队 {rosterNames.join("、") || "无"}
+          </Text>
+          <View style={s.row}>
+            {!current?.missing && (
+              <Button kind="primary" disabled={busy} onPress={() => save({ op: "select", sourceId, name, digest })}>
+                {changed ? "批准更新" : current ? "重新获取" : "批准引用"}
+              </Button>
+            )}
+            {db.history
+              .filter((p) => p.name === name)
+              .map((p) => (
+                <View key={p.digest} style={s.row}>
+                  <Button disabled={busy} onPress={() => save({ op: "select", sourceId, name, digest: p.digest })}>
+                    切换到 {p.version}
+                  </Button>
+                  <Remove
+                    label={"清除版本 " + p.version}
+                    run={() => save({ op: "dropVersion", name, digest: p.digest })}
+                  />
+                </View>
+              ))}
+            {current && (
+              <Button onPress={() => save({ op: "deprecate", name, value: !current.deprecated })}>
+                {current.deprecated ? "恢复使用" : "标记弃用"}
+              </Button>
+            )}
+          </View>
+          {current && (
+            <>
+              <Text style={s.hint}>移除后，缺少必需能力的角色无法执行新任务。已启动任务保留快照。不会删除源文件。</Text>
+              {!!alternatives.length && (
+                <SettingMenu
+                  label="替代包"
+                  value={replacement || "不替换"}
+                  options={[{ id: "", label: "不替换" }, ...alternatives.map((a) => ({ id: a.name, label: a.name }))]}
+                  onSelect={replace}
+                />
+              )}
+              <Remove
+                label={replacement ? "替换并移除引用" : "移除引用"}
+                run={() => save({ op: "remove", name, force: true, replacement: replacement || undefined })}
+              />
+            </>
+          )}
+        </>
+      )}
+    </View>
+  );
+}
+
+function Bindings({ db, projectId, save }: Editor) {
+  const [alias, set] = useState("");
+  const choices = db.releases.filter((r) => r.kind === "mcp" && !r.deprecated);
+  return (
+    <View style={s.card}>
+      <Text style={s.title}>工程连接映射</Text>
+      <Text style={s.hint}>角色可以按别名匹配当前工程的连接。原生 MCP 需要使用原服务名。</Text>
+      {db.bindings
+        .filter((b) => b.projectId === projectId)
+        .map((b) => (
+          <View key={b.alias} style={s.row}>
+            <Text style={s.body}>
+              {b.alias} → {b.name}
+            </Text>
+            <Button onPress={() => save({ op: "bind", projectId, alias: b.alias })}>解除绑定</Button>
+          </View>
+        ))}
+      <Field label="能力别名" value={alias} onChange={set} placeholder="例如 logs" />
+      <SettingMenu
+        label="绑定服务"
+        value="绑定服务"
+        disabled={!projectId || !alias || !choices.length}
+        options={choices.map((p) => ({ id: p.name, label: p.name }))}
+        onSelect={(name) => save({ op: "bind", projectId, alias, name }, () => set(""))}
+      />
+    </View>
+  );
+}
+
+function Health({
+  client,
+  role,
+  projectId,
+  revision,
+}: {
+  client: BoardClient;
+  role: RoleConfig;
+  projectId: string;
+  revision: number;
+}) {
+  const [result, set] = useState("");
+  const [error, fail] = useState("");
+  useEffect(() => {
+    let live = true;
+    const timer = setTimeout(
+      () =>
+        void client
+          .call("team.previewRole", { role, projectId: projectId || undefined })
+          .then((lock) => {
+            if (!live) return;
+            fail("");
+            set([...lock.packages.map((p) => p.name + "@" + p.version), ...lock.warnings].join("　") || "无需额外依赖");
+          })
+          .catch((e) => {
+            if (live) fail(problem(e));
+          }),
+      250,
+    );
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [client, role, projectId, revision]);
+  return error ? <ErrorText error={error} /> : <Text style={s.hint}>依赖预览　{result || "检查中…"}</Text>;
+}
+
+function RoleEditor({
+  db,
+  client,
+  snapshot,
+  projectId,
+  busy,
+  save,
+  role: r,
+  edit,
+}: Editor & { role: RoleConfig; edit(r?: RoleConfig): void }) {
+  const change = (patch: Partial<RoleConfig>) => edit({ ...r, ...patch });
+  const skills = db.releases.filter(
+    (p) => p.kind === "skill" && !p.deprecated && !r.skills.some((v) => v.name === p.name),
+  );
+  const servers = db.releases.filter((p) => p.kind === "mcp" && !p.deprecated);
+  return (
+    <>
+      <View style={s.card}>
+        <Field label="角色名称" value={r.name} onChange={(name) => change({ name })} placeholder="例如 客户端开发" />
+        <Field label="角色提示词" value={r.persona} multiline onChange={(persona) => change({ persona })} />
+        <View style={s.row}>
+          <SettingMenu
+            label="默认执行器"
+            value={r.providerId}
+            options={snapshot.providers.filter((p) => p.enabled).map((p) => ({ id: p.id, label: p.name }))}
+            onSelect={(providerId) => change({ providerId, model: undefined, effort: undefined, mode: "inherit" })}
+          />
+          <Button onPress={() => change({ manual: !r.manual })}>{r.manual ? "手动审批" : "沿用主机审批"}</Button>
+        </View>
+        <TeamRoute key={r.providerId} client={client} member={r} change={change} />
+      </View>
+      <View style={s.card}>
+        <View style={s.row}>
+          <Text style={[s.title, s.flex]}>Skills</Text>
+          <SettingMenu
+            label="添加技能"
+            value="＋ 添加技能"
+            disabled={!skills.length}
+            options={skills.map((p) => ({ id: p.name, label: p.name }))}
+            onSelect={(name) => change({ skills: [...r.skills, { name, optional: false, range: "latest" }] })}
+          />
+        </View>
+        <Text style={s.hint}>先在能力库批准引用。latest 跟随已批准版本，也可输入 ^2.0.0 或固定版本。</Text>
+        {r.skills.map((ref, i) => {
+          const patch = (values: Partial<typeof ref>) =>
+            change({ skills: r.skills.map((v, j) => (j === i ? { ...v, ...values } : v)) });
+          return (
+            <View key={ref.name} style={s.sub}>
+              <View style={s.row}>
+                <Text style={[s.body, s.flex]}>{ref.name}</Text>
+                <Button onPress={() => patch({ optional: !ref.optional })}>{ref.optional ? "可选" : "必需"}</Button>
+                <Button onPress={() => change({ skills: r.skills.filter((v) => v !== ref) })}>解除引用</Button>
+              </View>
+              <Field label="版本范围" value={ref.range} onChange={(range) => patch({ range })} />
+            </View>
+          );
+        })}
+      </View>
+      <View style={s.card}>
+        <Text style={s.title}>MCP 服务</Text>
+        <View style={s.row}>
+          {Object.entries(modes).map(([id, label]) => (
+            <Button
+              key={id}
+              disabled={id !== "inherit" && r.providerId !== "codex"}
+              kind={r.mode === id ? "primary" : "secondary"}
+              onPress={() => change({ mode: id as RoleConfig["mode"] })}
+            >
+              {label}
+            </Button>
+          ))}
+        </View>
+        {r.mode !== "inherit" && (
+          <>
+            <Text style={s.hint}>
+              限定模式会在启动前检查实际连接；别名冲突或工具清单不一致时阻止执行。授权范围不包括执行器内置工具。
+            </Text>
+            {r.servers.map((ref, i) => {
+              const patch = (values: Partial<typeof ref>) =>
+                change({ servers: r.servers.map((v, j) => (j === i ? { ...v, ...values } : v)) });
+              return (
+                <View key={i} style={s.sub}>
+                  <View style={s.row}>
+                    <Text style={[s.body, s.flex]}>{ref.name === "$project" ? "按项目匹配" : ref.name}</Text>
+                    <Button onPress={() => change({ servers: r.servers.filter((v) => v !== ref) })}>解除引用</Button>
+                  </View>
+                  <Field label="连接别名" value={ref.alias} onChange={(alias) => patch({ alias })} />
+                  <Field
+                    label="允许工具（空格分隔，留空继承该连接）"
+                    value={ref.tools.join(" ")}
+                    onChange={(v) => patch({ tools: v.split(" ") })}
+                  />
+                </View>
+              );
+            })}
+            <SettingMenu
+              label="添加 MCP"
+              value="＋ 添加 MCP"
+              options={[
+                { id: "$project", label: "按项目匹配" },
+                ...servers.map((p) => ({ id: p.name, label: p.name })),
+              ]}
+              onSelect={(name) =>
+                change({
+                  servers: [
+                    ...r.servers,
+                    {
+                      name,
+                      alias: servers.find((p) => p.name === name)?.native || "role_" + (r.servers.length + 1),
+                      tools: [],
+                    },
+                  ],
+                })
+              }
+            />
+          </>
+        )}
+      </View>
+      <Health client={client} role={r} projectId={projectId} revision={db.revision} />
+      <View style={s.row}>
+        <Button
+          disabled={busy || !r.name.trim()}
+          kind="primary"
+          onPress={() =>
+            save(
+              { op: "role", role: { ...r, servers: r.servers.map((v) => ({ ...v, tools: v.tools.filter(Boolean) })) } },
+              () => edit(),
+            )
+          }
+        >
+          保存角色
+        </Button>
+        <Button onPress={() => edit()}>取消</Button>
+        {r.id && <Remove label="删除角色" run={() => save({ op: "deleteRole", id: r.id! }, () => edit())} />}
+      </View>
+    </>
+  );
+}
+
+const s = StyleSheet.create({
+  page: { width: "100%", maxWidth: 960, alignSelf: "center", padding: 24, gap: 16 },
+  row: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 },
+  flex: { flex: 1, minWidth: 120 },
+  heading: { fontWeight: "700", fontSize: 24, color: p.ink },
+  title: { fontSize: 17, fontWeight: "700", color: p.ink },
+  hint: { fontSize: 13, lineHeight: 20, color: p.secondary },
+  body: { fontSize: 14, lineHeight: 22, color: p.ink },
+  card: { backgroundColor: p.paper, padding: 18, borderWidth: 1, borderColor: p.edge, borderRadius: 14, gap: 12 },
+  sub: { backgroundColor: p.canvas, borderRadius: 10, padding: 12, gap: 8 },
+  tag: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: p.accent,
+    backgroundColor: p.accentSoft,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 6,
+  },
+});

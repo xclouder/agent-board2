@@ -1,0 +1,342 @@
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import semver from "semver";
+import type { Catalog, Params, Release, RoleConfig, RoleLock, SourceConfig, TeamMember } from "@agentboard2/protocol";
+import type { Store } from "./store.js";
+import { digest, registry, type Files } from "./registry.js";
+
+export type LibraryState = Omit<Catalog, "storage">;
+const initial = (): LibraryState => ({
+  revision: 0,
+  sources: [],
+  releases: [],
+  history: [],
+  rosters: [],
+  roles: [],
+  bindings: [],
+});
+
+function folder(home: string, hash: string) {
+  if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error("无效包摘要");
+  return join(home, "capability-store", hash);
+}
+
+function readPackage(root: string) {
+  const files: Files = new Map();
+  function walk(dir: string) {
+    const path = join(root, dir);
+    if (lstatSync(path).isSymbolicLink()) throw new Error("缓存含符号链接");
+    for (const item of readdirSync(path, { withFileTypes: true })) {
+      const file = dir ? dir + "/" + item.name : item.name;
+      if (item.isDirectory()) walk(file);
+      else if (item.isFile()) files.set(file, readFileSync(join(root, file)));
+      else throw new Error("缓存文件不受支持");
+    }
+  }
+  walk("");
+  return files;
+}
+
+export function rolePrompt(home: string, lock: RoleLock) {
+  const skills = lock.packages
+    .filter((p) => p.kind === "skill")
+    .map((p) => {
+      const dir = folder(home, p.digest);
+      if (!existsSync(dir) || digest(readPackage(dir)) !== p.digest)
+        throw new Error(p.name + " 缓存缺失或内容已修改，请重新获取");
+      return p.name + "@" + p.version + " → " + join(dir, "SKILL.md");
+    });
+  return [
+    "当前专业角色：" + lock.role.name,
+    lock.role.persona,
+    skills.length
+      ? "执行前按需读取以下已锁定技能，使用其目录中的配套文件，勿修改技能目录。若无法读取请说明原因。\n" +
+        skills.join("\n")
+      : "",
+    ...lock.warnings,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+export class LibraryService {
+  constructor(
+    readonly home: string,
+    private store: Store,
+  ) {}
+  private get db() {
+    return this.store.state.library ?? initial();
+  }
+  private adapter(source: SourceConfig) {
+    const project =
+      source.kind === "project" ? this.store.state.projects.find((p) => p.id === source.projectId)?.path : undefined;
+    return registry(this.home, source, project);
+  }
+  private storage(clean = false) {
+    let bytes = 0,
+      unused = 0;
+    const root = join(this.home, "capability-store");
+    const db = this.db;
+    const keep = new Set([...db.releases, ...db.history].map((p) => p.digest));
+    for (const task of this.store.state.tasks) task.roleLock?.packages.forEach((p) => keep.add(p.digest));
+    for (const team of this.store.state.teams ?? []) {
+      if (team.status !== "running" && team.status !== "paused") continue;
+      for (const lock of this.store.state.teamLocks?.[team.id] ?? []) lock.packages.forEach((p) => keep.add(p.digest));
+    }
+    if (existsSync(root))
+      for (const hash of readdirSync(root)) {
+        if (!/^[a-f0-9]{64}$/.test(hash)) continue;
+        const dir = folder(this.home, hash);
+        if (lstatSync(dir).isSymbolicLink()) continue;
+        if (!keep.has(hash) && clean) {
+          rmSync(dir, { recursive: true });
+          continue;
+        }
+        for (const item of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+          if (!item.isFile()) continue;
+          const size = lstatSync(join(item.parentPath, item.name)).size;
+          bytes += size;
+          if (!keep.has(hash)) unused += size;
+        }
+      }
+    return { bytes, unused };
+  }
+  list(): Catalog {
+    return { ...this.db, storage: this.storage() };
+  }
+  private async cache(pkg: Release) {
+    if (pkg.native || pkg.kind === "mcp") return;
+    const dir = folder(this.home, pkg.digest);
+    if (existsSync(dir) && digest(readPackage(dir)) === pkg.digest) return;
+    const files = await this.adapter(this.db.sources.find((s) => s.id === pkg.sourceId)!).fetch(pkg);
+    if (digest(files) !== pkg.digest) throw new Error("来源内容已变化，请重新同步后检查");
+    const tmp = dir + "-" + randomUUID();
+    try {
+      for (const [name, content] of files) {
+        const path = join(tmp, name);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, content, { flag: "wx" });
+      }
+      if (existsSync(dir)) renameSync(dir, dir + "-corrupt-" + randomUUID());
+      renameSync(tmp, dir);
+    } finally {
+      if (existsSync(tmp)) rmSync(tmp, { recursive: true });
+    }
+  }
+
+  async manage({ revision, change: c }: Params<"team.manage">) {
+    const check = () => {
+      if (this.db.revision !== revision) throw new Error("能力库已更新，请刷新后重试");
+    };
+    check();
+    const db = structuredClone(this.db);
+    if (c.op === "sync") {
+      const existing = db.sources.find((s) => s.id === c.source.id);
+      if (c.source.id && !existing) throw new Error("来源不存在");
+      if (
+        existing &&
+        (existing.scope !== c.source.scope ||
+          existing.kind !== c.source.kind ||
+          existing.location !== c.source.location ||
+          existing.projectId !== c.source.projectId)
+      )
+        throw new Error("不能替换已有来源的身份");
+      if (db.sources.some((s) => s.scope === c.source.scope && s.id !== c.source.id))
+        throw new Error("命名空间已被其他来源使用");
+      const source = await this.adapter(c.source).scan();
+      db.sources = [...db.sources.filter((s) => s.id !== source.id), source];
+      for (const pkg of db.releases.filter((p) => p.sourceId === source.id))
+        pkg.missing = !source.packages.some((p) => p.name === pkg.name && p.kind === pkg.kind);
+    } else if (c.op === "forget") {
+      if (db.releases.some((p) => p.sourceId === c.id)) throw new Error("请先处理此来源的所有已引用包");
+      db.sources = db.sources.filter((s) => s.id !== c.id);
+      db.history = db.history.filter((p) => p.sourceId !== c.id);
+    } else if (c.op === "select") {
+      const source = db.sources.find((s) => s.id === c.sourceId);
+      const pkg = [...(source?.packages ?? []), ...db.history.filter((p) => p.sourceId === c.sourceId)].find(
+        (p) => p.digest === c.digest && p.name === c.name,
+      );
+      if (!pkg || !source) throw new Error("版本已变更，请刷新");
+      const old = db.releases.find((p) => p.name === c.name);
+      if (old && old.kind !== pkg.kind) throw new Error("能力类型发生变化");
+      const next: Release = { ...pkg, sourceId: c.sourceId, deprecated: old?.deprecated, missing: false };
+      if (
+        [...db.history, ...db.releases].some(
+          (p) => p.name === pkg.name && p.version === pkg.version && p.digest !== pkg.digest,
+        )
+      )
+        throw new Error("同版本内容发生变化，请提升版本号");
+      await this.cache(next);
+      db.history = db.history.filter((p) => p.name !== c.name || p.digest !== pkg.digest);
+      if (old && old.digest !== pkg.digest) db.history.push(old);
+      db.releases = [...db.releases.filter((p) => p.name !== c.name), next];
+    } else if (c.op === "deprecate") {
+      const pkg = db.releases.find((p) => p.name === c.name);
+      if (pkg) pkg.deprecated = c.value;
+    } else if (c.op === "remove") {
+      const users = db.roles.filter((r) => [...r.skills, ...r.servers].some((s) => s.name === c.name));
+      const bindings = db.bindings.filter((b) => b.name === c.name);
+      const deps = db.releases.filter((p) => Object.hasOwn(p.dependencies, c.name));
+      if (deps.length) throw new Error("请先处理依赖此包的技能：" + deps.map((p) => p.name).join("、"));
+      if ((users.length || bindings.length) && !c.force && !c.replacement)
+        throw new Error("仍有角色或工程引用：" + users.map((r) => r.name).join("、"));
+      if (c.replacement) {
+        const pkg = db.releases.find((p) => p.name === c.replacement);
+        if (
+          !pkg ||
+          pkg.deprecated ||
+          pkg.name === c.name ||
+          pkg.kind !== db.releases.find((p) => p.name === c.name)?.kind
+        )
+          throw new Error("请选择同类型的有效替代包");
+        for (const r of users) {
+          for (const ref of [...r.skills, ...r.servers]) if (ref.name === c.name) ref.name = pkg.name;
+        }
+        for (const b of bindings) b.name = pkg.name;
+      }
+      // Preserve dangling requirements so a missing required skill cannot silently become optional.
+      db.releases = db.releases.filter((p) => p.name !== c.name);
+      db.history = db.history.filter((p) => p.name !== c.name);
+    } else if (c.op === "role") {
+      const role = { ...c.role, id: c.role.id ?? randomUUID() };
+      const old = db.roles.find((r) => r.id === role.id);
+      if (db.roles.some((r) => r.id !== role.id && r.name === role.name)) throw new Error("角色名已存在");
+      for (const ref of [...role.skills, ...role.servers]) {
+        if (
+          db.releases.find((p) => p.name === ref.name)?.deprecated &&
+          ![...(old?.skills ?? []), ...(old?.servers ?? [])].some((r) => r.name === ref.name)
+        )
+          throw new Error("已弃用 " + ref.name);
+      }
+      if (role.skills.some((s) => s.range !== "latest" && !semver.validRange(s.range)))
+        throw new Error("请输入有效语义版本范围");
+      if (new Set(role.servers.map((s) => s.alias)).size !== role.servers.length) throw new Error("MCP 别名冲突");
+      db.roles = [...db.roles.filter((r) => r.id !== role.id), role];
+    } else if (c.op === "deleteRole") {
+      if (db.rosters.some((t) => t.members.some((m) => m.roleId === c.id)))
+        throw new Error("请先在常驻团队中替换此角色");
+      db.roles = db.roles.filter((r) => r.id !== c.id);
+    } else if (c.op === "roster") {
+      const roster = { ...c.roster, id: c.roster.id ?? randomUUID() };
+      if (db.rosters.some((r) => r.id !== roster.id && r.name === roster.name)) throw new Error("团队名称已存在");
+      if (
+        roster.members.some(
+          (m, i) => m.needs.some((n) => n >= i) || (m.roleId && !db.roles.some((r) => r.id === m.roleId)),
+        )
+      )
+        throw new Error("请检查团队角色和前置任务");
+      db.rosters = [...db.rosters.filter((r) => r.id !== roster.id), roster];
+    } else if (c.op === "deleteRoster") {
+      db.rosters = db.rosters.filter((r) => r.id !== c.id);
+    } else if (c.op === "bind") {
+      db.bindings = db.bindings.filter((b) => b.projectId !== c.projectId || b.alias !== c.alias);
+      if (c.name) {
+        const pkg = db.releases.find((p) => p.kind === "mcp" && p.name === c.name && !p.deprecated);
+        if (!pkg) throw new Error("请选择有效 MCP");
+        db.bindings.push({ projectId: c.projectId, alias: c.alias, name: pkg.name });
+      }
+    } else if (c.op === "dropVersion") {
+      const pkg = db.history.find((p) => p.name === c.name && p.digest === c.digest);
+      if (!pkg) throw new Error("版本不存在");
+      const pinned = (range?: string) => !!range && range !== "latest" && semver.satisfies(pkg.version, range);
+      if (
+        db.roles.some((r) => r.skills.some((s) => s.name === c.name && pinned(s.range))) ||
+        db.releases.some((r) => pinned(r.dependencies[c.name]) || pinned(r.optionalDependencies[c.name]))
+      )
+        throw new Error("此版本仍匹配角色或技能的版本约束，请调整依赖后再清理");
+      db.history = db.history.filter((p) => p !== pkg);
+    } else if (c.op === "clean") this.storage(true);
+    check();
+    db.revision++;
+    this.store.update((state) => {
+      state.library = db;
+    });
+    return this.list();
+  }
+
+  lock(id: string, projectId: string) {
+    const role = this.db.roles.find((r) => r.id === id);
+    if (!role) throw new Error("角色已移除，请重新选择");
+    return this.preview({ role, projectId });
+  }
+  preview({ role: config, projectId }: Params<"team.previewRole">): RoleLock {
+    const db = this.db;
+    const lock: RoleLock = { role: { ...config, id: config.id ?? "" }, warnings: [], packages: [], servers: [] };
+    const active = new Set<string>();
+    const resolve = (name: string, range: string, optional: boolean, kind: Release["kind"]) => {
+      const start = lock.packages.length;
+      try {
+        if (active.has(name)) throw new Error("循环依赖 " + name);
+        const current = db.releases.find((p) => p.name === name && p.kind === kind);
+        if (!current) throw new Error("缺少已批准的能力 " + name);
+        const pkg =
+          range === "latest"
+            ? current
+            : [current, ...db.history.filter((p) => p.name === name)].find(
+                (p) => semver.satisfies(p.version, range) && (!range.includes("+") || p.version === range),
+              );
+        if (!pkg) throw new Error("没有可用版本 " + name + " " + range);
+        const owner = db.sources.find((s) => s.id === pkg.sourceId);
+        if (owner?.kind === "project" && owner.projectId !== projectId) throw new Error("仅限所属工程 " + name);
+        const prev = lock.packages.find((p) => p.name === name);
+        if (prev && prev.digest !== pkg.digest) throw new Error("版本冲突 " + name);
+        if (!prev) {
+          if (current.missing || current.deprecated) lock.warnings.push(name + " 已下架或弃用，使用已批准版本");
+          if (kind === "skill" && !existsSync(folder(this.home, pkg.digest))) throw new Error("缺少本机快照 " + name);
+          const { version, digest, commit } = pkg;
+          lock.packages.push({ name, kind, version, digest, commit });
+          active.add(name);
+          try {
+            for (const [dep, v] of Object.entries(pkg.dependencies)) resolve(dep, v, false, "skill");
+            for (const [dep, v] of Object.entries(pkg.optionalDependencies)) resolve(dep, v, true, "skill");
+          } finally {
+            active.delete(name);
+          }
+        }
+        return pkg;
+      } catch (e) {
+        lock.packages.splice(start);
+        if (!optional) throw e;
+        lock.warnings.push("跳过可选技能：" + (e as Error).message);
+      }
+    };
+    for (const ref of [...config.skills].sort((a, b) => Number(a.optional) - Number(b.optional)))
+      resolve(ref.name, ref.range, ref.optional, "skill");
+    if (config.mode !== "inherit") {
+      if (config.providerId !== "codex") throw new Error("该执行器尚不支持独立 MCP 配置");
+      for (const ref of config.servers) {
+        const name =
+          ref.name === "$project"
+            ? db.bindings.find((b) => b.projectId === projectId && b.alias === ref.alias)?.name
+            : ref.name;
+        if (!name) throw new Error("工程未绑定 MCP " + ref.alias);
+        const pkg = resolve(name, "latest", false, "mcp")!;
+        if (pkg.native && pkg.native !== ref.alias) throw new Error("原生连接需保留原名 " + pkg.native);
+        if (pkg.mcp?.enabled_tools && ref.tools.some((t) => !pkg.mcp!.enabled_tools!.includes(t)))
+          throw new Error("超出服务工具白名单");
+        lock.servers.push({
+          alias: ref.alias,
+          tools: ref.tools,
+          native: pkg.native,
+          config: pkg.mcp,
+          digest: pkg.digest,
+        });
+      }
+    }
+    return lock;
+  }
+  plan(members: TeamMember[], projectId: string) {
+    const ids = new Set(members.flatMap((m) => (m.roleId ? [m.roleId] : [])));
+    return [...ids].map((id) => this.lock(id, projectId));
+  }
+}

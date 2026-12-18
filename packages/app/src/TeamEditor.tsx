@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useContext, createContext, useState } from "react";
 import { Text, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
 import type { TeamMember, Task, TeamNode, Snapshot, Results } from "@agentboard2/protocol";
 import { SettingMenu } from "./ProviderSettings";
 import { Button, ErrorText, Field, palette } from "./ui";
 
+export const RolesContext = createContext<import("@agentboard2/protocol").Role[]>([]);
 const kinds = { work: "普通任务", requirements: "需求审查", implementation: "实现", verification: "验证",
   review: "独立审查", repair: "修复", integration: "集成" };
 const row = { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 } as const;
@@ -44,17 +45,25 @@ export function TeamRoute({ client, member, change }: {
 export function MemberFields({ member: m, change, client, snapshot, nodes }: {
   member: TeamMember; change(value: Partial<TeamMember>): void; nodes: TeamNode[]; client: BoardClient; snapshot: Snapshot;
 }) {
+  const roles = useContext(RolesContext);
   const [advanced, toggle] = useState(!!m.persona || !!m.model || !!m.role || !!m.pool);
   const providers = snapshot.providers.filter(p => p.enabled).map(p => ({ id: p.id, label: p.name }));
   return <>
     <View style={row}>
-      <SettingMenu label="执行 Agent" options={providers} value={providers.find(p => p.id === m.providerId)?.label ?? m.providerId}
+      {!!(roles.length || m.roleId) && <SettingMenu label="绑定角色" value={m.roleId ? roles.find(r=>r.id===m.roleId)?.name || "角色已移除" : "自定义成员"}
+        options={[{id:"",label:"自定义成员"},...roles.map(r=>({id:r.id,label:r.name}))]} onSelect={id=>{
+          const r=roles.find(v=>v.id===id);
+          change(r ? {roleId:id,role:r.name,providerId:r.providerId,model:r.model,effort:r.effort,policy:r.manual?"manual":"inherit",
+            title:m.title||r.name, persona:undefined, pool:false} : {roleId:undefined,role:undefined});
+        }}/>}
+      <SettingMenu label="执行 Agent" disabled={!!m.roleId} options={providers} value={providers.find(p => p.id === m.providerId)?.label ?? m.providerId}
         onSelect={providerId => change({ providerId, model: undefined, effort: undefined })} />
       <Button kind={m.write ? "primary" : "secondary"} onPress={() => change({ write: !m.write })}>{m.write ? "允许写入" : "只读"}</Button>
       <SettingMenu label="交付类型" value={kinds[m.kind ?? "work"]} options={Object.entries(kinds).map(([id, label]) => ({ id, label }))}
         onSelect={id => change({ kind: id as TeamMember["kind"], write: ["implementation", "repair"].includes(id) })} />
       <Button kind="ghost" onPress={() => toggle(!advanced)}>角色与模型</Button>
     </View>
+    {m.roleId && <Text style={{color:palette.secondary}}>继承角色的提示词、技能和 MCP 策略。此处的调整仅作用于本次分工。</Text>}
     <Field label="角色或任务名" value={m.title} onChange={title => change({ title })} />
     <Field label="职责与交付物" value={m.instruction} multiline onChange={instruction => change({ instruction })} />
     {advanced && <>

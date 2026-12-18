@@ -6,7 +6,7 @@ import { SettingMenu } from "./ProviderSettings";
 import { TeamGraph } from "./TeamGraph";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { TeamConsole } from "./TeamConsole";
-import { MemberFields, TeamRoute, delivery } from "./TeamEditor";
+import { RolesContext, MemberFields, TeamRoute, delivery } from "./TeamEditor";
 import type { TeamTarget } from "./teamNavigation";
 import { Button, ErrorText, Field, palette } from "./ui";
 
@@ -16,6 +16,10 @@ const labels = { running: "调度中", paused: "已暂停调度", completed: "�
 const reason = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 export function TeamPanel({ target, client, snapshot, open }: Props) {
+  const [catalog,setCatalog] = useState<import("@agentboard2/protocol").Catalog>();
+  const [rosterId,choose] = useState(target?.rosterId);
+  const [taskTitle,setTaskTitle] = useState(target?.taskTitle);
+  const [saved,notice] = useState("");
   const [teams, setTeams] = useState<Team[]>([]);
   const [draft, setDraft] = useState(!!target && !target.id);
   const [selected, select] = useState<string | undefined>(target?.id);
@@ -47,10 +51,11 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
   const [loaded, ready] = useState(false);
   const [source, setSource] = useState(target?.sourceTaskId);
   const key = "agentboard2.teams.v1." + snapshot.host.id;
-  const planData = { executionPrompt, goal, projectId, name, members, captain: { providerId, ...captain },
+  const planData = { rosterId, taskTitle, executionPrompt, goal, projectId, name, members, captain: { providerId, ...captain },
     maxRepairs: repairs, maxParallel: parallel, sourceTaskId: source };
   function applyPlan(data: Plan, asTemplate = false) {
     if (!asTemplate) {
+      choose(data.rosterId); setTaskTitle(data.taskTitle);
       setGoal(data.goal); setProject(data.projectId); setName(data.name ?? ""); setSource(data.sourceTaskId);
     }
     setPrompt(data.executionPrompt ?? "");
@@ -59,8 +64,30 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
     setParallel(data.maxParallel ?? 6); setRepairs(data.maxRepairs ?? 0); setMembers(data.members);
   }
 
+  function loadRoster(data:import("@agentboard2/protocol").Catalog,id:string) {
+    const t = data.rosters.find(r=>r.id===id);
+    if (!t) { setError("常驻团队已移除");return; }
+    choose(id); setName(t.name);notice("");
+    applyPlan({...t,projectId,goal,members:t.members.map(m=>{
+      const r=data.roles.find(r=>r.id===m.roleId);
+      return r ? {...m, role:r.name, providerId:r.providerId, model:r.model, effort:r.effort} : m;
+    })},true);
+  }
+  async function saveRoster() {
+    if(!catalog)return;
+    const next=await client.call("team.manage",{revision:catalog.revision,change:{op:"roster",roster:{
+      ...planData,id:target?.manage ? rosterId : undefined,name:name.trim(),
+    }}});
+    setCatalog(next); choose(next.rosters.find(r=>r.name===name.trim())?.id); notice("已保存常驻团队 · "+name.trim());
+  }
   useEffect(() => {
     let current = true;
+    void client.call("team.library",{}).then(data=>{
+      if (!current) return;
+      setCatalog(data);
+      if(target?.rosterId)loadRoster(data,target.rosterId);
+      if(target?.manage)more(true);
+    }).catch(e=>{if(current)setError(reason(e));});
     void AsyncStorage.getItem(key).then(raw => {
       if (!current) return;
       const local = JSON.parse(raw || "{}");
@@ -82,10 +109,10 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
   }, [key]);
 
   useEffect(() => {
-    if (!loaded || stage || target?.id && !draft) return;
+    if (!loaded || stage || target?.manage || target?.id && !draft) return;
     void AsyncStorage.setItem(key, JSON.stringify({ templates, draft: goal || members.length ? planData : undefined }))
       .catch(() => setError("本机草稿保存失败"));
-  }, [loaded, templates, goal, members, captain, projectId, providerId, parallel, repairs, name, source, executionPrompt, key]);
+  }, [loaded, rosterId, taskTitle, templates, goal, members, captain, projectId, providerId, parallel, repairs, name, source, executionPrompt, key]);
 
   const planning = providerId === "codex" || providerId === "antigravity";
   const creating = draft || !team;
@@ -157,7 +184,7 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
 
   async function approve() {
     const created = await client.call("team.start", { ...planData, stagedId: stage?.id, revision: stage?.revision, captainControl });
-    setStage(undefined); allow(false);
+    setStage(undefined); allow(false);choose(undefined);setTaskTitle(undefined);notice("");
     revision.current++;
     setTeams(rows => [created, ...rows.filter(t => t.id !== created.id)]);
     select(created.id);
@@ -174,7 +201,7 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
     });
   }
 
-  return <ScrollView style={{ flex: 1, backgroundColor: palette.canvas }} contentContainerStyle={s.page}>
+  return <RolesContext.Provider value={catalog?.roles ?? []}><ScrollView style={{ flex: 1, backgroundColor: palette.canvas }} contentContainerStyle={s.page}>
     <View style={s.row}>
       <Text accessibilityRole="header" style={s.heading}>团队协作</Text>
       <View style={{ flex: 1 }} />
@@ -194,8 +221,8 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
           .filter(({ t, project }) => [project, t.name, t.goal, ...t.members.map(m => m.role || m.title)].join(" ").toLowerCase().includes(filter.toLowerCase()))
           .map(({ t, project }) => <View key={t.id} style={s.row}>
             <View style={{ flex: 1 }}>
-              <Text numberOfLines={2} style={s.body}>{t.name || t.goal}</Text>
-              <Text style={s.hint}>{project} · {t.staged ? "待审批" : labels[t.status]} · {t.members.filter(m => m.submitted).length}/{t.members.filter(m => !m.removed).length}
+              <Text numberOfLines={2} style={s.body}>{t.taskTitle || t.goal}</Text>
+              <Text style={s.hint}>{project} · {t.name || "临时团队"} · {t.staged ? "待审批" : labels[t.status]} · {t.members.filter(m => m.submitted).length}/{t.members.filter(m => !m.removed).length}
                 {t.createdAt ? " · " + new Date(t.createdAt).toLocaleString() : ""}</Text>
             </View>
             <Button onPress={() => { select(t.id); setDraft(false); browse(false); }}>查看团队</Button>
@@ -203,7 +230,13 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
       </View>)}
     </> : creating ? <>
       <View style={s.card}>
-        <Text style={s.title}>团队目标</Text>
+        <Text style={s.title}>{target?.manage ? "常驻团队配置" : taskTitle || "团队目标"}</Text>
+        {catalog && !stage && !target?.manage && <View style={s.row}>
+          <SettingMenu label="选择常驻团队" value={catalog.rosters.find(t=>t.id===rosterId)?.name || "临时组队"}
+            options={[{id:"",label:"临时组队"},...catalog.rosters.map(t=>({id:t.id,label:t.name}))]}
+            onSelect={id=>{if(id)loadRoster(catalog,id);else{choose(undefined);setName("");}}}/>
+          <Text style={s.hint}>{rosterId?"调整只用于本次任务，不修改常驻配置。":"临时团队仅用于本次任务，可在下方保存为常驻团队。"}</Text>
+        </View>}
         <View style={s.row}>
           <Text style={s.hint}>本机项目</Text>
           <SettingMenu label="本机项目" value={projects.find(p => p.id === projectId)?.label ?? "请先添加项目"}
@@ -212,6 +245,7 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
           <SettingMenu label="负责人" value={providers.find(p => p.id === providerId)?.label ?? "请选择"}
             options={providers} disabled={busy} onSelect={id => { setProvider(id); configure({}); }} />
         </View>
+        {target?.manage ? <Text style={s.hint}>在下方设置分工并保存。每次创建任务时单独填写目标。</Text> : <>
         <Field label="目标与验收要求" value={goal} onChange={setGoal} multiline placeholder="例如：从性能和可靠性两个角度审查最近的提交，列出证据和修复建议" />
         <Text style={s.hint}>快速规划使用目标文本，项目会话规划可读取项目。成员共享目录，写入任务串行启动。只读 Codex 使用手动审批，其余 Agent 的只读要求由提示词传达。</Text>
         {!planning && <Text style={s.hint}>自动规划支持 Codex 和 Antigravity，也可手动添加任务。</Text>}
@@ -224,6 +258,7 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
           {captainControl ? "已允许负责人动态调整只读任务" : "允许负责人动态调整只读任务"}</Button>}
         {!members.length && <Button kind="primary" disabled={busy || !planning || !goal.trim() || !projectId}
           onPress={() => run(plan)}>{busy ? "正在规划…" : "生成协作计划"}</Button>}
+        </>}
       </View>
       <View style={s.card}>
         <View style={s.row}>
@@ -233,7 +268,7 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
             options={Object.keys(templates).map(k => ({ id: k, label: k }))} onSelect={k => applyPlan(templates[k], true)} />}
         </View>
         {advanced && <>
-          <Field label="团队名称" value={name} onChange={setName} placeholder="默认使用团队目标" />
+          {!target?.manage && !rosterId && <Field label="临时团队名称（可选）" value={name} onChange={setName} placeholder="默认使用团队目标" />}
           <Field label="全员执行要求" multiline value={executionPrompt} onChange={setPrompt} placeholder="例如：统一以中文提交，附验证命令和结果" />
           <Text style={s.hint}>负责人模型</Text>
           <TeamRoute key={providerId} client={client} member={{ ...captain, providerId }} change={patch => configure(v => ({ ...v, ...patch }))} />
@@ -257,7 +292,7 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
             }}>删除模板</Button>}
           </View>
         </>}
-        {!!members.length && planning && <>
+        {!target?.manage && !!members.length && planning && <>
           <Field label="反馈给负责人" value={feedback} onChange={setFeedback} placeholder="例如：增加性能审查，拆分前端和后端任务" />
           <Button disabled={busy || !feedback.trim()} onPress={() => run(plan)}>按反馈重新规划</Button>
         </>}
@@ -271,11 +306,16 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
         </View>
         <MemberFields client={client} snapshot={snapshot} nodes={members.slice(0, i)} member={m} change={patch => update(i, patch)} />
       </View>)}
+      {!!members.length && (target?.manage || !rosterId) && <View style={s.card}>
+        <Field label="常驻团队名称" value={name} onChange={setName} placeholder="如 客户端审查组"/>
+        <Button disabled={!catalog||busy||!name.trim()} onPress={()=>run(saveRoster)}>{target?.manage && rosterId ? "更新常驻配置" : "保存为常驻团队"}</Button>
+      </View>}
+      {!!saved && <Text style={s.hint}>{saved}</Text>}
       <View style={s.row}>
         <Button disabled={busy || members.length >= 48} onPress={() => setMembers([...members, {
           title: "", instruction: "", providerId, needs: [], write: false,
         }])}>添加任务</Button>
-        {!!members.length && <Button kind="primary" disabled={busy || !projectId || !goal.trim() || !providerId ||
+        {!target?.manage && !!members.length && <Button kind="primary" disabled={busy || !projectId || !goal.trim() || !providerId ||
           members.some(m => !m.title.trim() || !m.instruction.trim() || !m.providerId)}
           onPress={() => run(approve)}>批准并运行</Button>}
       </View>
@@ -292,7 +332,7 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
         setMembers([]); setGoal(""); setSource(undefined); setFeedback(""); setName(""); setDraft(false); confirm(false);
       }}>{discard ? "确认放弃草稿" : "放弃本次计划"}</Button>}
       <ErrorText error={error} />
-      {!!members.length && <Text style={s.hint}>全部成员提交后，负责人将自动汇总并交给你验收。</Text>}
+      {!target?.manage && !!members.length && <Text style={s.hint}>全部成员提交后，负责人将自动汇总并交给你验收。</Text>}
     </> : team.staged ? <View style={s.card}>
       <Text style={s.title}>等待审批 · {team.goal}</Text>
       {team.pendingDecision && <Text style={s.hint}>负责人建议放弃本次计划并归档，请确认。</Text>}
@@ -303,8 +343,9 @@ export function TeamPanel({ target, client, snapshot, open }: Props) {
         <Button disabled={busy} onPress={() => discard ? control({ action: "archive" }) : confirm(true)}>
           {discard ? "确认放弃并归档" : "放弃本次计划"}</Button>
       </View>
-    </View> : <TeamConsole key={team.id} client={client} team={team} snapshot={snapshot} open={open} busy={busy} act={control} />}
-  </ScrollView>;
+    </View> : <><TeamConsole key={team.id} client={client} team={team} snapshot={snapshot} open={open} busy={busy} act={control} />
+      {!team.rosterId && <Button onPress={()=>{editStage(team);setStage(undefined);choose(undefined);setName(team.name||"");more(true);}}>复用此计划并保存为常驻团队</Button>}</>}
+  </ScrollView></RolesContext.Provider>;
 }
 
 const s = StyleSheet.create({

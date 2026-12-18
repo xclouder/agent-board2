@@ -1,5 +1,7 @@
 import { Buffer } from "buffer";
 import { z } from "zod";
+import { libraryChange, type Library, type RoleLock, roleConfig } from "./library.js";
+export * from "./library.js";
 import { makeTeamTools } from "./team-tools.js";
 export * from "./agent-ui.js";
 export * from "./chat-file-link.js";
@@ -154,6 +156,8 @@ export interface TokenCounts {
   total: number;
 }
 export interface Task {
+  roleLabel?: string;
+  teamMain?: { label: string; total: number; done: number; issue?: string };
   teamId?: string;
   teamNode?: { goal: string; name?: string; number: number; summary: boolean; historical: boolean };
   tokens?: TokenCounts;
@@ -663,6 +667,7 @@ export type DictationCleanupResult = { status: "cleaned"; text: string } |
   { status: "off" | "failed" | "timed-out" | "canceled" };
 
 export interface Snapshot {
+  teamTasks?: Task[];
   chatSendStatus?: boolean;
   resumeSearch?: { enabled: boolean; nativeProviders?: string[] };
   host: { id: string; name: string };
@@ -820,6 +825,7 @@ export type DiagnosticReport = z.infer<typeof diagnosticReport>;
 
 const route = z.object({ providerId: id, model: id.optional(), effort: id.optional() });
 export const teamMember = route.extend({
+  roleId: id.optional(),
   fallback: route.optional(),
   policy: z.enum(["inherit", "manual"]).optional(),
   role: z.string().trim().min(1).max(80).optional(),
@@ -868,6 +874,7 @@ export function teamCoverage(goal: string, members: TeamNode[]) {
   });
 }
 export interface Team {
+  rosterId?: string; taskTitle?: string;
   executionPrompt?: string;
   staged?: boolean;
   captainTaskId?: string;
@@ -892,10 +899,25 @@ export interface Team {
   notes?: TeamNote[];
 }
 
+export const rosterConfig = z.object({
+  id: z.string().uuid().optional(), name: z.string().trim().min(1).max(100),
+  captain: route, members: z.array(teamMember).min(1).max(48),
+  maxParallel: z.number().int().min(1).max(12), maxRepairs: z.number().int().min(0).max(5),
+  executionPrompt: z.string().trim().max(2000).optional(),
+});
+export type Roster = z.infer<typeof rosterConfig> & { id: string };
+export type Catalog = Library & { rosters: Roster[]; history: Library["releases"]; storage: { bytes: number; unused: number } };
 export const requests = {
+  "team.library": z.object({}),
+  "team.manage": z.object({ revision: z.number().int(), change: libraryChange.or(
+    z.object({ op: z.literal("roster"), roster: rosterConfig })).or(z.object({ op: z.literal("deleteRoster"), id })) }),
+  "team.previewRole": z.object({ role: roleConfig, projectId: id.optional() }),
+  "team.roleTask": z.object({ roleId: id, projectId: id, title: z.string().trim().max(180), description: text }),
+
   "team.list": z.object({}),
   "team.plan": z.object({ projectId: id, goal: z.string().trim().min(1).max(8000), model: id.optional() }),
   "team.start": z.object({
+    rosterId: id.optional(), taskTitle: z.string().trim().max(180).optional(),
     executionPrompt: z.string().trim().max(2000).optional(),
     stagedId: id.optional(), revision: z.number().int().nonnegative().optional(), captainControl: z.boolean().optional(),
     projectId: id, goal: z.string().trim().min(1).max(8000),
@@ -1166,6 +1188,10 @@ export type Params<M extends Method> = z.input<(typeof requests)[M]>;
 export interface Results {
   "team.plan": Task;
   "team.list": Team[];
+  "team.library": Catalog;
+  "team.manage": Catalog;
+  "team.previewRole": RoleLock;
+  "team.roleTask": Task;
   "team.start": Team;
   "team.control": Team;
   "plugin.list": PanelPlugin[];

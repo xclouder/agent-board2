@@ -1,3 +1,4 @@
+export { serverFingerprint } from "./role-mcp.js";
 import { acpSession } from "./acp.js";
 import { codexSession } from "./codex.js";
 export { inspectCodexTextTarget, runCodexTextTask } from "./codex-text-task.js";

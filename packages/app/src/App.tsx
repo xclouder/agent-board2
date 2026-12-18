@@ -10,6 +10,7 @@ import { BoardForm, useTaskExecution, type FormName } from "./forms";
 import { TaskAttachments, useTaskAttachments } from "./TaskAttachments";
 import { PluginPanel, usePanelPlugins } from "./PanelPlugins";
 import { TeamNavigation, type TeamTarget } from "./teamNavigation";
+import { LibraryPanel } from "./LibraryPanel";
 import { TeamPanel } from "./TeamPanel";
 import { ProjectDrawer } from "./ProjectDrawer";
 import { SettingsPanel, useReleaseUpdates } from "./SettingsPanel";
@@ -89,6 +90,7 @@ function Workspace() {
   const [teamTarget, setTeamTarget] = useState<TeamTarget>();
   const [panelKey, setPanelKey] = useState<string>();
   const selectedPanel = plugins.panels.find(p => p.key === panelKey);
+  const library = ["library","roles","rosters"].includes(panelKey ?? "") && plugins.client && plugins.machine?.snapshot;
   const showTeams = panelKey === "teams" && !!plugins.client && !!plugins.machine?.snapshot;
   const { width } = useWindowDimensions();
   const compact = width < 760;
@@ -201,14 +203,17 @@ function Workspace() {
   const connectedCount = fleet.machines.filter(({ status }) => status === "online").length;
   const cards = useMemo(() => fleet.machines.flatMap((machine) => {
     if (scope && scope.machine !== machine.key) return [];
-    return (machine.snapshot?.tasks ?? []).flatMap((task) => {
+    const all = machine.snapshot?.tasks ?? [];
+    const main = machine.key === "local" && plugins.client && machine.snapshot?.teamTasks;
+    const visible = main ? [...main,...all.filter(t=>!t.teamNode && !main.some(m=>m.teamId===t.teamId))] : all;
+    return visible.flatMap((task) => {
       if (scope?.project && scope.project !== task.projectId) return [];
       const project = machine.snapshot?.projects.find((item) => item.id === task.projectId);
-      const searchable = [task.title, task.description, task.teamNode?.name, task.teamNode?.goal, project?.name, machine.name]
+      const searchable = [task.title, task.description, task.teamMain?.label, task.roleLabel, task.teamNode?.name, task.teamNode?.goal, project?.name, machine.name]
         .filter(Boolean).join(" ").toLowerCase();
       return searchable.includes(filter.trim().toLowerCase()) ? [{ task, machine, project }] : [];
     });
-  }).sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt)), [fleet.machines, scope, filter]);
+  }).sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt)), [fleet.machines, scope, filter, plugins.client]);
   const cardsByColumn = useMemo(() => {
     const columns: Record<TaskDisplayStage, Card[]> = { todo: [], running: [], waiting: [], review: [], done: [] };
     for (const card of cards) columns[taskDisplayStage(card.task)].push(card);
@@ -248,7 +253,7 @@ function Workspace() {
         {compact && <SidebarAction icon="close" label="关闭侧边栏" onPress={() => setShowProjects(false)} />}
       </View>
       <Pressable accessibilityRole="button" onPress={() => changeScope()}
-        style={[styles.navItem, !scope && !selectedPanel && !showTeams && styles.navCurrent]}>
+        style={[styles.navItem, !scope && !selectedPanel && !library && !showTeams && styles.navCurrent]}>
         <ComposerIcon name="board" color="#b7b2ff" /><Text style={styles.navText}>全局看板</Text>
       </Pressable>
       {plugins.client && <Pressable accessibilityRole="button" accessibilityState={{ selected: showTeams }}
@@ -256,6 +261,11 @@ function Workspace() {
         onPress={() => { changeScope(); setTeamTarget(undefined); setPanelKey("teams"); }}>
         <ComposerIcon name="board" color="#b7b2ff" /><Text style={styles.navText}>团队协作</Text>
       </Pressable>}
+      {plugins.client && ([["rosters","团队管理","fork"],["roles","角色管理","user"],["library","能力管理","tool"]] as const).map(([key,label,icon]) =>
+        <Pressable key={key} accessibilityRole="button" accessibilityState={{selected:panelKey===key}}
+          onPress={()=>{changeScope();setPanelKey(key);}} style={[styles.navItem,panelKey===key&&styles.navCurrent]}>
+          <ComposerIcon name={icon} color="#b7b2ff"/><Text style={styles.navText}>{label}</Text>
+        </Pressable>)}
       {!!plugins.panels.length && <ScrollView style={{ maxHeight: "25%", flexGrow: 0 }}>
         {plugins.panels.map(panel => <Pressable key={panel.key} accessibilityRole="button"
           accessibilityState={{ selected: selectedPanel?.key === panel.key }}
@@ -354,9 +364,10 @@ function Workspace() {
         client={plugins.client} panel={selectedPanel} machine={plugins.machine}
         configure={() => setSettings("plugins")} open={task => task.stage === "todo"
           ? setSelection({ machine: "local", task: task.id }) : openChat("local", task)} />}
-      {showTeams && <TeamPanel target={teamTarget} client={plugins.client!} snapshot={plugins.machine!.snapshot!}
+      {library && <LibraryPanel key={panelKey} section={panelKey!} snapshot={library} client={plugins.client!}/>}
+      {showTeams && <TeamPanel key={JSON.stringify(teamTarget)} target={teamTarget} client={plugins.client!} snapshot={plugins.machine!.snapshot!}
         open={task => task.stage === "todo" ? setSelection({ machine: "local", task: task.id }) : openChat("local", task)} />}
-      {!currentProjectKey && !selectedPanel && !showTeams && <>
+      {!currentProjectKey && !selectedPanel && !library && !showTeams && <>
       <View style={[styles.boardHeader, compact && styles.compactBoardHeader]}>
         <View style={{ flex: 1 }}>
           <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, compact && styles.compactTitle]}>
@@ -547,6 +558,22 @@ function TaskCard({ item: { task, machine, project }, dense, open, act }: {
 }) {
   const provider = machine.snapshot?.providers.find((value) => value.id === task.providerId);
   const navigateTeam = useContext(TeamNavigation);
+  if (task.teamMain) {
+    const { label, done, total, issue } = task.teamMain;
+    return <Pressable accessibilityRole="button" accessibilityLabel={"团队任务 · " + task.title}
+      onPress={()=>navigateTeam?.({id:task.teamId})} style={({pressed})=>[styles.card,dense&&{padding:7},pressed&&{backgroundColor:palette.accentSoft}]}>
+      <Text style={styles.cardScope} numberOfLines={1}>{[machine.name,project?.name].filter(Boolean).join(" / ")}</Text>
+      <Text style={styles.cardTitle} numberOfLines={2}>{task.title}</Text>
+      <View style={styles.teamLine}><ComposerIcon name="fork" size={16} color={palette.accent}/>
+        <Text style={styles.teamGoal} numberOfLines={1}>{label}</Text></View>
+      <View style={{height:5,borderRadius:4,backgroundColor:palette.edge,overflow:"hidden"}}>
+        <View style={{height:5,width:`${100*done/Math.max(1,total)}%`,backgroundColor:done===total?"#168259":palette.accent}}/>
+      </View>
+      <View style={styles.cardFooter}><Text style={styles.cardScope}>{done}/{total} 已交付</Text>
+        <Text style={styles.providerTag}>查看团队 ›</Text></View>
+      {!!issue && <Text style={styles.cardAttention}>{issue}</Text>}
+    </Pressable>;
+  }
   const node = task.teamNode;
   const title = (node ? task.title.replace(/^团队 · /u, "") : task.title) || "未标记任务";
   const goal = node?.goal.replace(/\s+/gu, " ").trim();
@@ -568,6 +595,7 @@ function TaskCard({ item: { task, machine, project }, dense, open, act }: {
       <Text style={styles.teamGoal} numberOfLines={2}>{goal}</Text>
     </View>}
     <Text style={styles.cardTitle} numberOfLines={2}>{title}</Text>
+    {!!task.roleLabel && <Text style={styles.teamGoal}>角色 · {task.roleLabel}</Text>}
     {task.source && <Text numberOfLines={1} style={styles.providerTag}>{task.source.label} · {task.source.status}</Text>}
     <Text style={styles.cardDescription} numberOfLines={2}>{description}</Text>
     {!!task.draftAttachmentCount && <Text style={styles.cardScope}>{task.draftAttachmentCount} 个附件</Text>}
@@ -591,12 +619,12 @@ function TodoDetail({ selection, close, fleet, openChat, edit }: {
   if (!task || !machine) return null;
   const project = machine.snapshot?.projects.find((item) => item.id === task.projectId);
   async function start() {
-    if (!execution || !task || !machine) return;
+    if (!task || !machine || (!execution && !task.roleLabel)) return;
     setBusy(true);
     setError(undefined);
     try {
       const client = fleet.clientFor(machine.key);
-      openChat(await client.call("task.start", { taskId: task.id, ...execution, options: execution.options ?? null }));
+      openChat(await client.call("task.start", { taskId: task.id, ...(!task.roleLabel && execution && { ...execution, options: execution.options ?? null }) }));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -609,12 +637,12 @@ function TodoDetail({ selection, close, fleet, openChat, edit }: {
       <Text selectable style={styles.cardDescription}>{task.description}</Text>
       <TaskAttachments files={files} />
       <Text selectable style={styles.cardScope}>{task.cwd}</Text>
-      {fields}
+      {task.roleLabel ? <Text style={styles.providerTag}>角色 · {task.roleLabel} · {task.providerId}</Text> : fields}
     </ScrollView>
     <ErrorText error={error} />
     {machine.snapshot?.capabilities?.taskEditing && <Button disabled={busy || machine.status !== "online"}
       onPress={() => edit({ machine, task, project })}>编辑任务</Button>}
-    <Button kind="primary" disabled={machine.status !== "online" || busy || !execution}
+    <Button kind="primary" disabled={machine.status !== "online" || busy || (!task.roleLabel && !execution)}
       onPress={() => void start()}>启动任务</Button>
   </Dialog>;
 }

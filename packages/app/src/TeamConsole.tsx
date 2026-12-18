@@ -89,13 +89,14 @@ export function TeamConsole(props: Props) {
       <View style={s.row}>
         <View style={s.avatar}><ProviderIcon id={final.m.providerId} label={final.m.providerId} size={24} /></View>
         <View style={s.grow}>
-          <Text style={s.title}>{team.name || team.goal}</Text>
+          <Text style={s.title}>{team.taskTitle || team.goal}</Text>
+          <Text style={s.small}>{team.rosterId ? "常驻团队" : "临时团队"}{team.name ? " · " + team.name : ""}</Text>
           <Text style={s.small}>{headline} · {status} · {done} / {nodes.length} 已提交 · {groups.size} 名成员</Text>
         </View>
         {source && <Button kind="ghost" onPress={() => open(source)}>{team.captainTaskId ? "负责人会话" : "来源会话"}</Button>}
         {final.task && <Button kind="primary" onPress={() => open(final.task!)}>查看汇总</Button>}
       </View>
-      {!!team.name && <Text selectable style={s.body}>{team.goal}</Text>}
+      {!!team.taskTitle && team.taskTitle !== team.goal && <Text selectable style={s.body}>{team.goal}</Text>}
       <View style={[s.row, { alignItems: "stretch" }]}>
         <Metric name="任务进度" color={green} value={done + "/" + nodes.length} fraction={done / nodes.length}
           hint={running + " 执行中 · " + blocked + " 等待依赖"} />

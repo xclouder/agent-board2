@@ -8,6 +8,7 @@ import { exportPublicKey, exportSecretKey, generateKeyPair } from "@agentboard2/
 import type { AntigravityChatAuth, ChatAttachment, ChatQuickCommand, Message, Project, ProviderAccount, ProviderConfig, ProviderDefaults, QueuedMessage, ResumeSearchHit, Task, WorkspacePullRequestTarget, WorkspaceReviewNote } from "@agentboard2/protocol";
 
 export interface StoredTask {
+  roleLock?: import("@agentboard2/protocol").RoleLock;
   teamId?: string;
   teamSummaryIndex?: number;
   task: Task;
@@ -34,6 +35,8 @@ export interface StoredTask {
 }
 
 export interface State {
+  library?: import("./library.js").LibraryState;
+  teamLocks?: Record<string, import("@agentboard2/protocol").RoleLock[]>;
   teams?: import("@agentboard2/protocol").Team[];
   version: 1;
   projects: Project[];
