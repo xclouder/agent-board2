@@ -115,7 +115,7 @@ export class Teams {
       const createdAt = t.createdAt ?? tasks[0]?.createdAt ?? new Date(0).toISOString();
       const updatedAt = [createdAt,t.events?.at(-1)?.at ?? "",...tasks.map(task => task.updatedAt)].sort().at(-1)!;
       const stage = t.staged ? "todo" : t.status === "completed" ? "done" : last?.stage === "review" ? "review" : "running";
-      return [{ id:"objective-" + t.id, teamId:t.id, projectId:t.projectId, cwd:"",
+      return [{ id:t.todoId ?? "objective-" + t.id, teamId:t.id, projectId:t.projectId, cwd:"",
         title:t.taskTitle || t.goal, description:t.goal, createdAt, updatedAt, stage, active:stage === "running" && !issue,
         teamMain:{ label:t.rosterId ? t.name || "常驻团队" : t.name ? "临时团队 · " + t.name : "临时团队",
           done, total:nodes.length, issue } }];
@@ -239,7 +239,7 @@ export class Teams {
     return "团队已更新";
   }
 
-  start({ orgVersions, rosterId, taskTitle, executionPrompt, stagedId, revision, captainControl, projectId, goal, members, captain, name, maxParallel, maxRepairs, sourceTaskId }: Params<"team.start">) {
+  start({ todo, orgVersions, rosterId, taskTitle, executionPrompt, stagedId, revision, captainControl, projectId, goal, members, captain, name, maxParallel, maxRepairs, sourceTaskId }: Params<"team.start">) {
     const snapshot = this.board.snapshot();
     if (!snapshot.projects.some(p => p.id === projectId)) throw new Error("请选择有效项目");
     if (sourceTaskId) {
@@ -266,6 +266,7 @@ export class Teams {
       instruction: "核对各成员交付与团队目标，汇总成果、验证情况、冲突和未解决的问题，提交给用户验收。",
     }];
     plan.forEach((m, i) => this.validate(m, i));
+    if (todo && (stagedId || sourceTaskId)) throw Error("不能同时关联待办和来源会话");
     if (stagedId) {
       const draft = this.get(stagedId);
       if (!draft.staged || draft.archived || draft.status !== "paused" || draft.projectId !== projectId || draft.revision !== revision)
@@ -279,10 +280,13 @@ export class Teams {
       });
       return this.get(stagedId);
     }
-    const team: Team = { id: randomUUID(), organizationVersions, rosterId, taskTitle, projectId, goal, members: plan, status: "running", revision: 0,
-      createdAt: new Date().toISOString(), name, executionPrompt, sourceTaskId, maxParallel: maxParallel ?? 6, maxRepairs: maxRepairs ?? 0 };
+    const original = todo && this.board.executionTodo(todo);
+    const team: Team = { id: randomUUID(), todoId: original?.id, organizationVersions, rosterId, taskTitle, projectId, goal, members: plan, status: "running", revision: 0,
+      createdAt: original?.createdAt ?? new Date().toISOString(), name, executionPrompt, sourceTaskId, maxParallel: maxParallel ?? 6, maxRepairs: maxRepairs ?? 0 };
     logEvent(team, "批准计划，开始调度");
     this.store.update(state => {
+      // Replace the pending card with the team objective in one transaction.
+      if (original) state.tasks = state.tasks.filter(e => e.task.id !== original.id);
       (state.teamLocks ??= {})[team.id] = locks;
       (state.teams ??= []).unshift(team);
     });

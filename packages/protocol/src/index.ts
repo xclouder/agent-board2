@@ -676,7 +676,7 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { teamAccess?: TeamAccess; providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; personalWorkspaces?: boolean; singleHostBoard?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskReviewActions?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
+  capabilities?: { teamAccess?: TeamAccess; providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; personalWorkspaces?: boolean; singleHostBoard?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskReviewActions?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; todoExecution?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
   projectParent?: string;
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
@@ -875,7 +875,7 @@ export function teamCoverage(goal: string, members: TeamNode[]) {
 }
 export interface Team {
   organizationVersions?:Record<string,number>;
-  rosterId?: string; taskTitle?: string;
+  todoId?: string; rosterId?: string; taskTitle?: string;
   executionPrompt?: string;
   staged?: boolean;
   captainTaskId?: string;
@@ -967,6 +967,7 @@ export function displayDefinition(catalog:Catalog|undefined,item:{id:string;name
 export function organizationVersions(catalog?:Catalog){
  return Object.fromEntries(Object.values(catalog?.references??{}).map(r=>[r.id,r.revision]));
 }
+const todo = z.object({ id, updatedAt: z.string().min(1).max(64) }).optional();
 const orgVersions=z.record(z.string(),z.number().int().nonnegative()).optional();
 export interface RegistrationRequest { id:string; name:string; email:string; note:string; created:number }
 export interface RegistrationStatus { state:"pending"|"approved"|"rejected"; reason?:string }
@@ -1022,11 +1023,11 @@ export const requests = {
     z.object({ op: z.literal("importShared"), host: id, name: z.string().min(1).max(200), config: sharedConfig })).or(
     z.object({ op: z.literal("roster"), roster: rosterConfig })).or(z.object({ op: z.literal("deleteRoster"), id })) }),
   "team.previewRole": z.object({ reference:id.optional(), role: roleConfig, projectId: id.optional() }),
-  "team.roleTask": z.object({ orgVersions, roleId: id, projectId: id, title: z.string().trim().max(180), description: text }),
+  "team.roleTask": z.object({ todo, orgVersions, roleId: id, projectId: id, title: z.string().trim().max(180), description: text }),
 
   "team.list": z.object({}),
   "team.plan": z.object({ projectId: id, goal: z.string().trim().min(1).max(8000), model: id.optional() }),
-  "team.start": z.object({ orgVersions,
+  "team.start": z.object({ todo, orgVersions,
     rosterId: id.optional(), taskTitle: z.string().trim().max(180).optional(),
     executionPrompt: z.string().trim().max(2000).optional(),
     stagedId: id.optional(), revision: z.number().int().nonnegative().optional(), captainControl: z.boolean().optional(),

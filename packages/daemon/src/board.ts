@@ -228,7 +228,7 @@ export class Board {
         chatWorkspace: true, chatWorkspaceWrite: true, chatQueueActions: true, chatQueueEditReceipts: true,
         chatRewindReceipts: true, chatForkFromReply: true, chatCompaction: true, chatContextClear: true,
         chatResumeHistory: true, chatResumeScopes: true, chatResumeHostWide: true, chatResumePreview: true, chatResumeSummaries: true, chatResumeDepth: true, chatResumeActions: true, chatMessageOutline: true, chatFindOccurrences: true, chatFindOrdered: true, chatFindProse: true, chatFindFileEdits: true,
-        projectAssociations: true, projectRemoval: true, taskEditing: true, taskSettings: true, taskReviewActions: true, taskWorkspace: true, quickAsk: true, dictationVocabulary: true,
+        projectAssociations: true, projectRemoval: true, taskEditing: true, taskSettings: true, taskReviewActions: true, taskWorkspace: true, todoExecution: true, quickAsk: true, dictationVocabulary: true,
         hostDictation: supportsHostDictation, workspaceDocuments: true, workspaceFileLinks: true, workspaceNativePaths: true, workspaceDownload: true,
         chatImages: true, taskAttachments: true, diagnostics: true, chatWorkers: true, chatLinkPreview: true, chatGitHubLinkPreview: true,
         remoteChatBrowser: this.remoteChatBrowser, remotePortPreview: this.remotePortPreview,
@@ -2390,13 +2390,41 @@ export class Board {
 
   refreshTeams() { this.publishBoard(); }
 
-  createRoleTask({ orgVersions, roleId, projectId, title, description }: Params<"team.roleTask">) {
+  executionTodo(ref: NonNullable<Params<"team.start">["todo"]>) {
+    const entry = this.entry(ref.id);
+    const { task } = entry;
+    if (task.updatedAt !== ref.updatedAt || task.stage !== "todo" || task.kind === "chat" || task.source ||
+        entry.roleLock || entry.teamId || entry.sessionId || entry.messages.length || entry.queued?.length || this.taskWorking(task))
+      throw Error("待办已变化或已关联执行记录，请重新打开");
+    if (task.draftAttachmentCount) throw Error("请先移除附件并保存待办，再使用角色或团队");
+    return task;
+  }
+
+  createRoleTask({ todo, orgVersions, roleId, projectId, title, description }: Params<"team.roleTask">) {
     this.library.versions([roleId],orgVersions);
     const lock = this.library.lock(roleId,projectId);
     const { providerId, model, effort } = lock.role;
     if (!this.providerInfo(this.provider(providerId)).enabled) throw new Error("角色执行器未启用");
+    if (todo) {
+      this.executionTodo(todo);
+      const workspace = this.taskWorkspace(projectId);
+      const options = model ? { model, effort } : undefined;
+      const changed = this.change(todo.id, entry => {
+        entry.roleLock = lock;
+        Object.assign(entry.task, workspace, { title: title || description.slice(0,70), description, providerId,
+          selectedOptions: options, execution: { providerId, options } });
+        this.applyRole(entry.task, lock);
+      });
+      this.publishTask(todo.id);
+      return this.visibleTask(changed);
+    }
     return this.create({ projectId, title:title || description.slice(0,70), description,
       execution:{ providerId, options:model ? {model,effort} : undefined } }, undefined, undefined, lock);
+  }
+
+  private applyRole(task: Task, roleLock: import("@agentboard2/protocol").RoleLock) {
+    task.roleLabel = roleLock.role.name+(roleLock.organization?" · "+roleLock.organization.name+" · "+(roleLock.organization.commit?.slice(0,8) ?? "v"+roleLock.organization.revision):"");
+    if (roleLock.role.manual) task.chatApproval = "manual";
   }
 
   create({ projectId, title = "", description, cwd, execution, attachments }: Params<"task.create">, source?: Task["source"],
@@ -2423,10 +2451,7 @@ export class Board {
         (team!.events ??= []).push({ at: createdAt, index: teamLink.index,
           text: "派发至 " + (member.role || member.title) + " · " + member.providerId });
       }
-      if (roleLock) {
-        task.roleLabel = roleLock.role.name+(roleLock.organization?" · "+roleLock.organization.name+" · "+(roleLock.organization.commit?.slice(0,8) ?? "v"+roleLock.organization.revision):"");
-        if (roleLock.role.manual) task.chatApproval = "manual";
-      }
+      if (roleLock) this.applyRole(task, roleLock);
       state.tasks.push({ task, messages: [], roleLock, ...(teamLink && { teamId: teamLink.id, teamSummaryIndex, accepted: teamLink.received }) });
     }, attachments && { taskId: task.id, attachments });
     this.publishBoard();

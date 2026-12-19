@@ -5,6 +5,7 @@ export function canManageTeams(machine?: Machine) {
   return machine?.key === "local" || machine?.key.startsWith("owner:");
 }
 export interface TeamTarget {
+  todo?: { id: string; updatedAt: string };
   machineKey?: string;
   rosterId?: string; taskTitle?: string; manage?: boolean;
   id?: string; projectId?: string; goal?: string; profile?: string; sourceTaskId?: string; providerId?: string;

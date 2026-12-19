@@ -153,9 +153,10 @@ export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, o
   return { execution, fields, reset };
 }
 
-export function BoardForm({ kind, fleet, machine: requested, project, task: draft, close, openChat }: {
-  kind: FormName; fleet: Fleet; machine?: Machine; project?: Project; task?: Task; close(): void; openChat(machine: string, task: Task): void;
+export function BoardForm({ kind, fleet, machine: requested, project, task: input, launch = false, close, openChat }: {
+  kind: FormName; fleet: Fleet; machine?: Machine; project?: Project; task?: Task; launch?: boolean; close(): void; openChat(machine: string, task: Task): void;
 }) {
+  const [draft] = useState(input);
   const online = fleet.machines.filter((machine) => machine.status === "online");
   const [key, setKey] = useState((draft || requested?.status === "online" ? requested : online[0])?.key ?? "");
   const machine = online.find((item) => item.key === key);
@@ -168,7 +169,8 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
   const {width,height} = useWindowDimensions();
   const [choice, chooseMode] = useState("");
   const generation=JSON.stringify(fleet.account.directory?.organizations.map(o=>[o.id,o.revision]));
-  const availableTeams = !draft && kind==="task" && canManageTeams(machine) && !!navigate;
+  const todo = draft && { id: draft.id, updatedAt: draft.updatedAt };
+  const availableTeams = (!draft || (machine?.snapshot?.capabilities?.todoExecution && !draft.roleLabel && !draft.teamId && !draft.source)) && kind==="task" && canManageTeams(machine) && !!navigate;
   const custom = mode!=="agent";
   const roster = mode==="team" ? catalog?.rosters.find(r=>r.id===choice) : undefined;
   const libraryClient = availableTeams ? fleet.connectedClient(key) : undefined;
@@ -191,8 +193,8 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
   const [path, setPath] = useState(draft && selectedProject && draft.cwd !== selectedProject.path ? draft.cwd : "");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [expanded, setExpanded] = useState(false);
-  const [configured, setConfigured] = useState(false);
+  const [expanded, setExpanded] = useState(launch);
+  const [configured, setConfigured] = useState(launch);
   const [edited, setEdited] = useState(false);
   const [confirmExit, setConfirmExit] = useState(false);
   const markEdited = () => setEdited(true);
@@ -221,7 +223,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
 
   function requestClose() {
     if (busy || reading) return;
-    if (kind === "task" && !draft && edited) setConfirmExit(true);
+    if (kind === "task" && edited) setConfirmExit(true);
     else close();
   }
 
@@ -258,13 +260,15 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
 
   async function save(start: boolean) {
     if (!machine || !canSave || (start && !execution && !custom)) return;
+    if (draft && input?.updatedAt !== draft.updatedAt) throw new Error("待办已变化，请重新打开");
+    if (custom && draft?.draftAttachmentCount) throw new Error("请先移除附件并保存待办，再使用角色或团队");
     if (custom && !availableTeams) throw new Error("团队管理权限已关闭，请重新选择执行方式");
     if (custom && (!selectedProject || path.trim() || files.items.length)) throw new Error("角色和团队任务请选择主机上的项目，使用项目目录和纯文本描述");
     if (custom && (!catalog || (mode==="role" ? !catalog.roles.some(r=>r.id===choice) : choice && !roster)))
       throw new Error("配置不可用，请重新选择");
     if (mode==="team" && start && roster && catalog) {
       const team=await fleet.clientFor(key).call("team.start",{
-        projectId:selectedProject!.id,goal:body.trim(),taskTitle:title.trim()||undefined,
+        todo, projectId:selectedProject!.id,goal:body.trim(),taskTitle:title.trim()||undefined,
         rosterId:roster.id, name:roster.name, executionPrompt:roster.executionPrompt,
         captain:roster.captain, members:resolveMembers(catalog,roster),maxParallel:roster.maxParallel,
         maxRepairs:roster.maxRepairs, orgVersions:organizationVersions(catalog),
@@ -273,13 +277,13 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
       return;
     }
     if (custom && mode==="team") {
-      navigate?.({machineKey:key,projectId:selectedProject!.id,goal:body.trim(),taskTitle:title.trim(),rosterId:choice||undefined});
+      navigate?.({todo,machineKey:key,projectId:selectedProject!.id,goal:body.trim(),taskTitle:title.trim(),rosterId:choice||undefined});
       return;
     }
     const client = fleet.clientFor(key);
     const supported = machine.snapshot?.capabilities?.taskSettings;
     const description = body.trim() || "请查看附件";
-    const task = custom ? await client.call("team.roleTask",{projectId:selectedProject!.id,roleId:choice,title,description,orgVersions:organizationVersions(catalog)})
+    const task = custom ? await client.call("team.roleTask",{todo,projectId:selectedProject!.id,roleId:choice,title,description,orgVersions:organizationVersions(catalog)})
       : draft ? await client.call("task.update", {
       taskId: draft.id, title, description, attachments: files.changes, projectId: selectedProject?.id ?? null,
       cwd: path.trim() || null, execution: configured ? execution : undefined,
@@ -353,6 +357,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
             <Text style={style.choiceLabel}>项目</Text>
             {machine && <ProjectRow label="选择项目" project={selectedProject} onPress={() => setPicking(true)} />}
             {supportsWorkspace && selectedProject && <Button onPress={() => { markEdited(); setProjectId(""); setPath(""); }}>取消关联项目</Button>}
+            {custom && !!draft?.draftAttachmentCount && <Text style={style.hint}>请先切回直接执行，移除附件并保存修改，再使用角色或团队。</Text>}
             {custom && !availableTeams && <Button onPress={()=>{setMode("agent");chooseMode("");}}>团队权限已关闭，切回单个 Agent</Button>}
             {availableTeams && <>
               <Text style={style.choiceLabel}>执行方式</Text>
@@ -390,8 +395,8 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
       {expanded && (mode!=="team" || roster) && <Button kind="primary" disabled={!canSave || invalidChoice || (!custom && !execution)}
         onPress={() => void run(() => save(true))}>{roster?"批准并运行":"启动任务"}</Button>}
     </View>}
-    {confirmExit && <Dialog confirmation title="关闭新建任务窗口？" close={() => setConfirmExit(false)}>
-      <Text style={style.confirmText}>退出后，已填写的任务内容和执行设置将丢失。</Text>
+    {confirmExit && <Dialog confirmation title={draft ? "放弃本次修改？" : "关闭新建任务窗口？"} close={() => setConfirmExit(false)}>
+      <Text style={style.confirmText}>{draft ? "未保存的修改将丢失，原待办仍会保留。" : "退出后，已填写的任务内容和执行设置将丢失。"}</Text>
       <View style={style.actions}>
         <Button kind="primary" onPress={() => setConfirmExit(false)}>继续编辑</Button>
         <Button onPress={close}>放弃并关闭</Button>

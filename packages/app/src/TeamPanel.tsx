@@ -49,6 +49,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
   const [overview, browse] = useState(false);
   const [filter, search] = useState("");
   const [loaded, ready] = useState(false);
+  const [todo, setTodo] = useState(target?.todo);
   const [source, setSource] = useState(target?.sourceTaskId);
   const key = "agentboard2.teams.v1." + snapshot.host.id;
   const gitTeam = !!rosterId?.startsWith("org:");
@@ -110,7 +111,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
   }, [key]);
 
   useEffect(() => {
-    if (!loaded || stage || target?.manage || target?.id && !draft) return;
+    if (!loaded || todo || stage || target?.manage || target?.id && !draft) return;
     void AsyncStorage.setItem(key, JSON.stringify({ templates, draft: !rosterId?.startsWith("org:")&&(goal || members.length) ? planData : undefined }))
       .catch(() => setError("本机草稿保存失败"));
   }, [loaded, rosterId, taskTitle, templates, goal, members, captain, projectId, providerId, parallel, repairs, name, source, executionPrompt, key]);
@@ -197,8 +198,8 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
   }
 
   async function approve() {
-    const created = await client.call("team.start", { ...planData,orgVersions:organizationVersions(catalog), stagedId: stage?.id, revision: stage?.revision, captainControl });
-    setStage(undefined); allow(false);choose(undefined);setTaskTitle(undefined);notice("");
+    const created = await client.call("team.start", { ...planData,todo,orgVersions:organizationVersions(catalog), stagedId: stage?.id, revision: stage?.revision, captainControl });
+    setTodo(undefined); setStage(undefined); allow(false);choose(undefined);setTaskTitle(undefined);notice("");
     revision.current++;
     setTeams(rows => [created, ...rows.filter(t => t.id !== created.id)]);
     select(created.id);
@@ -222,7 +223,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
       {!stage && !!teams.length && <Button onPress={() => browse(!overview)}>{overview ? "返回团队" : "团队控制台"}</Button>}
       {!stage && !!teams.length && <SettingMenu label="团队记录" value={creating ? "团队记录" : team.goal.slice(0, 22)}
         options={teams.map(t => ({ id: t.id, label: (t.staged ? "待审批" : labels[t.status]) + " · " + t.goal.slice(0, 36) }))}
-        disabled={busy} onSelect={id => { select(id); setDraft(false); browse(false); setError(undefined); }} />}
+        disabled={busy} onSelect={id => { setTodo(undefined); select(id); setDraft(false); browse(false); setError(undefined); }} />}
       {!creating && <Button kind="primary" disabled={busy} onPress={() => { setDraft(true); browse(false); setError(undefined); }}>新建团队</Button>}
     </View>
     <ErrorText error={loadError ?? error} />
@@ -239,7 +240,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
               <Text style={s.hint}>{project} · {t.name || "临时团队"} · {t.staged ? "待审批" : labels[t.status]} · {t.members.filter(m => m.submitted).length}/{t.members.filter(m => !m.removed).length}
                 {t.createdAt ? " · " + new Date(t.createdAt).toLocaleString() : ""}</Text>
             </View>
-            <Button onPress={() => { select(t.id); setDraft(false); browse(false); }}>查看团队</Button>
+            <Button onPress={() => { setTodo(undefined); select(t.id); setDraft(false); browse(false); }}>查看团队</Button>
           </View>)}
       </View>)}
     </> : creating ? <>
@@ -261,10 +262,11 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
             options={providers} disabled={busy || gitTeam} onSelect={id => { setProvider(id); configure({}); }} />
         </View>
         {target?.manage ? <Text style={s.hint}>在下方设置分工并保存。每次创建任务时单独填写目标。</Text> : <>
+        {todo && <Text style={s.hint}>批准后，原待办将更新为团队主任务。</Text>}
         <Field label="目标与验收要求" value={goal} onChange={setGoal} multiline placeholder="例如：从性能和可靠性两个角度审查最近的提交，列出证据和修复建议" />
         <Text style={s.hint}>快速规划使用目标文本，项目会话规划可读取项目。成员共享目录，写入任务串行启动。只读 Codex 使用手动审批，其余 Agent 的只读要求由提示词传达。</Text>
         {!planning && <Text style={s.hint}>自动规划支持 Codex 和 Antigravity，也可手动添加任务。</Text>}
-        {!stage && providerId === "codex" && !members.length && <Button disabled={busy || !goal.trim() || !projectId} onPress={() => run(async () => {
+        {!todo && !stage && providerId === "codex" && !members.length && <Button disabled={busy || !goal.trim() || !projectId} onPress={() => run(async () => {
           const task = await client.call("team.plan", { projectId, goal, model: captain.model });
           await AsyncStorage.setItem(key, JSON.stringify({ templates }));
           open(task);
@@ -363,7 +365,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
           });
           return;
         }
-        setMembers([]); setGoal(""); setSource(undefined); setFeedback(""); setName(""); setDraft(false); confirm(false);
+        setTodo(undefined); setMembers([]); setGoal(""); setSource(undefined); setFeedback(""); setName(""); setDraft(false); confirm(false);
       }}>{discard ? "确认放弃草稿" : "放弃本次计划"}</Button>}
       <ErrorText error={error} />
       {!target?.manage && !!members.length && <Text style={s.hint}>全部成员提交后，负责人将自动汇总并交给你验收。</Text>}

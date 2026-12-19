@@ -2674,6 +2674,36 @@ test("supports a separately configured provider module and recovers interrupted 
   await waitTask(after, interrupted.id, "review");
 });
 
+test("existing todos adopt roles or become team objectives once, only after validation", async () => {
+  const client = await connect((await start()).connection.direct);
+  const project = await client.call("project.add", { path: scratch() });
+  const providerId = "codex";
+  await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  const library = await client.call("team.manage", { revision: 0, change: { op: "role", role: {
+    name: "Reviewer", providerId, persona: "Review", manual: true, skills: [], servers: [], mode: "inherit",
+  } } });
+  const role = library.roles[0];
+  const first = await client.call("task.create", { description: "idea" });
+  const request = { todo: { id: first.id, updatedAt: first.updatedAt }, roleId: role.id, projectId: project.id,
+    title: "Review", description: "Check login" };
+  await expect(client.call("team.roleTask", { ...request, roleId: role.id + "-missing" })).rejects.toThrow();
+  const assigned = await client.call("team.roleTask", request);
+  expect(assigned).toMatchObject({ id: first.id, createdAt: first.createdAt, roleLabel: role.name, projectId: project.id });
+  await expect(client.call("team.roleTask", request)).rejects.toThrow();
+  const second = await client.call("task.create", { description: "idea 2" });
+  const member = { providerId, title: "Check", instruction: "read", needs: [], write: false };
+  const plan = { todo: { id: second.id, updatedAt: second.updatedAt }, projectId: project.id, goal: "Check",
+    captain: { providerId }, members: [member] };
+  await expect(client.call("team.start", { ...plan, members: [{ ...member, needs: [0] }] })).rejects.toThrow();
+  await expect(client.call("team.start", { ...plan, todo: { id: second.id, updatedAt: "stale" } })).rejects.toThrow();
+  expect((await client.call("board.get", {})).tasks).toHaveLength(2);
+  const team = await client.call("team.start", plan);
+  await expect(client.call("team.start", plan)).rejects.toThrow();
+  const board = await client.call("board.get", {});
+  expect(board.tasks.filter(t => t.id === second.id)).toHaveLength(0);
+  expect(board.teamTasks).toMatchObject([{ id: second.id, teamId: team.id, createdAt: second.createdAt }]);
+});
+
 test("team library pins Git packages, migrates roles and keeps running objectives independent", async () => {
   const client = await connect((await start()).connection.direct);
   const project = await client.call("project.add",{path:scratch()});

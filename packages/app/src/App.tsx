@@ -316,6 +316,8 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
       </View>
     </View>;
 
+  const todoMachine = selection && fleet.machines.find(m => m.key === selection.machine);
+  const todo = todoMachine?.snapshot?.tasks.find(t => t.id === selection?.task);
   return <TeamNavigation.Provider value={teamUI ? target => {
     if (target.machineKey) setTeamKey(target.machineKey);
     changeScope(); setTeamTarget(target); setPanelKey("teams");
@@ -436,11 +438,16 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
       ? <BoardForm kind="task" fleet={fleet} machine={taskAction.item.machine} task={taskAction.item.task}
           project={taskAction.item.project} close={() => setTaskAction(undefined)} openChat={openChat} />
       : <TaskActionDialog action={taskAction} fleet={fleet} close={() => setTaskAction(undefined)} />)}
-    {selection && <TodoDetail key={`${selection.machine}/${selection.task}`} selection={selection}
+    {selection && (todo && todo.stage === "todo" && !todo.roleLabel && !todo.teamId &&
+      todoMachine?.status === "online" && todoMachine.snapshot?.capabilities?.taskWorkspace
+      ? <BoardForm key={todo.id} kind="task" fleet={fleet} machine={todoMachine} task={todo} launch
+          project={todoMachine.snapshot.projects.find(p => p.id === todo.projectId)}
+          close={() => setSelection(undefined)} openChat={openChat} />
+      : <TodoDetail key={`${selection.machine}/${selection.task}`} selection={selection}
       fleet={fleet} close={() => setSelection(undefined)} edit={(item) => {
         setSelection(undefined);
         setTaskAction({ kind: "edit", item });
-      }} openChat={(task) => openChat(selection.machine, task)} />}
+      }} openChat={(task) => openChat(selection.machine, task)} />)}
     {form && <BoardForm key={form} kind={form} openChat={openChat} fleet={fleet} machine={scopedMachine} project={scopedProject}
       close={() => setForm(undefined)} />}
     {asking && <QuickAskDialog fleet={fleet} close={() => setAsking(false)}

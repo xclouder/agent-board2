@@ -146,7 +146,9 @@ try {
   await button("全局看板").click();
   await button("新建任务").click();
   await page.getByLabel("任务详情",{exact:true}).fill("分析首页启动卡顿");
-  await button("执行设置").click();
+  await page.getByLabel("任务标题（可选）").fill("分析首页启动卡顿");
+  await button("加入待办").click();
+  await button("分析首页启动卡顿").click();
   await button("选择项目").click();
   await button("Teams project").last().click();
   await button("团队协作").click();
@@ -160,7 +162,8 @@ try {
   await button("新建任务").click();
   await page.getByLabel("任务详情",{exact:true}).fill("核对启动日志中的首帧时间");
   await page.getByLabel("任务标题（可选）").fill("首帧时间核对");
-  await button("执行设置").click();
+  await button("加入待办").click();
+  await button("首帧时间核对").click();
   await button("选择项目").click();
   await button("Teams project").last().click();
   await button("使用角色").click();
@@ -168,7 +171,7 @@ try {
   await page.getByRole("heading",{name:"角色预览"}).waitFor();
   await page.getByText("@android/trace-review",{exact:true}).first().waitFor();
   await shot("create-role-task");
-  await button("加入待办").click();
+  await button("保存修改").click();
   await button("首帧时间核对").waitFor();
   await shot("objectives");
   const active = (await client.call("team.list",{})).find(t=>t.goal==="分析首页启动卡顿");
