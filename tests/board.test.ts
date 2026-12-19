@@ -2782,3 +2782,53 @@ test("role skills are native on first turn and require independently approved ch
   expect((await waitTask(client,taskId,"review")).messages.some(m=>m.text.includes("验收通过"))).toBe(true);
   await client.call("task.finish",{taskId});
 },30000);
+
+test("portable capability sources resolve the same skill and MCP names across hosts, reject namespace drift and retain approved releases", async () => {
+  const location=scratch();
+  mkdirSync(join(location,"skills"));
+  writeFileSync(join(location,"skills","SKILL.md"),"---\nname: trace\ndescription: Analyze a trace\n---\n# Example");
+  writeFileSync(join(location,"mcp.yaml"),"name: logs\ncommand: node\n");
+  const file=join(location,"agentboard.yaml");
+  writeFileSync(file,"namespace: android\n");
+  const git=(...args:string[])=>execFileSync("git",args,{cwd:location,stdio:"pipe"});
+  git("init","-b","main");
+  git("add",".");
+  git("-c","user.name=test","-c","user.email=test@example.org","commit","-m","sources");
+  const a=await connect((await start()).connection.direct);
+  const b=await connect((await start()).connection.direct);
+  const sync=(client:BoardClient,revision:number,source:Omit<import("@agentboard2/protocol").SourceConfig,"scope">&{scope?:string})=>
+    client.call("team.manage",{revision,change:{op:"sync",source}});
+  const local={kind:"local" as const,location};
+  const first=(await sync(a,0,local)).sources[0];
+  const repo=(await sync(b,0,{kind:"git",location})).sources[0];
+  for (const source of [first,repo]) {
+    expect(source).toMatchObject({scope:"android",scopeOrigin:"manifest"});
+    expect(source.packages.map(p=>p.name).sort()).toEqual(["@android/logs","@android/trace"]);
+  }
+  const {name,digest}=first.packages.find(p=>p.kind==="skill")!;
+  await a.call("team.manage",{revision:1,change:{op:"select",sourceId:first.id,name,digest}});
+  await b.call("team.manage",{revision:1,change:{op:"select",sourceId:repo.id,name,digest}});
+  const role={name:"QA",providerId:"codex",persona:"",manual:true,mode:"inherit" as const,servers:[],
+    skills:[{name,range:"latest",optional:false}]};
+  const sourceLock=await a.call("team.previewRole",{role});
+  expect((await b.call("team.previewRole",{role})).packages[0]).toMatchObject({name,digest,version:sourceLock.packages[0].version});
+  await expect(sync(a,2,{kind:"git",location})).rejects.toThrow("已被其他来源");
+  await expect(sync(a,2,{...local,scope:"other"})).rejects.toThrow("冲突");
+  writeFileSync(file,"namespace: changed\n");
+  await expect(sync(a,2,first)).rejects.toThrow("冲突");
+  writeFileSync(file,"namespace: 'Bad Name'\n");
+  await expect(sync(a,2,first)).rejects.toThrow("无效");
+  writeFileSync(file,"{}");
+  await expect(sync(a,2,first)).rejects.toThrow("移除命名空间");
+  await expect(sync(a,2,local)).rejects.toThrow("未声明命名空间");
+  const legacy=(await sync(b,2,{...local,scope:"legacy"})).sources.find(s=>s.scope==="legacy")!;
+  expect(legacy.scopeOrigin).toBe("legacy");
+  expect((await sync(b,3,legacy)).sources.find(s=>s.id===legacy.id)?.scope).toBe("legacy");
+  const saved=await a.call("team.library",{});
+  expect(saved.revision).toBe(2);
+  expect(saved.releases[0]).toMatchObject({name,digest});
+  writeFileSync(join(location,"skills","skill.json"),JSON.stringify({name:"@android/trace"}));
+  expect((await sync(a,2,first)).sources[0]).toMatchObject({scope:"android",scopeOrigin:"package"});
+  writeFileSync(join(location,"mcp.yaml"),"name: '@other/logs'\ncommand: node\n");
+  await expect(sync(a,3,first)).rejects.toThrow("冲突");
+},30000);

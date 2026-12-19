@@ -305,9 +305,9 @@ function Remove({ label, run }: { label: string; run(): void }) {
 }
 
 function Sources({ hostKey, db, busy, projectId, save, select }: Editor & { select(v: string): void }) {
-  const [draft, set] = useState<SourceConfig>({ kind: "git", location: "", scope: "" });
+  const [draft, set] = useState<Omit<SourceConfig, "scope">>({ kind: "git", location: "" });
   const [open, toggle] = useState(!db.sources.length);
-  const { kind, location, scope, ref } = draft;
+  const { kind, location, ref } = draft;
   return (
     <>
       <View style={s.row}>
@@ -329,20 +329,12 @@ function Sources({ hostKey, db, busy, projectId, save, select }: Editor & { sele
               <Button
                 key={id}
                 kind={id === kind ? "primary" : "secondary"}
-                onPress={() =>
-                  set({ kind: id as SourceConfig["kind"], location: "", scope: id === "codex" ? "codex" : "" })
-                }
+                onPress={() => set({ kind: id as SourceConfig["kind"], location: "" })}
               >
                 {label}
               </Button>
             ))}
           </View>
-          <Field
-            label="命名空间"
-            value={scope}
-            placeholder="例如 android，对应 @android/技能名"
-            onChange={(scope) => set({ ...draft, scope })}
-          />
           {(kind === "git" || kind === "local") && (
             <Field
               label={kind === "git" ? "Git 仓库地址" : "目录路径"}
@@ -353,6 +345,13 @@ function Sources({ hostKey, db, busy, projectId, save, select }: Editor & { sele
           {kind === "git" && (
             <Field label="分支或标签（默认 HEAD）" value={ref ?? ""} onChange={(ref) => set({ ...draft, ref })} />
           )}
+          <Text style={s.hint}>
+            {kind === "git" || kind === "local"
+              ? "命名空间从能力源自动读取。根目录 agentboard.yaml 可声明 namespace: android，也可在包中声明 @android/包名。"
+              : kind === "codex"
+                ? "命名空间为 @codex。"
+                : "优先读取工程根目录 agentboard.yaml 的命名空间，未声明时按工程目录名生成。"}
+          </Text>
           <Text style={s.hint}>
             {kind === "git"
               ? "支持 SSH、HTTPS 和工程机 Git。使用工程机的 Git 凭据，地址中请勿包含令牌。"
@@ -372,7 +371,9 @@ function Sources({ hostKey, db, busy, projectId, save, select }: Editor & { sele
               </Button>
             )}
             <Button
-              disabled={busy || !scope || (kind === "project" && !projectId)}
+              disabled={
+                busy || ((kind === "local" || kind === "git") && !location.trim()) || (kind === "project" && !projectId)
+              }
               kind="primary"
               onPress={() =>
                 save({ op: "sync", source: { ...draft, projectId: kind === "project" ? projectId : undefined } }, () =>
@@ -428,6 +429,13 @@ function Sources({ hostKey, db, busy, projectId, save, select }: Editor & { sele
             <View style={s.row}>
               <Text style={[s.title, s.flex]}>@{src.scope}</Text>
               <Text style={s.tag}>{kinds[src.kind]}</Text>
+              <Text style={s.hint}>
+                {
+                  { manifest: "清单声明", package: "包名声明", builtin: "自动生成", legacy: "沿用原命名空间" }[
+                    src.scopeOrigin ?? "legacy"
+                  ]
+                }
+              </Text>
               <Button disabled={busy} onPress={() => save({ op: "sync", source: src })}>
                 同步
               </Button>

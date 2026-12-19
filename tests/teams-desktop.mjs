@@ -84,8 +84,10 @@ try {
   };
   await page.setViewportSize({width:1380,height:1040});
   await button("能力管理").click();
+  await shot("source-subscription");
   await button("本地目录").click();
-  await page.getByLabel("命名空间").fill("android");
+  assert.equal(await page.getByLabel("命名空间").count(),0);
+  writeFileSync(join(skills,"agentboard.yaml"),"namespace: android\n");
   await page.getByLabel("目录路径").fill(skills);
   await button("扫描并订阅").click();
   await page.getByText("@android",{exact:true}).waitFor();

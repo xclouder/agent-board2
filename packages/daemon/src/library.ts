@@ -346,21 +346,38 @@ export class LibraryService {
       for (const role of roles) saveRole({ ...role, shared: false });
       if (roster) saveRoster({ ...roster, shared: false });
     } else if (c.op === "sync") {
-      if (!authorizedSource(this.refs, c.source)) throw Error("组织来源已失效，请刷新");
       const existing = db.sources.find((s) => s.id === c.source.id);
+      const input = { ...c.source, scope: c.source.scope ?? existing?.scope ?? "" };
+      if (!authorizedSource(this.refs, input)) throw Error("组织来源已失效，请刷新");
       if (c.source.id && !existing) throw new Error("来源不存在");
       if (
         existing &&
-        (existing.scope !== c.source.scope ||
+        (existing.scope !== input.scope ||
           existing.organizationId !== c.source.organizationId ||
           existing.kind !== c.source.kind ||
           existing.location !== c.source.location ||
           existing.projectId !== c.source.projectId)
       )
         throw new Error("不能替换已有来源的身份");
-      if (db.sources.some((s) => s.scope === c.source.scope && s.id !== c.source.id))
-        throw new Error("命名空间已被其他来源使用");
-      const source = await this.adapter(c.source).scan();
+      const cacheId = input.kind === "git" && !existing ? randomUUID() : undefined;
+      const source = await (async () => {
+        try {
+          const scanned = await this.adapter(cacheId ? { ...input, id: cacheId } : input).scan();
+          check();
+          if (db.sources.some((s) => s.scope === scanned.scope && s.id !== scanned.id))
+            throw new Error("命名空间 @" + scanned.scope + " 已被其他来源使用，请检查原订阅");
+          if (
+            (existing?.scopeOrigin === "manifest" || existing?.scopeOrigin === "package") &&
+            scanned.scopeOrigin !== "manifest" &&
+            scanned.scopeOrigin !== "package"
+          )
+            throw new Error("能力源已移除命名空间声明，请恢复 @" + existing.scope + " 后再同步");
+          return scanned;
+        } catch (error) {
+          if (cacheId) rmSync(join(this.home, "repositories", cacheId), { recursive: true, force: true });
+          throw error;
+        }
+      })();
       db.sources = [...db.sources.filter((s) => s.id !== source.id), source];
       for (const pkg of db.releases.filter((p) => p.sourceId === source.id))
         pkg.missing = !source.packages.some((p) => p.name === pkg.name && p.kind === pkg.kind);

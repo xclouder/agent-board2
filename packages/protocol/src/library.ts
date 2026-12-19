@@ -39,7 +39,7 @@ export interface Artifact {
   commit?: string;
   hashes?: Record<string, string>;
 }
-export type Source = SourceConfig & { id: string; packages: Artifact[]; updatedAt: string; commit?: string };
+export type Source = SourceConfig & { scopeOrigin?: "manifest" | "package" | "builtin" | "legacy"; id: string; packages: Artifact[]; updatedAt: string; commit?: string };
 export interface Release extends Artifact {
   sourceId: string;
   deprecated?: boolean;
@@ -88,7 +88,7 @@ export interface Library {
   bindings: { projectId: string; alias: string; name: string }[];
 }
 export const libraryChange = z.discriminatedUnion("op", [
-  z.object({ op: z.literal("sync"), source: sourceConfig }),
+  z.object({ op: z.literal("sync"), source: sourceConfig.partial({ scope: true }) }),
   z.object({ op: z.literal("forget"), id: key }),
   z.object({ op: z.literal("select"), sourceId: key, name: key, digest: key }),
   z.object({ op: z.literal("deprecate"), name: key, value: z.boolean() }),

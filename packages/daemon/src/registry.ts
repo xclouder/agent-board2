@@ -9,7 +9,7 @@ import { lstat, readdir, readFile } from "node:fs/promises";
 import { parse as yaml } from "yaml";
 import { parse as toml } from "smol-toml";
 import semver from "semver";
-import { mcpDefinition, type Artifact, type Source, type SourceConfig } from "@agentboard2/protocol";
+import { sourceConfig, mcpDefinition, type Artifact, type Source, type SourceConfig } from "@agentboard2/protocol";
 
 export type Files = Map<string, Buffer>;
 export interface Registry {
@@ -55,6 +55,14 @@ function requirements(raw: unknown) {
     return [name, range] as const;
   });
   return Object.fromEntries(items);
+}
+
+// Resolve once per source so unqualified packages never depend on scan order.
+function declaredScope(value: unknown, file: string) {
+  const parsed = sourceConfig.shape.scope.safeParse(value);
+  if (!parsed.success)
+    throw Error(file + " 的命名空间无效，请使用 1–64 位小写字母、数字、点、下划线或短横线，以字母或数字开头");
+  return parsed.data;
 }
 
 export class DirectoryRegistry implements Registry {
@@ -107,7 +115,22 @@ export class DirectoryRegistry implements Registry {
       (n) => !n.split("/").some((p) => ignored.has(p) || /^\.env($|\.)|\.pem$|^id_rsa$/i.test(p)),
     );
     const packages: Artifact[] = [];
+    const anonymous = new Set<Artifact>();
     const manifest = names.includes("agentboard.yaml") ? parse(String(await this.read("agentboard.yaml"))) : {};
+    const portable = this.source.kind === "git" || this.source.kind === "local";
+    let scope = this.source.scope;
+    let scopeOrigin: Source["scopeOrigin"] = portable ? "legacy" : "builtin";
+    const claim = (value: unknown, file: string, origin: "manifest" | "package") => {
+      const next = declaredScope(value, file);
+      if (scope && scope !== next)
+        throw Error(file + " 声明的命名空间 @" + next + " 与 @" + scope + " 冲突，已停止同步");
+      scope = next;
+      if (scopeOrigin !== "manifest") scopeOrigin = origin;
+    };
+    if (portable) {
+      for (const key of ["namespace", "scope"])
+        if (Object.hasOwn(manifest, key)) claim(manifest[key], "agentboard.yaml", "manifest");
+    }
     const entries = [manifest.skills, manifest.mcp].flatMap((list) => (Array.isArray(list) ? list.map(plain) : []));
     for (const entry of names.filter((n) => /(^|\/)(SKILL\.md|mcp\.(yaml|json))$/.test(n))) {
       const dir = dirname(entry) === "." ? "" : dirname(entry);
@@ -118,16 +141,22 @@ export class DirectoryRegistry implements Registry {
       const info = (dir ? dir + "/" : "") + "skill.json";
       const front = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
       const infoText = skill && names.includes(info) ? String(await this.read(info)) : undefined;
-      const meta = skill
-        ? { ...(front ? parse(front[1]) : {}), ...(infoText ? plain(JSON.parse(infoText)) : {}) }
-        : parse(raw);
-      const slug = String(declared?.name ?? meta.name ?? basename(dir || this.root))
+      const metadata = skill ? (front ? parse(front[1]) : {}) : parse(raw);
+      const meta = infoText ? { ...metadata, ...plain(JSON.parse(infoText)) } : metadata;
+      if (portable) {
+        for (const value of [declared?.name, metadata.name, meta.name]) {
+          if (typeof value !== "string" || !value.startsWith("@")) continue;
+          const match = /^@([^/]+)\/([^/]+)$/.exec(value);
+          if (!match) throw Error(entry + " 包名应为 @命名空间/包名");
+          claim(match[1], entry, "package");
+        }
+      }
+      const fallback = dir ? basename(dir) : portable ? (skill ? "skill" : "mcp") : basename(this.root);
+      const name = String(declared?.name ?? meta.name ?? fallback)
         .replace(/^@[^/]+\//, "")
         .toLowerCase()
         .replace(/[^a-z0-9._-]+/g, "-");
-      const name = "@" + this.source.scope + "/" + slug;
-      if (!namePattern.test(name) || name.length > 120 || packages.some((p) => p.name === name))
-        throw new Error("无效或重复的包名 " + name);
+      if (!/^[a-z0-9][a-z0-9._-]*$/.test(name)) throw new Error("无效或重复的包名 " + name);
       const version = declared?.version ?? meta.version;
       if (version && !semver.valid(String(version))) throw new Error(name + " 版本需为 x.y.z");
       const prefix = dir ? dir + "/" : "";
@@ -177,10 +206,24 @@ export class DirectoryRegistry implements Registry {
       );
       pkg.digest = digest(content);
       pkg.version = version ? String(version) : "0.0.0+" + pkg.digest.slice(0, 12);
+      if (!dir && !declared?.name && !meta.name) anonymous.add(pkg);
       packages.push(pkg);
       if (packages.length > 500) throw new Error("单个能力源最多 500 个包");
     }
-    return { ...this.source, packages, commit: this.commit, updatedAt: new Date().toISOString() };
+    if (!scope)
+      throw Error("能力源未声明命名空间。请在根目录 agentboard.yaml 中添加 namespace: android，或使用 @android/包名");
+    const found = new Set<string>();
+    for (const pkg of packages) {
+      if (scopeOrigin === "legacy" && anonymous.has(pkg))
+        pkg.name = basename(this.root)
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]+/g, "-");
+      pkg.name = "@" + scope + "/" + pkg.name;
+      if (!namePattern.test(pkg.name) || pkg.name.length > 120 || found.has(pkg.name))
+        throw Error("无效或重复的包名 " + pkg.name);
+      found.add(pkg.name);
+    }
+    return { ...this.source, scope, scopeOrigin, packages, commit: this.commit, updatedAt: new Date().toISOString() };
   }
 }
 
@@ -224,10 +267,28 @@ export function registry(home: string, input: SourceConfig, project?: string): R
   if (source.kind === "local") return new DirectoryRegistry(source, source.location);
   if (source.kind === "project" && !project) throw new Error("请选择工程");
   const base = project || homedir();
+
   const codex = project ? join(project, ".codex") : resolve(process.env.CODEX_HOME || join(base, ".codex"));
   const roots = [join(base, ".agents", "skills"), join(codex, "skills")];
   return {
     async scan() {
+      let scopeOrigin: Source["scopeOrigin"] = "builtin";
+      if (project) {
+        const path = join(project, "agentboard.yaml");
+        const config = existsSync(path) ? parse(String(await readFile(path))) : {};
+        if (Object.hasOwn(config, "namespace") || Object.hasOwn(config, "scope")) {
+          const scope = declaredScope(config.namespace ?? config.scope, "agentboard.yaml");
+          if (source.scope && source.scope !== scope) throw Error("工程命名空间已变化，请检查原订阅");
+          source.scope = scope;
+          scopeOrigin = "manifest";
+        } else if (!source.scope)
+          source.scope =
+            "project-" +
+            basename(project)
+              .toLowerCase()
+              .replace(/[^a-z0-9._-]+/g, "-")
+              .slice(0, 56);
+      } else if (!source.scope) source.scope = "codex";
       const packages: Artifact[] = [];
       for (const [i, dir] of roots.entries()) {
         if (!existsSync(dir)) continue;
@@ -257,7 +318,7 @@ export function registry(home: string, input: SourceConfig, project?: string): R
           });
         }
       }
-      return { ...source, packages, updatedAt: new Date().toISOString() };
+      return { ...source, scopeOrigin, packages, updatedAt: new Date().toISOString() };
     },
     async fetch(pkg) {
       return new DirectoryRegistry(source, roots[Number(pkg.path[0])]).fetch({ ...pkg, path: pkg.path.slice(2) });
