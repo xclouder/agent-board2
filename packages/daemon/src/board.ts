@@ -2417,7 +2417,7 @@ export class Board {
           text: "派发至 " + (member.role || member.title) + " · " + member.providerId });
       }
       if (roleLock) {
-        task.roleLabel = roleLock.role.name+(roleLock.organization?" · "+roleLock.organization.name+" v"+roleLock.organization.revision:"");
+        task.roleLabel = roleLock.role.name+(roleLock.organization?" · "+roleLock.organization.name+" · "+(roleLock.organization.commit?.slice(0,8) ?? "v"+roleLock.organization.revision):"");
         if (roleLock.role.manual) task.chatApproval = "manual";
       }
       state.tasks.push({ task, messages: [], roleLock, ...(teamLink && { teamId: teamLink.id, teamSummaryIndex, accepted: teamLink.received }) });

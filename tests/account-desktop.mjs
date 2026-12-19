@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { createRequire } from "node:module";
 import { accountRequest } from "@agentboard2/protocol";
 import { _electron } from "playwright-core";
+import { gitConfig } from "./fixtures/git-config.mjs";
 import { teamRelay } from "./fixtures/team-relay.mjs";
 import { accountServer } from "../packages/daemon/dist/account-server.js";
 import { execFile } from "node:child_process";
@@ -25,10 +26,11 @@ let app, page, remote;
 const controller = new AbortController();
 const cli = promisify(execFile);
 try {
+  const fixture = gitConfig(root);
   app = await _electron.launch({
     executablePath: createRequire(import.meta.url)("electron"),
     args: [resolve("packages/desktop"), "--user-data-dir=" + join(root, "profile")],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, AGENTBOARD2_HOME: home },
+    env: { ...process.env, ...fixture.env, ELECTRON_RUN_AS_NODE: undefined, AGENTBOARD2_HOME: home },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(12000);
@@ -62,23 +64,19 @@ try {
   await fill("新组织名称","客户端研发");
   await button("创建组织").click();
   await button("生成组织邀请码").waitFor();
-  await button("新建组织角色").click();
-  await fill("角色名称","客户端开发");
-  await fill("角色提示词","负责客户端实现和单元测试");
-  await button("保存组织角色").click();
-  await button("新建组织团队").click();
-  await fill("组织团队名称","客户端交付组");
-  await button("添加分工").click();
-  await button("绑定角色").click();
-  await page.getByRole("menuitem",{name:"客户端开发",exact:true}).click();
-  await fill("角色或任务名","实现功能");
-  await fill("职责与交付物","完成客户端实现并提交测试结果");
-  await button("保存组织团队").click();
-  await page.getByText("客户端交付组",{exact:true}).waitFor();
+  {
+  const address="http://127.0.0.1:"+server.address().port;
+  const {token}=await accountRequest(address,"login",{email:"damon@example.com",password,device:"fixture"});
+  const [org]=(await accountRequest(address,"directory",{},token)).organizations;
+  await accountRequest(address,"org-source",{id:org.id,revision:org.revision,source:fixture.source},token);
+  await button("刷新").first().click();
+  await button("扫描并审查版本").waitFor();
   await shot("workspace-organizations");
-  await button("查看配置").last().click();
-  await page.getByText(/实现功能 · 客户端开发/).waitFor();
-  await shot("organization-team");
+  await button("扫描并审查版本").click();
+  await button("确认").click();
+  await page.getByText(/扫描完成/).waitFor();
+  if(await button("新建组织角色").count())throw Error("Unexpected org editor");
+  }
   if(await button("导入个人空间").count())throw Error("Unexpected import action");
   if(await button("关闭弹窗").count())throw Error("Account page should not be a modal");
   await button("角色管理").click();

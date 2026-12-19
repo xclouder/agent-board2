@@ -9,7 +9,7 @@ export function adminBrowser() {
     disabled: number;
     devices: number;
   };
-  type Org = { id: string; name: string; owner: string };
+  type Org = { revision:number; sources:{scope:string;location:string;ref?:string}[]; id: string; name: string; owner: string };
   type Log = { at: number; actor: string; event: string; target: string };
   type State = {
     registrations: import("@agentboard2/protocol").RegistrationRequest[];
@@ -131,7 +131,7 @@ export function adminBrowser() {
           .map(
             (o) => `<tr>
     <td><strong>${h(o.name)}</strong></td><td>${user(owner(o))}</td><td>${list(o).length} 人</td>
-    <td>${btn("管理成员", "members", o.id, "link")}${btn("编辑", "edit", o.id, "link")}${btn("解散", "dissolve", o.id, "link danger")}</td></tr>`,
+    <td>${btn("Git 来源", "git", o.id, "link")}${btn("管理成员", "members", o.id, "link")}${btn("编辑", "edit", o.id, "link")}${btn("解散", "dissolve", o.id, "link danger")}</td></tr>`,
           ),
       );
     return logs(state.events.filter((v) => matches(v.event, v.actor, v.target)));
@@ -224,6 +224,16 @@ export function adminBrowser() {
   }
   const picker = (label: string, users: User[]) =>
     `<label>${label}<select name="email" required><option value="">请选择用户</option>${users.map((u) => `<option value="${h(u.email)}">${h(u.name)} · ${h(u.email)}</option>`).join("")}</select></label>`;
+  function repositories(id:string) {
+    const o=group(id);
+    dialog(h(o.name)+" · Git 来源","git-source",
+      '<input type="hidden" name="revision" value="'+o.revision+'">'+
+      '<p>客户端确认来源后，从仓库读取 roles/*.json 和 teams/*.json。凭据仅在执行主机配置。</p>'+
+      o.sources.map(s=>`<div class="member"><div><b>@${h(s.scope)} · ${h(s.ref || "HEAD")}</b><p>${h(s.location)}</p></div>${btn("撤下","git-drop",id+":"+s.scope,"link danger")}</div>`).join("")+
+      field("命名空间（与 agentboard.yaml 一致）","scope")+
+      field("Git 仓库地址","location")+field("分支或标签（默认 HEAD）","ref","text","","maxlength=200"),
+      "保存来源",id);
+  }
   function members(id: string) {
     const o = group(id),
       choices = state.users.filter((u) => !u.disabled && !member(o, u));
@@ -276,6 +286,15 @@ export function adminBrowser() {
       );
     if (action === "create-org")
       dialog("创建组织", action, field("组织名称", "name") + picker("组织所有者", active), "创建组织");
+    if(action==="git") repositories(id);
+    if(action==="git-drop"){
+      const [org,scope]=id.split(":");
+      if(confirm("确认撤下 @"+scope+"？新任务将无法使用该来源。")){
+        await api(action,{id:org,scope,revision:String(group(org).revision)});
+        await refresh();
+        repositories(org);
+      }
+    }
     if (action === "members") members(id);
     if (action === "edit")
       dialog(
@@ -371,6 +390,7 @@ export function adminBrowser() {
     if (op === "activate") data.link = activation;
     if (op === "bootstrap") data.proof = rootProof;
     if (op === "settings" && !confirm("确认更新全局注册策略、会话有效期和 Relay 地址？")) return;
+    if(op==="git-source" && group(id).sources.some(s=>s.scope===data.scope.trim()) && !confirm("确认替换同名 Git 来源？"))return;
     const result = await api(op, { ...data, id });
     rootProof = "";
     if (op === "activate") {
@@ -394,7 +414,8 @@ export function adminBrowser() {
           "<p>请通过可信渠道交给对应用户。关闭后如需重新获取，请重新签发。</p>",
         "",
       );
-    } else if (op === "add" || op === "remove") members(id);
+    } else if (op === "git-source") repositories(id);
+    else if (op === "add" || op === "remove") members(id);
   }
   let busy = false;
   async function run(fn: () => Promise<void>) {

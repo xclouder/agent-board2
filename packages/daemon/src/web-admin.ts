@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { accountOrigin, type AccountInfo } from "@agentboard2/protocol";
+import { orgSource, type OrgSource, accountOrigin, type AccountInfo } from "@agentboard2/protocol";
 import { hash, secret, key, transaction, settings } from "./account-admin.js";
 import { adminBrowser } from "./admin-browser.js";
 import { adminStyles } from "./admin-styles.js";
@@ -153,7 +153,7 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
     FROM users u LEFT JOIN personal p ON p.email=u.email LEFT JOIN user_status s ON s.email=u.email ORDER BY u.rowid DESC`,
         Date.now(),
       ),
-      orgs: all("SELECT id,name,owner FROM organizations ORDER BY rowid DESC"),
+      orgs: all("SELECT id,name,owner,revision,sources FROM organizations ORDER BY rowid DESC").map(o=>({...o,sources:JSON.parse(String(o.sources))})),
       members: all("SELECT org,member FROM memberships"),
       events: all("SELECT at,actor,event,target FROM admin_audit ORDER BY id DESC LIMIT 200"),
       online: Number(
@@ -231,9 +231,24 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
       return { id };
     }
     const id = field(input, "id"),
-      org = one("SELECT owner,name FROM organizations WHERE id=?", id);
+      org = one("SELECT owner,name,revision,sources FROM organizations WHERE id=?", id);
     if (!org) throw new AdminError("组织不存在");
     const name = String(org.name);
+    if (op === "git-source" || op === "git-drop") {
+      const scope = field(input, "scope", 64);
+      const sources: OrgSource[] = JSON.parse(String(org.sources));
+      const next = sources.filter(s => s.scope !== scope);
+      if (op === "git-source") {
+        const parsed = orgSource.safeParse({ kind:"git", scope, location:field(input,"location",2048), ref:input.ref||undefined });
+        if (!parsed.success) throw new AdminError("请检查命名空间、分支及不含凭据的 HTTPS 或 SSH 仓库地址");
+        next.push(parsed.data);
+        if(next.length>128) throw new AdminError("组织来源过多");
+      } else if(next.length===sources.length) throw new AdminError("来源不存在");
+      if(String(input.revision)!==String(org.revision)) throw new AdminError("组织来源已更新，请刷新",409);
+      run("UPDATE organizations SET sources=?,revision=revision+1 WHERE id=?",JSON.stringify(next),id);
+      audit(actor,op==="git-drop"?"撤下 Git 来源":"设置 Git 来源",name+" · @"+scope);
+      return {};
+    }
     if (op === "dissolve") {
       if (input.confirm !== name) throw new AdminError("请输入完整组织名称");
       run("DELETE FROM codes WHERE purpose=?", "org:" + id);

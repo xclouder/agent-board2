@@ -33,6 +33,8 @@ export function LibraryPanel(props: Props) {
   const [projectId, project] = useState(snapshot.projects[0]?.id ?? "");
   const [scope, filter] = useState("all");
   const organizations = props.fleet.account.directory?.organizations ?? [];
+  const origins = new Map(organizations.map(o=>[o.id,o.name]));
+  for (const ref of Object.values(db?.references ?? {})) origins.set(ref.id,ref.name);
   const generation = JSON.stringify([props.fleet.account.directory?.revision, organizations.map((o) => [o.id, o.revision])]);
   const visible = (item: { id: string }) => scope === "all" || (db?.references?.[item.id]?.id ?? "personal") === scope;
   const [query, search] = useState("");
@@ -106,7 +108,7 @@ export function LibraryPanel(props: Props) {
           </Button>
         )}
       </View>
-      {organizations.length > 0 && section !== "library" && !role && (
+      {origins.size > 0 && section !== "library" && !role && (
         <SettingMenu
           label="配置来源"
           value={
@@ -114,17 +116,19 @@ export function LibraryPanel(props: Props) {
               ? "全部来源"
               : scope === "personal"
                 ? "个人空间"
-                : (organizations.find((o) => o.id === scope)?.name ?? "已退出组织")
+                : (origins.get(scope) ?? "来源不可用")
           }
           options={[
             { id: "all", label: "全部来源" },
             { id: "personal", label: "个人空间" },
-            ...organizations.map((o) => ({ id: o.id, label: o.name })),
+            ...Array.from(origins, ([id,label])=>({id,label})),
           ]}
           onSelect={filter}
         />
       )}
       <ErrorText error={error} />
+      {section !== "library" && db?.sources.map(src => db.gitIssues?.[src.id] &&
+        <ErrorText key={src.id} error={"@" + src.scope + " · " + db.gitIssues[src.id]} />)}
       {db && section !== "library" && !role && <SharedPicker {...args} />}
       {db && section !== "library" && !role && (
         <Text style={s.hint}>
@@ -145,7 +149,7 @@ export function LibraryPanel(props: Props) {
                     <Text style={[s.title, s.flex]}>{r.name}</Text>
                     <Text style={s.tag}>
                       {db.references?.[r.id]
-                        ? db.references[r.id].name + " · 只读"
+                        ? db.references[r.id].name + " · " + db.references[r.id].commit?.slice(0,8) + " · 只读"
                         : r.shared
                           ? "共享"
                           : db.origins?.[r.id]?.host.startsWith("org:")
@@ -201,7 +205,7 @@ export function LibraryPanel(props: Props) {
                   <Text style={[s.title, s.flex]}>{t.name}</Text>
                   <Text style={s.tag}>
                     {db.references?.[t.id]
-                      ? db.references[t.id].name + " · 只读"
+                      ? db.references[t.id].name + " · " + db.references[t.id].commit?.slice(0,8) + " · 只读"
                       : t.shared
                         ? "共享"
                         : db.origins?.[t.id]?.host.startsWith("org:")
@@ -358,7 +362,7 @@ function Sources({ hostKey, db, busy, save, select }: Editor & { select(v: strin
           </Text>
           <Text style={s.hint}>
             {kind === "git"
-              ? "支持 SSH、HTTPS 和工程机 Git。使用工程机的 Git 凭据，地址中请勿包含令牌。"
+              ? "支持 SSH、HTTPS 和工程机 Git。角色和团队从 roles/*.json、teams/*.json 读取。使用工程机的 Git 凭据，地址中请勿包含令牌。"
               : "请填写工程机路径。递归发现 SKILL.md、mcp.yaml 和 mcp.json，不修改原目录。"}
           </Text>
           <View style={s.row}>
@@ -416,6 +420,9 @@ function Sources({ hostKey, db, busy, save, select }: Editor & { select(v: strin
         );
       })}
       {db.sources.map((src) => {
+        const countDefinitions = (items: {id:string}[]) => new Set(items
+          .filter(item=>db.references?.[item.id]?.scope===src.scope)
+          .map(item=>item.id.split(":").at(-1))).size;
         const count = src.packages.filter((v) => v.kind === "skill").length;
         const updates = src.packages.filter((p) =>
           db.releases.some((r) => r.name === p.name && r.digest !== p.digest),
@@ -425,6 +432,7 @@ function Sources({ hostKey, db, busy, save, select }: Editor & { select(v: strin
             <View style={s.row}>
               <Text style={[s.title, s.flex]}>@{src.scope}</Text>
               <Text style={s.tag}>{kinds[src.kind]}</Text>
+              {!!db.gitIssues?.[src.id] && <Text style={s.hint}>Git 配置不可用 · {db.gitIssues[src.id]}</Text>}
               <Text style={s.hint}>
                 {
                   { manifest: "清单声明", package: "包名声明", builtin: "自动生成", legacy: "沿用原命名空间" }[
@@ -442,6 +450,7 @@ function Sources({ hostKey, db, busy, save, select }: Editor & { select(v: strin
             <View style={s.row}>
               <Button onPress={() => select("skill")}>{count} Skills</Button>
               <Button onPress={() => select("mcp")}>{src.packages.length - count} MCP</Button>
+              {src.kind==="git" && <Text style={s.hint}>{countDefinitions(db.roles)} 个角色　·　{countDefinitions(db.rosters)} 个团队</Text>}
               <Text style={s.hint}>
                 {updates} 项有变化　·　{new Date(src.updatedAt).toLocaleString()}
               </Text>
@@ -665,8 +674,7 @@ function Health({
   return error ? <ErrorText error={error} /> : <Text style={s.hint}>执行环境预览　{result || "检查中…"}</Text>;
 }
 
-export function RoleEditor({
-  organization,
+function RoleEditor({
   db,
   client,
   snapshot,
@@ -675,7 +683,7 @@ export function RoleEditor({
   save,
   role: r,
   edit,
-}: Editor & { organization?: string; role: RoleConfig; edit(r?: RoleConfig): void }) {
+}: Editor & { role: RoleConfig; edit(r?: RoleConfig): void }) {
   const change = (patch: Partial<RoleConfig>) => edit({ ...r, ...patch });
   const native = r.providerId === "codex" && r.skillDelivery !== "prompt";
   let invalid = "";
@@ -690,24 +698,9 @@ export function RoleEditor({
       }
     }
   }
-  const approved = db.releases.filter(
-    (pkg) =>
-      !organization ||
-      db.organizationSources?.some(
-        (s) =>
-          s.organization.id === organization &&
-          db.sources.some(
-            (local) =>
-              local.id === pkg.sourceId &&
-              local.kind === "git" &&
-              local.scope === s.scope &&
-              local.location === s.location &&
-              local.ref === s.ref,
-          ),
-      ),
-  );
+  const approved = db.releases;
   const ownerOf = (name: string) =>
-    organization ?? db.sources.find((s) => s.id === approved.find((p) => p.name === name)?.sourceId)?.organizationId;
+    db.sources.find((s) => s.id === approved.find((p) => p.name === name)?.sourceId)?.organizationId;
   const skills = approved.filter(
     (p) => p.kind === "skill" && !p.deprecated && !r.skills.some((v) => v.name === p.name),
   );
@@ -886,10 +879,10 @@ export function RoleEditor({
             )
           }
         >
-          {organization ? "保存组织角色" : "保存角色"}
+          保存角色
         </Button>
         <Button onPress={() => edit()}>取消</Button>
-        {!organization && r.id && (
+        {r.id && (
           <Remove label="删除角色" run={() => save({ op: "deleteRole", id: r.id! }, () => edit())} />
         )}
       </View>

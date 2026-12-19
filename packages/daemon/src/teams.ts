@@ -247,10 +247,15 @@ export class Teams {
       if (this.store.state.teams?.some(t => t.sourceTaskId === sourceTaskId && ["running", "paused"].includes(t.status)))
         throw new Error("该会话已有活动团队");
     }
-    const organizationVersions=this.board.library.versions([rosterId,...members.map(m=>m.roleId)],orgVersions);
+    if (rosterId?.startsWith("org:")) this.board.library.versions([rosterId],orgVersions);
     const roster = this.board.library.roster(rosterId);
     if (rosterId && !roster) throw new Error("常驻团队已移除");
     if (roster) name = roster.name;
+    if (roster && rosterId?.startsWith("org:")) {
+      ({ members, captain, executionPrompt, maxParallel, maxRepairs } = roster);
+      captainControl = false;
+    }
+    const organizationVersions=this.board.library.versions([rosterId,...members.map(m=>m.roleId)],orgVersions);
     const locks = this.board.library.plan(members,projectId);
     for (const member of members) {
       const lock = locks.find(l => l.role.id === member.roleId);

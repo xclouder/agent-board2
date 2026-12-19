@@ -1,4 +1,5 @@
-import { test, expect } from "vitest";
+import { gitConfig } from "./fixtures/git-config.mjs";
+import { test, expect, vi } from "vitest";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -150,7 +151,13 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     await call("org-join", orgCode, other.token);
     await expect(call("org-join", orgCode, other.token)).rejects.toThrow();
     await expect(open(owner.token, org.id)).rejects.toThrow();
-    const source = { kind: "git", scope: "team", location: "https://example.com/dev/tools.git", ref: "main" };
+    const { source, role: orgRole, team: orgRoster, commit, env } = gitConfig(root);
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value as string);
+    const subscribe = async (client: BoardClient) =>
+      client.call("team.manage", {
+        revision: (await client.call("team.library", {})).revision,
+        change: { op: "sync", source: { ...source, kind: "git", organizationId: org.id } },
+      });
     const push = (token: string, item: unknown) => call("org-source", { id: org.id, source: item, revision: 0 }, token);
     await expect(push(other.token, source)).rejects.toThrow();
     await expect(push(owner.token, { ...source, location: "https://secret@example.com/a.git" })).rejects.toThrow();
@@ -165,44 +172,27 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
       call("org-config", { id: org.id, change, revision }, token);
     const createRole = { op: "role", role: { ...ownRole, persona: "org policy" } };
     await expect(saveOrg(createRole, 1, other.token)).rejects.toThrow("所有者");
-    await saveOrg(createRole, 1);
-    await expect(saveOrg({ op: "role", role: { ...ownRole, name: "stale" } }, 1)).rejects.toThrow("刷新");
-    const catalogOf = async () => (await directory(other.token)).organizations[0].catalog!;
-    const orgRole = (await catalogOf()).roles[0];
-    expect(orgRole.persona).toBe("org policy");
-    const localRole = (await a.call("team.library", {})).roles[0];
-    expect(localRole.persona).toBe("private");
-    const rosterFor = (roleId: string) => ({
-      op: "roster",
-      roster: {
-        name: "engineering",
-        captain: { providerId: "codex" },
-        maxParallel: 1,
-        maxRepairs: 1,
-        members: [{ roleId, providerId: "codex", title: "client", instruction: "build", needs: [], write: false }],
-      },
-    });
-    await expect(saveOrg(rosterFor(localRole.id), 2)).rejects.toThrow("本组织角色");
-    await saveOrg(rosterFor(orgRole.id), 2);
-    const orgRoster = (await catalogOf()).rosters[0];
-    expect(orgRoster.members[0].roleId).toBe(orgRole.id);
-    await expect(saveOrg({ op: "remove", id: orgRole.id }, 3)).rejects.toThrow("解除");
-    const refs = await b.call("team.library", {});
+    await expect(saveOrg(createRole, 1)).rejects.toThrow("Git");
+    expect(member.organizations[0]).not.toHaveProperty("catalog");
+    expect((await b.call("team.library", {})).roles).toEqual([]);
+    const refs = await subscribe(b);
+    expect(refs.gitIssues).toEqual({});
+    expect((await subscribe(a)).roles.map((r) => r.persona)).toEqual(["private", "org policy"]);
     const reference = "org:" + org.id + ":" + orgRole.id;
-    expect(refs.revision).toBe(0);
+    expect(refs.revision).toBe(1);
     expect(refs.roles[0].id).toBe(reference);
     expect(refs.rosters[0].members[0].roleId).toBe(reference);
     expect(refs.organizationSources?.[0].scope).toBe(source.scope);
-    expect((await a.call("team.library", {})).roles.filter((r) => r.name === ownRole.name)).toHaveLength(2);
+    expect((await a.call("team.library", {})).roles).toHaveLength(2);
     expect((await b.call("team.shared", {})).roles).toHaveLength(0);
     await expect(
       b.call("team.manage", {
-        revision: 0,
+        revision: refs.revision,
         change: { op: "importShared", host: "org:" + org.id, name: "Research", config: { roles: [orgRole] } },
       }),
     ).rejects.toThrow("直接引用");
     const ownRoster = await b.call("team.manage", {
-      revision: 0,
+      revision: refs.revision,
       change: { op: "roster", roster: { ...refs.rosters[0], id: undefined, name: "personal" } },
     });
     expect(ownRoster.rosters).toHaveLength(2);
@@ -210,7 +200,7 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     await b.call("provider.set", { providerId: "codex", config: { command: process.execPath, args: ["--version"] } });
     const roleTask = {
       roleId: reference,
-      orgVersions: { [org.id]: 3 },
+      orgVersions: { [org.id]: refs.references![reference].revision },
       projectId: localProject.id,
       title: "use role",
       description: "test",
@@ -222,11 +212,22 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
       orgVersions: roleTask.orgVersions,
       projectId: localProject.id,
       goal: "reference test",
+      members: [{ ...refs.rosters[0].members[0], instruction: "tampered", write: true }],
     });
     expect(run.organizationVersions).toEqual(roleTask.orgVersions);
-    expect(locked.roleLabel).toContain("Research v3");
-    await saveOrg({ op: "role", role: { ...orgRole, persona: "revised" } }, 3);
-    expect((await catalogOf()).roles[0].persona).toBe("revised");
+    expect(run.members[0]).toMatchObject({ instruction: "build", write: false });
+    expect(locked.roleLabel).toContain("Research");
+    orgRole.persona = "revised";
+    commit();
+    await expect(
+      b.call("team.start", {
+        ...refs.rosters[0],
+        rosterId: refs.rosters[0].id,
+        orgVersions: roleTask.orgVersions,
+        projectId: localProject.id,
+        goal: "stale",
+      }),
+    ).rejects.toThrow("重新选择");
     expect((await b.call("team.library", {})).roles[0].persona).toBe("revised");
     await expect(b.call("team.roleTask", roleTask)).rejects.toThrow("重新选择");
     await expect(b.call("task.start", { taskId: locked.id })).rejects.toThrow("重新选择");
@@ -235,9 +236,10 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
       roleTask.orgVersions,
     );
     expect((await directory(other.token)).catalog.roles).toEqual([]);
-    await saveOrg({ op: "remove", id: orgRoster.id }, 4);
-    await saveOrg({ op: "remove", id: orgRole.id }, 5);
-    expect(await catalogOf()).toEqual({ roles: [], rosters: [] });
+    orgRoster.members[0].roleId = randomUUID();
+    commit();
+    expect(Object.values((await b.call("team.library", {})).gitIssues!)[0]).toContain("无效角色");
+    await call("org-drop", { id: org.id, scope: source.scope, revision: 1 }, owner.token);
     const remaining = await b.call("team.library", {});
     expect(remaining.roles).toHaveLength(0);
     expect(remaining.rosters).toHaveLength(1);
@@ -249,7 +251,10 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
         goal: "no",
       }),
     ).rejects.toThrow("无权访问");
-    await saveOrg(createRole, 6);
+    orgRoster.members[0].roleId = orgRole.id;
+    orgRole.persona = "org policy";
+    commit();
+    await call("org-source", { id: org.id, source, revision: 2 }, owner.token);
     const project = await c.call("project.add", { path: root, name: "existing" });
     const task = await c.call("task.create", { projectId: project.id, title: "keep", description: "safe" });
     const role = {
@@ -310,7 +315,7 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
       remote.call("workspace.open", { server, token: other.token, workspaceId: randomUUID() }),
     ).rejects.toThrow("仅本机");
     expect((await directory(other.token)).hosts).toEqual([]);
-    const fromHost = await remote.call("team.library", {});
+    const fromHost = await subscribe(remote);
     const remoteRole = fromHost.roles.find((r) => r.id.startsWith("org:"))!;
     expect(remoteRole.persona).toBe("org policy");
     await call("org-remove", { id: org.id, member: next.workspace.id }, owner.token);
@@ -362,6 +367,7 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     writeFileSync(join(backup, "identity.json"), "bad");
     expect(() => restoreHost(backup, join(root, "invalid"))).toThrow("校验失败");
   } finally {
+    vi.unstubAllEnvs();
     for (const c of clients) c.close();
     for (const d of daemons) await d.close();
     relay.close();
@@ -370,4 +376,4 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     await once(service, "close");
     rmSync(root, { recursive: true, force: true, maxRetries: 4 });
   }
-}, 40000);
+}, 100000);

@@ -627,13 +627,25 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             const pending=startId?store!.state.tasks.find(e=>e.task.id===startId):undefined;
             if((pending?.roleLock?.organization&&!pending.teamId)||["team.library","team.manage","team.start","team.roleTask","team.previewRole"].includes(method) ||
               method==="team.control" && requests["team.control"].parse(params).member?.roleId){
+              const selected = () => {
+                if (method === "team.start") {
+                  const { rosterId, members } = requests["team.start"].parse(params);
+                  return [rosterId, ...members.map(m => m.roleId)];
+                }
+                if (method === "team.roleTask") return [requests["team.roleTask"].parse(params).roleId];
+                if (method === "team.control") return [requests["team.control"].parse(params).member?.roleId];
+                if (method === "team.previewRole") return [requests["team.previewRole"].parse(params).reference];
+                return [pending?.roleLock?.role.id];
+              };
+              const lookup = method === "team.manage" ? "cached" : method === "team.library" ? "refresh" :
+                new Set(selected().flatMap(id => id?.startsWith("org:") ? [id.split(":")[1]] : []));
               const refs=await references();
               if(peer.signal.aborted)return;
               if (personal && (method === "team.library" || method === "team.manage")) {
                 const profile = await personal();
                 if (peer.signal.aborted) return;
-                reply = board.library.withReferences(refs, () => board.library.withPersonal(profile,invoke));
-              } else reply=board.library.withReferences(refs,invoke);
+                reply = board.library.withReferences(refs, () => board.library.withPersonal(profile,invoke), lookup);
+              } else reply=board.library.withReferences(refs,invoke,lookup);
             }else reply=invoke();
           }
           void Promise.resolve(reply).then(

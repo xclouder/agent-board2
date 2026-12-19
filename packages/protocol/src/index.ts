@@ -915,9 +915,9 @@ const sharedConfig = z.object({
   roster: rosterConfig.extend({ id: z.string().uuid() }).optional(),
 });
 export type SharedCatalog = { roles: Library["roles"]; rosters: Roster[] };
-export type OrgReference = {id:string; name:string; revision:number};
+export type OrgReference = {id:string; name:string; revision:number; commit?:string; scope?:string};
 export const orgRef = (orgId:string,id:string) => "org:"+orgId+":"+id;
-export type Catalog = Library & { syncIssue?:string; references?: Record<string,OrgReference>; organizationSources?: (OrgSource & {organization:OrgReference})[];  origins?: Record<string, { host: string; name: string }>; rosters: Roster[]; history: Library["releases"]; storage: { bytes: number; unused: number } };
+export type Catalog = Library & { gitIssues?:Record<string,string>; syncIssue?:string; references?: Record<string,OrgReference>; organizationSources?: (OrgSource & {organization:OrgReference})[];  origins?: Record<string, { host: string; name: string }>; rosters: Roster[]; history: Library["releases"]; storage: { bytes: number; unused: number } };
 export const accountOrigin = z.string().max(512).refine(value=>{
   try {
     const url=new URL(value);
@@ -941,13 +941,7 @@ export const orgSource=sourceConfig.pick({scope:true,location:true,ref:true}).ex
  ref:z.string().max(200).regex(/^[a-zA-Z0-9_][\w./-]*$/).optional()
 }).strict();
 export type OrgSource=z.infer<typeof orgSource>;
-export const organizationChange = z.discriminatedUnion("op", [
-  z.object({op:z.literal("role"),role:roleConfig}),
-  z.object({op:z.literal("roster"),roster:rosterConfig}),
-  z.object({op:z.literal("remove"),id:z.string().uuid()}),
-]);
-export type OrganizationChange = z.infer<typeof organizationChange>;
-export interface Organization {catalog?:SharedCatalog;id:string;name:string;owner:boolean;revision:number;sources:OrgSource[];members:{id:string;name:string}[]}
+export interface Organization {id:string;name:string;owner:boolean;revision:number;sources:OrgSource[];members:{id:string;name:string}[]}
 export function displayDefinition(catalog:Catalog|undefined,item:{id:string;name:string}){
  const ref=catalog?.references?.[item.id];
  return ref ? item.name+" · "+ref.name : item.name;

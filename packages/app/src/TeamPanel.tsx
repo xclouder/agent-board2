@@ -51,6 +51,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
   const [loaded, ready] = useState(false);
   const [source, setSource] = useState(target?.sourceTaskId);
   const key = "agentboard2.teams.v1." + snapshot.host.id;
+  const gitTeam = !!rosterId?.startsWith("org:");
   const planData = { rosterId, taskTitle, executionPrompt, goal, projectId, name, members, captain: { providerId, ...captain },
     maxRepairs: repairs, maxParallel: parallel, sourceTaskId: source };
   function applyPlan(data: Plan, asTemplate = false) {
@@ -249,7 +250,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
             options={[{id:"",label:"临时组队"},...catalog.rosters.map(t=>({id:t.id,label:displayDefinition(catalog,t)}))]}
             onSelect={id=>{if(id)loadRoster(catalog,id);else{choose(undefined);markOutdated(false);setName("");}}}/>
           {outdated&&<ErrorText error="组织团队已更新或移除，请重新选择团队并检查分工"/>}
-          <Text style={s.hint}>{rosterId?"调整只用于本次任务，不修改常驻配置。":"临时团队仅用于本次任务，可在下方保存为常驻团队。"}</Text>
+          <Text style={s.hint}>{gitTeam?"Git 团队只读，运行前会重新核对版本。如需修改分工，请切换到临时组队。":rosterId?"调整只用于本次任务，不修改常驻配置。":"临时团队仅用于本次任务，可在下方保存为常驻团队。"}</Text>
         </View>}
         <View style={s.row}>
           <Text style={s.hint}>工程项目</Text>
@@ -257,7 +258,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
             options={projects} disabled={!!stage || busy || !projects.length} onSelect={id => { setProject(id); setSource(undefined); }} />
           <Text style={s.hint}>负责人</Text>
           <SettingMenu label="负责人" value={providers.find(p => p.id === providerId)?.label ?? "请选择"}
-            options={providers} disabled={busy} onSelect={id => { setProvider(id); configure({}); }} />
+            options={providers} disabled={busy || gitTeam} onSelect={id => { setProvider(id); configure({}); }} />
         </View>
         {target?.manage ? <Text style={s.hint}>在下方设置分工并保存。每次创建任务时单独填写目标。</Text> : <>
         <Field label="目标与验收要求" value={goal} onChange={setGoal} multiline placeholder="例如：从性能和可靠性两个角度审查最近的提交，列出证据和修复建议" />
@@ -274,7 +275,10 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
           onPress={() => run(plan)}>{busy ? "正在规划…" : "生成协作计划"}</Button>}
         </>}
       </View>
-      <View style={s.card}>
+      {gitTeam ? <View style={s.card}>
+        <Text style={s.title}>Git · {catalog?.references?.[rosterId!]?.commit?.slice(0,8)} · 并行上限 {parallel} · 最多修复 {repairs} 次</Text>
+        {!!executionPrompt && <Text style={s.hint}>{executionPrompt}</Text>}
+      </View> : <View style={s.card}>
         <View style={s.row}>
           <Button onPress={() => more(!advanced)}>{advanced ? "收起设置" : "模板与调度设置"}</Button>
           {!members.length && <Button onPress={() => { setMembers(delivery(providerId, goal)); more(true); }}>质量交付模板</Button>}
@@ -310,10 +314,22 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
           <Field label="反馈给负责人" value={feedback} onChange={setFeedback} placeholder="例如：增加性能审查，拆分前端和后端任务" />
           <Button disabled={busy || !feedback.trim()} onPress={() => run(plan)}>按反馈重新规划</Button>
         </>}
-      </View>
+      </View>}
       {!!members.length && <TeamGraph members={[...members, { providerId, title: "负责人汇总",
         instruction: "", write: false, needs: members.map((_, i) => i) }]} />}
-      {members.map((m, i) => <View key={i} style={s.card}>
+      {members.map((m, i) => gitTeam ? (
+        <View key={i} style={s.card}>
+          <Text style={s.title}>{i + 1} · {m.title}</Text>
+          <Text style={s.hint}>
+            {m.role ? m.role + " · " : ""}{m.providerId} · {m.model || "默认模型"} · {m.write ? "允许写入" : "只读"}
+          </Text>
+          <Text style={s.hint}>{m.instruction}</Text>
+          {!!m.scope && <Text style={s.hint}>范围　{m.scope}</Text>}
+          {!!m.exclude && <Text style={s.hint}>排除　{m.exclude}</Text>}
+          {!!m.acceptance && <Text style={s.hint}>验收　{m.acceptance}</Text>}
+          {!!m.verify && <Text selectable style={s.hint}>验证　{m.verify}</Text>}
+        </View>
+      ) : <View key={i} style={s.card}>
         <View style={s.row}>
           <Text style={s.title}>任务 {i + 1}</Text>
           <Button kind="ghost" onPress={() => remove(i)}>移除</Button>
@@ -321,8 +337,8 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
         <MemberFields client={client} snapshot={snapshot} nodes={members.slice(0, i)} member={m} change={patch => update(i, patch)} />
       </View>)}
       {catalog?.roles.filter(r=>catalog.references?.[r.id]&&members.some(m=>m.roleId===r.id)).map(r=><View key={r.id} style={s.card}>
-        <Text style={s.title}>{displayDefinition(catalog,r)} · v{catalog.references![r.id].revision}</Text>
-        <Text style={s.hint}>{r.persona}{"\n"}Skills：{r.skills.map(v=>v.name).join("、")||"无"}　MCP：{r.mode==="inherit"?"继承执行器":r.servers.map(v=>v.alias+" ("+(v.tools.join("、")||"已授权工具")+")").join("、")||"无"}</Text>
+        <Text style={s.title}>{displayDefinition(catalog,r)} · {catalog.references![r.id].commit?.slice(0,8)}</Text>
+        <Text style={s.hint}>{r.persona}{"\n"}Skills：{r.skills.map(v=>v.invocation==="verify"?v.name+"（验收命令 "+v.check+"）":v.name).join("、")||"无"}　MCP：{r.mode==="inherit"?"继承执行器":r.servers.map(v=>v.alias+" ("+(v.tools.join("、")||"已授权工具")+")").join("、")||"无"}</Text>
       </View>)}
       {!!members.length && (target?.manage || !rosterId) && <View style={s.card}>
         <Field label="常驻团队名称" value={name} onChange={setName} placeholder="如 客户端审查组"/>
@@ -330,9 +346,9 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
       </View>}
       {!!saved && <Text style={s.hint}>{saved}</Text>}
       <View style={s.row}>
-        <Button disabled={busy || members.length >= 48} onPress={() => setMembers([...members, {
+        {!gitTeam && <Button disabled={busy || members.length >= 48} onPress={() => setMembers([...members, {
           title: "", instruction: "", providerId, needs: [], write: false,
-        }])}>添加任务</Button>
+        }])}>添加任务</Button>}
         {!target?.manage && !!members.length && <Button kind="primary" disabled={busy || outdated || !projectId || !goal.trim() || !providerId ||
           members.some(m => !m.title.trim() || !m.instruction.trim() || !m.providerId)}
           onPress={() => run(approve)}>批准并运行</Button>}

@@ -104,7 +104,7 @@ export const libraryChange = z.discriminatedUnion("op", [
 ]);
 export type LibraryChange = z.infer<typeof libraryChange>;
 export interface RoleLock {
-  organization?:{id:string;name:string;revision:number};
+  organization?:{id:string;name:string;revision:number;commit?:string;scope?:string};
   role: Role;
   warnings: string[];
   packages: (Pick<Release, "name" | "version" | "digest" | "commit" | "kind"> & { nativeName?: string })[];

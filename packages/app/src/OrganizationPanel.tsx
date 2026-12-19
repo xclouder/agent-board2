@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
-import { OrganizationConfigs } from "./OrganizationConfigs";
 import { orgSource, type Organization, type OrgSource, type AccountDirectory } from "@agentboard2/protocol";
 import { Button, ErrorText, Field, palette as p } from "./ui";
 import { SettingMenu } from "./ProviderSettings";
@@ -123,21 +122,27 @@ function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
     const old = db.sources.find((item) => item.scope === source.scope);
     if (old && (old.kind !== "git" || old.location !== source.location || old.ref !== source.ref))
       throw Error("个人空间已有不同的同名来源，未覆盖");
-    await local.call("team.manage", {
+    const scanned = await local.call("team.manage", {
       revision: db.revision,
       change: {
         op: "sync",
         source: { ...orgSource.parse(source), organizationId: old ? old.organizationId : org.id, id: old?.id },
       },
     });
-    show("扫描完成。请在能力管理中批准需要的版本。");
+    const currentSource = scanned.sources.find(s=>s.scope===source.scope);
+    const issue = currentSource && scanned.gitIssues?.[currentSource.id];
+    const count = (items: {id:string}[]) => items.filter(item => {
+      const ref = scanned.references?.[item.id];
+      return ref?.id===org.id && ref.scope===source.scope;
+    }).length;
+    show(issue ? "Git 配置不可用 · " + issue : "扫描完成 · " + count(scanned.roles) + " 个角色 · " + count(scanned.rosters) + " 个团队。请在能力管理中批准需要的版本。");
   }
   return (
     <View style={s.box}>
       <Text style={s.title}>
         {org.name} · {org.owner ? "所有者" : "成员"} · {org.sources.length} 个来源
       </Text>
-      <OrganizationConfigs org={org} fleet={fleet} />
+      <Text style={s.note}>角色和团队由 Git 仓库中的 roles/*.json 和 teams/*.json 定义。首次扫描后可在角色管理和团队管理中查看，启动前会重新检查版本。请先在能力管理中批准所需的技能和工具。</Text>
       <Text style={s.title}>成员与能力库</Text>
       {org.owner ? (
         <>

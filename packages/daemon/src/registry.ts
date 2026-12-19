@@ -9,7 +9,14 @@ import { link, lstat, open, readdir, readFile } from "node:fs/promises";
 import { parse as yaml } from "yaml";
 import { parse as toml } from "smol-toml";
 import semver from "semver";
-import { sourceConfig, mcpDefinition, type Artifact, type Source, type SourceConfig } from "@agentboard2/protocol";
+import {
+  accountCatalog,
+  sourceConfig,
+  mcpDefinition,
+  type Artifact,
+  type Source,
+  type SourceConfig,
+} from "@agentboard2/protocol";
 
 export type Install = { root: string; reusable: Map<string, string> };
 type Contents = {
@@ -321,7 +328,56 @@ export class DirectoryRegistry implements Registry {
   }
 }
 
+// FETCH_HEAD belongs to the bare repository. Resolve it while still holding the fetch queue.
+export type GitDefinitions = { commit: string; catalog: ReturnType<typeof accountCatalog.parse> };
+const fetching = new Map<string, Promise<void>>();
 export class GitRegistry extends DirectoryRegistry {
+  async definitions(pinned?: string, previous?: GitDefinitions): Promise<GitDefinitions> {
+    try {
+      await this.resolveCommit(pinned);
+      if (previous && previous.commit === this.commit) return previous;
+      const names = await this.tree(this.commit!);
+      const files = names.filter((n) => /^(roles|teams)\/[^/]+\.json$/.test(n));
+      const roles: unknown[] = [],
+        rosters: unknown[] = [];
+      if (files.length > 512) throw Error("角色和团队文件过多");
+      let remaining = 4 * 1024 * 1024;
+      const descriptor = async (path: string) => {
+        const { size, stream } = await this.blob(path);
+        if ((remaining -= size) < 0) throw Error("角色和团队描述超过 4 MiB");
+        const parts: Buffer[] = [];
+        for await (const part of stream) parts.push(part);
+        return Buffer.concat(parts).toString("utf8");
+      };
+      if (files.length) {
+        if (!names.includes("agentboard.yaml")) throw Error("请在 agentboard.yaml 声明 namespace");
+        const manifest = parse(await descriptor("agentboard.yaml"));
+        if ((manifest.namespace ?? manifest.scope) !== this.source.scope) throw Error("Git 命名空间已变更");
+        for (const path of files) {
+          const raw = await descriptor(path);
+          try {
+            const role = path.startsWith("roles/");
+            const schema = role ? accountCatalog.shape.roles.element : accountCatalog.shape.rosters.element;
+            (role ? roles : rosters).push(schema.strict().parse(JSON.parse(raw)));
+          } catch {
+            throw Error(path + " 配置无效，请检查 JSON、UUID 和必填字段");
+          }
+        }
+      }
+      const catalog = accountCatalog.parse({ roles, rosters });
+      const all = [...catalog.roles, ...catalog.rosters];
+      if (new Set(all.map((v) => v.id)).size !== all.length) throw Error("Git 角色或团队 ID 重复");
+      for (const team of catalog.rosters)
+        team.members.forEach((m, i) => {
+          if (m.roleId && !catalog.roles.some((r) => r.id === m.roleId && r.providerId === m.providerId))
+            throw Error(team.name + " 引用了无效角色或执行器");
+          if (m.needs.some((n) => n >= i)) throw Error(team.name + " 的依赖必须指向前置任务");
+        });
+      return { catalog, commit: this.commit! };
+    } finally {
+      await this.closeBatch();
+    }
+  }
   private process?: ReturnType<typeof spawn>;
   private modes = new Set<string>();
   private scanning = false;
@@ -364,6 +420,24 @@ export class GitRegistry extends DirectoryRegistry {
     return result.stdout;
   }
   protected async list() {
+    await this.resolveCommit();
+    return this.tree(this.commit!);
+  }
+  private async resolveCommit(pinned?: string) {
+    if (pinned) {
+      if (!/^[a-f0-9]{40,64}$/.test(pinned)) throw Error("无效 Git 提交");
+      this.commit = pinned;
+    } else {
+      const work = (fetching.get(this.root) ?? Promise.resolve()).catch(() => {}).then(() => this.updateCommit());
+      fetching.set(this.root, work);
+      try {
+        await work;
+      } finally {
+        if (fetching.get(this.root) === work) fetching.delete(this.root);
+      }
+    }
+  }
+  private async updateCommit() {
     const { location, ref } = this.source;
     if (
       !isAbsolute(location) &&
@@ -375,9 +449,11 @@ export class GitRegistry extends DirectoryRegistry {
     if (!existsSync(join(this.root, "HEAD"))) await this.git("init", "--bare");
     await this.git("fetch", "--no-tags", "--no-recurse-submodules", location, ref || "HEAD");
     this.commit = String(await this.git("rev-parse", "FETCH_HEAD^{commit}")).trim();
+  }
+  private async tree(commit: string) {
     this.modes.clear();
     const names: string[] = [];
-    for (const row of String(await this.git("ls-tree", "-rz", this.commit)).split("\0")) {
+    for (const row of String(await this.git("ls-tree", "-rz", commit)).split("\0")) {
       if (!/^100(644|755) blob /.test(row)) continue;
       const name = row.slice(row.indexOf("\t") + 1);
       if (row.startsWith("100755")) this.modes.add(name);

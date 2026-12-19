@@ -1,7 +1,7 @@
 import { parse as yaml } from "yaml";
 import type { Launch } from "@agentboard2/providers";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { organizationReferences, authorizedSource } from "./organization-references.js";
+import { organizationReferences, authorizedSource, type DefinitionCache, type Lookup } from "./organization-references.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -229,9 +229,11 @@ export class LibraryService {
       }
     return { bytes, unused };
   }
-  private context = new AsyncLocalStorage<ReturnType<typeof organizationReferences>>();
-  withReferences<T>(input: unknown, fn: () => T) {
-    return this.context.run(organizationReferences(input), fn);
+  private context = new AsyncLocalStorage<Awaited<ReturnType<typeof organizationReferences>>>();
+  private readonly definitions: DefinitionCache = new Map();
+  async withReferences<T>(input: unknown, fn: () => T, lookup: Lookup) {
+    const refs = await organizationReferences(input, this.home, this.db.sources, this.definitions, lookup);
+    return this.context.run(refs, fn);
   }
   private get refs() {
     return this.context.getStore();
@@ -241,8 +243,8 @@ export class LibraryService {
     for (const id of ids) {
       if (!id?.startsWith("org:")) continue;
       const ref = this.refs?.references[id];
-      if (!ref) throw Error("组织配置已移除或无权访问，请替换引用");
-      if (provided?.[ref.id] !== ref.revision) throw Error("组织配置已更新，请重新选择并确认权限");
+      if (!ref) throw Error("Git 配置不可用、已移除或无权访问，请检查能力源并刷新");
+      if (provided?.[ref.id] !== ref.revision) throw Error("Git 配置已更新，请刷新后重新选择并确认权限");
       result[ref.id] = ref.revision;
     }
     return Object.keys(result).length ? result : undefined;
@@ -291,6 +293,7 @@ export class LibraryService {
       ...(refs && {
         references: refs.references,
         organizationSources: refs.sources,
+        gitIssues: refs.issues,
         roles: [...db.roles, ...refs.roles],
         rosters: [...db.rosters, ...refs.rosters],
       }),
@@ -647,6 +650,7 @@ export class LibraryService {
     this.store.update((state) => {
       state.library = db;
     });
+    if(this.refs && (c.op==="sync" || c.op==="forget")) return this.withReferences(this.refs.input,()=>this.list(),"cached");
     return this.list();
   }
 
@@ -693,13 +697,13 @@ export class LibraryService {
           from &&
           !(
             owner?.kind === "git" &&
-            this.refs?.sources.some(
+            (owner.id === from || this.refs?.sources.some(
               (v) =>
                 v.organization.id === from &&
                 v.scope === owner.scope &&
                 v.location === owner.location &&
                 v.ref === owner.ref,
-            )
+            ))
           ) &&
           !config.servers.some(
             (s) =>

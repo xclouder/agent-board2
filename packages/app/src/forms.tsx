@@ -320,7 +320,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
                 options={[{id:"",label:"临时组队"},...catalog.rosters.map(r=>({id:r.id,label:displayDefinition(catalog,r)}))]} onSelect={chooseMode}/>}
               {mode==="role" && <SettingMenu label="选择角色" value={catalog.roles.filter(r=>r.id===choice).map(r=>displayDefinition(catalog,r))[0]||"选择角色"}
                 disabled={!catalog.roles.length} options={catalog.roles.map(r=>({id:r.id,label:displayDefinition(catalog,r)}))} onSelect={chooseMode}/>}
-              {mode==="role"&&catalog.references?.[choice]&&catalog.roles.filter(r=>r.id===choice).map(r=><Text key={r.id} style={style.hint}>{catalog.references![choice].name} · v{catalog.references![choice].revision} · {r.providerId} · {r.manual?"手动审批":"沿用主机审批"}{"\n"}{r.persona}{"\n"}Skills：{r.skills.map(s=>s.name).join("、")||"无"}　MCP：{r.mode==="inherit"?"继承执行器":r.servers.map(s=>s.alias+" ("+(s.tools.join("、")||"已授权工具")+")").join("、")||"无"}</Text>)}
+              {mode==="role"&&catalog.references?.[choice]&&catalog.roles.filter(r=>r.id===choice).map(r=><Text key={r.id} style={style.hint}>{catalog.references![choice].name} · {catalog.references![choice].commit?.slice(0,8)} · {r.providerId} · {r.manual?"手动审批":"沿用主机审批"}{"\n"}{r.persona}{"\n"}Skills：{r.skills.map(s=>s.invocation==="verify"?s.name+"（验收命令 "+s.check+"）":s.name).join("、")||"无"}　MCP：{r.mode==="inherit"?"继承执行器":r.servers.map(s=>s.alias+" ("+(s.tools.join("、")||"已授权工具")+")").join("、")||"无"}</Text>)}
               {mode==="role" && !catalog.roles.length && <Text style={style.hint}>请先在「角色管理」新建角色。</Text>}
             </>}
             {machine && !custom && fields}
