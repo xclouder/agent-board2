@@ -9,7 +9,7 @@ import {
   type SharedCatalog,
   type Params,
 } from "@agentboard2/protocol";
-import { Button, Dialog, Field, ErrorText, palette as p } from "./ui";
+import { Button, Field, ErrorText, palette as p } from "./ui";
 import { desktopBridge } from "./connectionStorage";
 import { OrganizationPanel } from "./OrganizationPanel";
 import { copyChatText } from "./chatWorkspaceClipboard";
@@ -24,7 +24,17 @@ const deployment = `请帮我部署 AgentBoard2 多设备互联服务。先询�
 部署账号服务和 Relay，配置 HTTPS、WSS、反向代理、独立持久化目录、开机启动和备份。新部署启用 approval 注册审批。验证 POST /api/v1/info（JSON 空对象）、/admin 和 WebSocket 连接。
 返回客户端要填的 HTTPS 地址、管理入口、验证结果与回滚步骤。若尚未初始化，请告诉我如何在安全终端查看一次性初始化凭证。不要代建管理员或把凭证写入聊天及日志。`;
 
-export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) {
+export function AccountPanel({
+  fleet,
+  server,
+  address,
+  close,
+}: {
+  fleet: Fleet;
+  server: string;
+  address(value: string): void;
+  close(): void;
+}) {
   const { account } = fleet;
   const { session, directory: user } = account;
   const local = fleet.connectedClient("local");
@@ -35,7 +45,6 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
   const [instructions, expand] = useState(false);
   const [rejecting, reject] = useState("");
   const [reason, setReason] = useState("");
-  const [server, address] = useState("");
   const [info, found] = useState<AccountInfo>();
   const [register, signup] = useState(false);
   const [name, setName] = useState("");
@@ -229,18 +238,15 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
             ? "注册新账号"
             : "登录账号";
   return (
-    <Dialog
-      title={title}
-      close={() => {
-        if (!busy) close();
-      }}
-      maxWidth={tab === "organizations" ? 880 : 630}
-    >
+    <View style={{ flex: 1 }}>
       <ScrollView
-        style={{ flexShrink: 1 }}
-        contentContainerStyle={{ gap: 14, paddingBottom: 12 }}
+        style={{ flex: 1 }}
+        contentContainerStyle={[s.page, !session && { maxWidth: 660 }]}
         keyboardShouldPersistTaps="handled"
       >
+        <Text accessibilityRole="header" style={s.heading}>
+          {title}
+        </Text>
         {!session ? (
           application && !showLogin ? (
             <>
@@ -397,7 +403,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
         ) : (
           <>
             <View style={s.row}>
-              <View style={{ flex: 1 }}>
+              <View style={{ flex: 1, minWidth: 185 }}>
                 <Text style={s.title}>{user?.name} · 个人空间</Text>
                 <Text selectable style={s.note}>
                   {user?.email}　{session.server}
@@ -712,35 +718,42 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
           </>
         )}
       </ScrollView>
-      {danger && (
-        <View style={s.box}>
-          <Text style={s.note}>{danger.label}</Text>
-          <View style={s.row}>
-            <Button onPress={() => ask(undefined)}>取消</Button>
-            {action(
-              "确认",
-              async () => {
-                ask(undefined);
-                await danger.run();
-              },
-              true,
-            )}
-          </View>
+      {danger || busy || notice || error || account.error ? (
+        <View style={s.feedback}>
+          {danger && (
+            <View style={s.box}>
+              <Text style={s.note}>{danger.label}</Text>
+              <View style={s.row}>
+                <Button onPress={() => ask(undefined)}>取消</Button>
+                {action(
+                  "确认",
+                  async () => {
+                    ask(undefined);
+                    await danger.run();
+                  },
+                  true,
+                )}
+              </View>
+            </View>
+          )}
+          {busy && <Text style={s.note}>处理中…</Text>}
+          {!!notice && (
+            <Text selectable style={s.step}>
+              {notice}
+            </Text>
+          )}
+          <ErrorText error={error || account.error} />
         </View>
-      )}
-      {busy && <Text style={s.note}>处理中…</Text>}
-      {!!notice && (
-        <Text selectable style={s.step}>
-          {notice}
-        </Text>
-      )}
-      <ErrorText error={error || account.error} />
-    </Dialog>
+      ) : null}
+    </View>
   );
 }
 const s = StyleSheet.create({
+  page: { width: "100%", maxWidth: 960, alignSelf: "center", padding: 24, gap: 16 },
+  heading: { fontWeight: "700", fontSize: 24, color: p.ink },
+  feedback: { width: "100%", maxWidth: 960, alignSelf: "center", paddingHorizontal: 24, paddingVertical: 12, gap: 8 },
   row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },
-  box: { gap: 12, padding: 15, borderWidth: 1, borderColor: p.edge, borderRadius: 12, backgroundColor: p.canvas },
+  box: { gap: 12, padding: 15, borderWidth: 1, borderColor: p.edge, borderRadius: 14, backgroundColor: p.paper },
   step: { fontSize: 13, color: p.accent, fontWeight: "600", lineHeight: 21 },
   title: { color: p.ink, fontWeight: "700", fontSize: 16 },
   note: { color: p.secondary, fontSize: 13, lineHeight: 20 },

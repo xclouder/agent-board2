@@ -88,13 +88,15 @@ function AskWindow() {
 
 function Workspace(){
   const fleet=useFleet();
-  const [showAccount,setShowAccount]=useState(false);
-  return <>
-    <WorkspaceBoard key={fleet.workspaceKey} fleet={fleet} setShowAccount={setShowAccount}/>
-    {showAccount&&<AccountPanel fleet={fleet} close={()=>setShowAccount(false)}/>}
-  </>;
+  // Keep the account page open across the workspace remount on login/logout.
+  const [accountServer, setAccountServer] = useState<string>();
+  return <WorkspaceBoard key={fleet.workspaceKey} fleet={fleet}
+    accountServer={accountServer} setAccountServer={setAccountServer}/>;
 }
-function WorkspaceBoard({fleet,setShowAccount}:{fleet:Fleet;setShowAccount(show:boolean):void}){
+function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
+  fleet:Fleet; accountServer?:string; setAccountServer(server?:string):void;
+}){
+  const showAccount = accountServer !== undefined;
   const plugins=usePanelPlugins(fleet);
   const [teamTarget, setTeamTarget] = useState<TeamTarget>();
   const [panelKey, setPanelKey] = useState<string>();
@@ -112,7 +114,7 @@ function WorkspaceBoard({fleet,setShowAccount}:{fleet:Fleet;setShowAccount(show:
   const [historyBrowserOpen, setHistoryBrowserOpen] = useState(false);
   const [column, setColumn] = useState<TaskDisplayStage>("todo");
   const [scope, setScope] = useState<Scope>();
-  const [startupProject, setStartupProject] = useState(readStartupProject);
+  const [startupProject, setStartupProject] = useState(() => showAccount ? undefined : readStartupProject());
   const startupRestoreCancelled = useRef(false);
   const cancelStartupRestore = useCallback(() => {
     startupRestoreCancelled.current = true;
@@ -160,7 +162,7 @@ function WorkspaceBoard({fleet,setShowAccount}:{fleet:Fleet;setShowAccount(show:
     setForm("task");
   }), [cancelStartupRestore]);
   useEffect(() => {
-    if (Platform.OS !== "android" || !scope || form || settings || showProjects) return;
+    if (Platform.OS !== "android" || (!scope && !showAccount) || form || settings || showProjects) return;
     const back = BackHandler.addEventListener("hardwareBackPress", () => {
       if (Keyboard.isVisible()) Keyboard.dismiss();
       else if (selection) setSelection(undefined);
@@ -168,7 +170,7 @@ function WorkspaceBoard({fleet,setShowAccount}:{fleet:Fleet;setShowAccount(show:
       return true;
     });
     return () => back.remove();
-  }, [scope, selection, form, settings, showProjects]);
+  }, [scope, showAccount, selection, form, settings, showProjects]);
   const startupSnapshot = fleet.machines.find(({ key }) => key === startupProject?.machine)?.snapshot;
   useEffect(() => {
     if (!startupProject || !startupSnapshot || startupRestoreCancelled.current) return;
@@ -216,12 +218,21 @@ function WorkspaceBoard({fleet,setShowAccount}:{fleet:Fleet;setShowAccount(show:
 
   function changeScope(next?: Scope, taskId?: string) {
     cancelStartupRestore();
+    setAccountServer(undefined);
     setPanelKey(undefined);
     saveStartupProject(next);
     setScope(next);
     setFocus(taskId);
     setSelection(undefined);
     setFilter("");
+    setShowProjects(false);
+  }
+
+  function openAccount() {
+    if (!showAccount) {
+      changeScope();
+      setAccountServer(fleet.account.session?.server ?? "");
+    }
     setShowProjects(false);
   }
 
@@ -246,11 +257,13 @@ function WorkspaceBoard({fleet,setShowAccount}:{fleet:Fleet;setShowAccount(show:
         <Text style={styles.brandName}>AgentBoard2</Text>
         {compact && <SidebarAction icon="close" label="关闭侧边栏" onPress={() => setShowProjects(false)} />}
       </View>
-      <Pressable accessibilityRole="button" accessibilityLabel="多设备互联" style={styles.navItem} onPress={()=>{setShowProjects(false);setShowAccount(true)}}>
+      <Pressable accessibilityRole="button" accessibilityLabel="多设备互联" accessibilityState={{selected:showAccount}}
+        {...(Platform.OS === "web" && showAccount ? { "aria-current": "page" } : {})}
+        style={[styles.navItem, showAccount && styles.navCurrent]} onPress={openAccount}>
         <ComposerIcon name="user" color="#b7b2ff"/><Text numberOfLines={1} style={styles.navText}>{fleet.account.directory ? fleet.account.directory.name+" · 个人空间" : "多设备互联"}</Text>
       </Pressable>
       <Pressable accessibilityRole="button" onPress={() => changeScope()}
-        style={[styles.navItem, !scope && !selectedPanel && !library && !showTeams && styles.navCurrent]}>
+        style={[styles.navItem, !showAccount && !scope && !selectedPanel && !library && !showTeams && styles.navCurrent]}>
         <ComposerIcon name="board" color="#b7b2ff" /><Text style={styles.navText}>全局看板</Text>
       </Pressable>
       {teamUI && <Pressable accessibilityRole="button" accessibilityState={{ selected: showTeams }}
@@ -276,7 +289,7 @@ function WorkspaceBoard({fleet,setShowAccount}:{fleet:Fleet;setShowAccount(show:
         <Text style={styles.railLabel}>机器与项目</Text>
         <View style={styles.railActions}>
           <SidebarAction icon="addProject" label="添加项目" onPress={() => openForm("project")} />
-          <SidebarAction icon="plus" label="管理账号主机" onPress={() => setShowAccount(true)} />
+          <SidebarAction icon="plus" label="管理账号主机" onPress={openAccount} />
         </View>
       </View>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 6, paddingBottom: 12 }}>
@@ -369,7 +382,8 @@ function WorkspaceBoard({fleet,setShowAccount}:{fleet:Fleet;setShowAccount(show:
       {teamClient && teamHost?.snapshot && showTeams && <TeamPanel key={JSON.stringify([teamKey,teamTarget])}
         generation={JSON.stringify(fleet.account.directory?.organizations.map(o=>[o.id,o.revision]))} target={teamTarget} client={teamClient} snapshot={teamHost.snapshot}
         open={task => task.stage === "todo" ? setSelection({ machine: teamKey, task: task.id }) : openChat(teamKey, task)} />}
-      {!currentProjectKey && !selectedPanel && !library && !showTeams && <>
+      {showAccount && <AccountPanel fleet={fleet} server={accountServer} address={setAccountServer} close={() => changeScope()} />}
+      {!showAccount && !currentProjectKey && !selectedPanel && !library && !showTeams && <>
       <View style={[styles.boardHeader, compact && styles.compactBoardHeader]}>
         <View style={{ flex: 1 }}>
           <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, compact && styles.compactTitle]}>
@@ -379,7 +393,7 @@ function WorkspaceBoard({fleet,setShowAccount}:{fleet:Fleet;setShowAccount(show:
         </View>
         {compact ? (
           fleet.machines.length === 0
-            ? <Button kind="primary" onPress={() => setShowAccount(true)}>多设备互联</Button>
+            ? <Button kind="primary" onPress={openAccount}>多设备互联</Button>
             : <Button kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>
         ) : <Field label="筛选任务" value={filter} onChange={setFilter} placeholder="标题或项目" inputStyle={[styles.search, styles.toolbarControl]}
           trailing={<Button style={styles.toolbarControl} kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>} />}

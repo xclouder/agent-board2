@@ -168,7 +168,7 @@ try {
   await fill("密码",fixture.password);
   await tap("登录");
   await find("我的主机");
-  await tap("关闭弹窗");
+  await shell("input", "keyevent", "KEYCODE_BACK");
   await openWindowsProject();
   console.log("Android authenticated the Windows daemon through the relay");
 

@@ -39,6 +39,13 @@ try {
   };
   await button("团队协作").waitFor();
   await button("多设备互联").click();
+  await button("连接服务器").waitFor();
+  if (await button("多设备互联").getAttribute("aria-current") !== "page" ||
+      await button("关闭弹窗").count() || await page.getByText("全局看板",{exact:true}).count() > 1)
+    throw Error("Account navigation did not replace the board");
+  await button("全局看板").click();
+  await button("连接服务器").waitFor({state:"detached"});
+  await button("管理账号主机").click();
   await fill("账号服务器地址", "http://127.0.0.1:" + server.address().port);
   await shot("account-server");
   await button("连接服务器").click();
@@ -73,7 +80,7 @@ try {
   await page.getByText(/实现功能 · 客户端开发/).waitFor();
   await shot("organization-team");
   if(await button("导入个人空间").count())throw Error("Unexpected import action");
-  await button("关闭弹窗").click();
+  if(await button("关闭弹窗").count())throw Error("Account page should not be a modal");
   await button("角色管理").click();
   await button("另存为个人角色").waitFor();
   await shot("referenced-roles");
@@ -83,6 +90,8 @@ try {
   await page.getByRole("button",{name:/全局看板/}).click();
   await button("多设备互联").click();
   await button("我的主机").click();
+  await button("开启个人远程访问").waitFor();
+  await shot("personal-space");
   await button("开启个人远程访问").click();
   await fill("主机名称", "办公室开发机");
   await shot("host-setup");
