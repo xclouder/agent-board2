@@ -6,11 +6,11 @@ import {
   type RegistrationStatus,
   type AccountHostStatus,
   type AccountLogin,
-  type SharedCatalog,
   type Params,
 } from "@agentboard2/protocol";
 import { Button, Field, ErrorText, palette as p } from "./ui";
 import { desktopBridge } from "./connectionStorage";
+import { PersonalConfigs } from "./PersonalConfigs";
 import { OrganizationPanel } from "./OrganizationPanel";
 import { copyChatText } from "./chatWorkspaceClipboard";
 import { discover } from "./useAccount";
@@ -71,7 +71,7 @@ export function AccountPanel({
   const [code, enter] = useState("");
   const [pending, inspect] = useState<Pending>();
 
-  const [publish, preview] = useState<SharedCatalog>();
+  const [refreshId, reloadConfigs] = useState(0);
   const [danger, ask] = useState<{ label: string; run: () => Promise<void> }>();
   const [tab, choose] = useState("hosts");
   async function run(action: () => Promise<void>) {
@@ -159,7 +159,6 @@ export function AccountPanel({
     fail("");
     show("");
     inspect(undefined);
-    preview(undefined);
     ask(undefined);
     enter("");
     choose("hosts");
@@ -430,6 +429,7 @@ export function AccountPanel({
               </View>
               {action("刷新", async () => {
                 await account.refresh();
+                reloadConfigs(id=>id+1);
                 if (local) await hostOp({ op: "status" });
               })}
               {action("切换账号", async () => {
@@ -628,6 +628,15 @@ export function AccountPanel({
                           </View>
                         </View>
                       ))}
+                    {local && (
+                      <View style={s.box}>
+                        <Text style={s.title}>本机数据备份</Text>
+                        <Text style={s.note}>在本机创建当前个人空间的备份并校验，备份不会上传到账号服务器。</Text>
+                        {action("备份本机数据", async () =>
+                          show("备份已验证　" + (await local.call("account.host", { op: "backup" })).backup),
+                        )}
+                      </View>
+                    )}
                     <View style={s.box}>
                       <Text style={s.title}>绑定无界面主机</Text>
                       <Field
@@ -674,51 +683,8 @@ export function AccountPanel({
                   </>
                 )}
                 {tab === "configs" && (
-                  <View style={s.box}>
-                    <Text style={s.title}>个人配置 · 版本 {user.revision}</Text>
-                    <Text style={s.note}>角色　{user.catalog.roles.map((r) => r.name).join("、") || "暂无"}</Text>
-                    <Text style={s.note}>团队　{user.catalog.rosters.map((r) => r.name).join("、") || "暂无"}</Text>
-                    <Text style={s.note}>
-                      登录后，个人空间中保存的角色和常驻团队自动同步到同一账号的其他桌面端，无需开启远程访问。组织配置直接引用。仅同步配置和能力引用，工程、会话、工具和凭据保留在本机。请勿在提示词中填写密钥。
-                    </Text>
-                    <ErrorText error={fleet.syncIssue} />
-                    <Text style={s.note}>升级前仅保存在本机的配置可预览后手动合并。</Text>
-                    {local &&
-                      action("预览上传当前个人空间配置", async () => {
-                        const { roles, rosters, references } = await local.call("team.library", {});
-                        preview({
-                          roles: roles.filter((r) => !references?.[r.id]),
-                          rosters: rosters.filter((t) => !references?.[t.id]),
-                        });
-                      })}
-                    {publish && (
-                      <>
-                        <Text style={s.note}>
-                          本机角色　{publish.roles.map((r) => r.name).join("、") || "无"}
-                          {"\n"}本机团队　{publish.rosters.map((t) => t.name).join("、") || "无"}
-                        </Text>
-                        {sensitive(
-                          "合并到个人空间",
-                          "同 ID 的账号配置将更新，其他配置保留。同一账号的其他桌面端会自动接收更新。",
-                          async () => {
-                            const combine = <T extends { id: string }>(a: T[], b: T[]) =>
-                              Array.from(new Map([...a, ...b].map((v) => [v.id, v])).values());
-                            const catalog = {
-                              roles: combine(user.catalog.roles, publish.roles),
-                              rosters: combine(user.catalog.rosters, publish.rosters),
-                            };
-                            await mutate("publish", { catalog, revision: user.revision });
-                            preview(undefined);
-                            show("账号配置已更新");
-                          },
-                        )}
-                      </>
-                    )}
-                    {local &&
-                      action("备份本机数据", async () =>
-                        show("备份已验证　" + (await local.call("account.host", { op: "backup" })).backup),
-                      )}
-                  </View>
+                  <PersonalConfigs key={user.workspace.id} user={user} local={local} refreshId={refreshId}
+                    action={action} sensitive={sensitive} publish={catalog=>mutate("publish",{catalog,revision:user.revision})}/>
                 )}
               </>
             )}

@@ -414,6 +414,7 @@ export function accountServer(options: Options) {
         admin: !!user.admin,
         hosts,
         revision: Number(user.revision),
+        supportsPersonalGit: true,
         catalog: JSON.parse(String(user.catalog)),
         sessions: all("SELECT id,name,created FROM sessions WHERE email=? AND expires>?", email, Date.now()).map(
           (s) => ({ id: String(s.id), name: String(s.name), created: Number(s.created), current: s.id === session.id }),
@@ -433,6 +434,11 @@ export function accountServer(options: Options) {
     if (action === "publish") {
       const parsed = accountCatalog.safeParse(input.catalog);
       if (!parsed.success) deny("无效配置", 400);
+      // Older clients only publish roles and teams. Preserve subscriptions across upgrades.
+      if (parsed.data.gitSources === undefined) {
+        const previous = accountCatalog.parse(JSON.parse(String(user.catalog)));
+        parsed.data.gitSources = previous.gitSources;
+      }
       const { roles, rosters } = parsed.data;
       const ids = new Set(roles.map((r) => r.id));
       if (

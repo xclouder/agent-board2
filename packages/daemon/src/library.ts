@@ -1,3 +1,4 @@
+import { matchesGitSource, portableGitSource } from "@agentboard2/protocol";
 import { parse as yaml } from "yaml";
 import type { Launch } from "@agentboard2/providers";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -171,6 +172,7 @@ export function rolePrompt(home: string, lock: RoleLock) {
 class PersonalConflict extends Error {}
 
 type PersonalProfile = {
+  supportsPersonalGit?: boolean;
   conflict?: string;
   host: string;
   name: string;
@@ -375,7 +377,9 @@ export class LibraryService {
     };
     check();
     const db = structuredClone(this.db);
+    const personal = this.personal.getStore();
     let edited: string | undefined;
+    let scannedSource: Catalog["sources"][number] | undefined;
     const saveRole = (input: RoleConfig) => {
       const role = { ...input, id: input.id ?? randomUUID() };
       const old = db.roles.find((r) => r.id === role.id);
@@ -509,7 +513,11 @@ export class LibraryService {
           existing.projectId !== c.source.projectId)
       )
         throw new Error("不能替换已有来源的身份");
-      const cacheId = input.kind === "git" && !existing ? randomUUID() : undefined;
+      // Preserve the source UUID used by references in synced personal teams.
+      const subscribed = input.organizationId ? undefined : personal?.config.gitSources?.find(repo=>matchesGitSource(repo,input));
+      const cacheId = input.kind === "git" && !existing ? subscribed?.id ?? randomUUID() : undefined;
+      if (cacheId && db.sources.some(s=>s.id===cacheId)) throw Error("本机已有相同标识的来源，请先检查 Git 订阅");
+      const fresh = cacheId && !existsSync(join(this.home, "repositories", cacheId));
       const source = await (async () => {
         try {
           const scanned = await this.adapter(cacheId ? { ...input, id: cacheId } : input).scan();
@@ -524,10 +532,11 @@ export class LibraryService {
             throw new Error("能力源已移除命名空间声明，请恢复 @" + existing.scope + " 后再同步");
           return scanned;
         } catch (error) {
-          if (cacheId) rmSync(join(this.home, "repositories", cacheId), { recursive: true, force: true });
+          if (cacheId && fresh) rmSync(join(this.home, "repositories", cacheId), { recursive: true, force: true });
           throw error;
         }
       })();
+      scannedSource = source;
       db.sources = [...db.sources.filter((s) => s.id !== source.id), source];
       for (const pkg of db.releases.filter((p) => p.sourceId === source.id))
         pkg.missing = !source.packages.some((p) => p.name === pkg.name && p.kind === pkg.kind);
@@ -621,7 +630,22 @@ export class LibraryService {
     } else if (c.op === "clean") this.storage(true);
     check();
     if (db.origins && (c.op === "deleteRole" || c.op === "deleteRoster")) delete db.origins[c.id];
-    const personal = this.personal.getStore();
+    if (personal?.supportsPersonalGit && (c.op === "sync" || c.op === "forget")) {
+      const id = c.op === "sync" ? c.source.id : c.id;
+      const previous = this.db.sources.find(s=>s.id===id);
+      const old = previous && portableGitSource(previous);
+      const next = scannedSource && portableGitSource(scannedSource);
+      const repos = personal.config.gitSources ?? [];
+      // A regular refresh must not re-publish an address removed on another device.
+      const changed = !(old && next && matchesGitSource(old, next));
+      const retained = repos.filter(repo => !old || !matchesGitSource(repo, old));
+      if (changed && (retained.length !== repos.length || (next && !repos.some(s => matchesGitSource(s, next))))) {
+        if (next && !retained.some(s => matchesGitSource(s, next))) retained.push(next);
+        await personal.publish({...personal.config,gitSources:retained});
+        check();
+        if (!personal.conflict) this.applied = { remote: personal.revision + 1, local: revision + 1 };
+      }
+    }
     if (personal && (edited || c.op === "deleteRole" || c.op === "deleteRoster")) {
       const id = c.op === "deleteRole" || c.op === "deleteRoster" ? c.id : edited!;
       const config = structuredClone(personal.config);

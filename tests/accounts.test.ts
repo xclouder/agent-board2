@@ -153,6 +153,44 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     await expect(open(owner.token, org.id)).rejects.toThrow();
     const { source, role: orgRole, team: orgRoster, commit, env } = gitConfig(root);
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value as string);
+    const addPersonal = async (client: BoardClient) =>
+      client.call("team.manage", {
+        revision: (await client.call("team.library", {})).revision,
+        change: { op: "sync", source: { ...source, kind: "git" } },
+      });
+    const firstGit = await addPersonal(a);
+    const subscription = { ...source, id: firstGit.sources[0].id };
+    const personalDirectory = await directory(second.token);
+    expect(personalDirectory.catalog.gitSources).toEqual([subscription]);
+    expect(personalDirectory.catalog.roles.map((r) => r.name)).toEqual(["my-role"]);
+    expect((await directory(other.token)).catalog.gitSources).toBeUndefined();
+    expect((await peer.call("team.library", {})).sources).toHaveLength(0);
+    const secondGit = await addPersonal(peer);
+    expect(secondGit.sources[0].id).toBe(subscription.id);
+    expect(secondGit.rosters[0].id).toBe(firstGit.rosters[0].id);
+    const oldClient = { roles: personalDirectory.catalog.roles, rosters: [] };
+    await expect(
+      call(
+        "publish",
+        {
+          revision: personalDirectory.revision,
+          catalog: { ...oldClient, gitSources: [{ ...subscription, location: root }] },
+        },
+        owner.token,
+      ),
+    ).rejects.toThrow("无效配置");
+    await call("publish", { revision: personalDirectory.revision, catalog: oldClient }, owner.token);
+    expect((await directory(owner.token)).catalog.gitSources).toEqual([subscription]);
+    const forget = { op: "forget" as const, id: subscription.id };
+    await peer.call("team.manage", { revision: secondGit.revision, change: forget });
+    expect((await directory(owner.token)).catalog.gitSources).toEqual([]);
+    const kept = await a.call("team.manage", {
+      revision: firstGit.revision,
+      change: { op: "sync", source: firstGit.sources[0] },
+    });
+    expect(kept.sources).toHaveLength(1);
+    expect((await directory(owner.token)).catalog.gitSources).toEqual([]);
+    await a.call("team.manage", { revision: kept.revision, change: forget });
     const subscribe = async (client: BoardClient) =>
       client.call("team.manage", {
         revision: (await client.call("team.library", {})).revision,
@@ -177,13 +215,14 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     expect((await b.call("team.library", {})).roles).toEqual([]);
     const refs = await subscribe(b);
     expect(refs.gitIssues).toEqual({});
+    expect((await directory(other.token)).catalog.gitSources).toBeUndefined();
     expect((await subscribe(a)).roles.map((r) => r.persona)).toEqual(["private", "org policy"]);
     const reference = "org:" + org.id + ":" + orgRole.id;
     expect(refs.revision).toBe(1);
     expect(refs.roles[0].id).toBe(reference);
     expect(refs.rosters[0].members[0].roleId).toBe(reference);
     expect(refs.organizationSources?.[0].scope).toBeUndefined();
-    expect(refs.sources[0]).toMatchObject({scope:"team", scopeOrigin:"manifest"});
+    expect(refs.sources[0]).toMatchObject({ scope: "team", scopeOrigin: "manifest" });
     expect(refs.references![reference].scope).toBe("team");
     expect((await a.call("team.library", {})).roles).toHaveLength(2);
     expect((await b.call("team.shared", {})).roles).toHaveLength(0);
@@ -378,4 +417,4 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     await once(service, "close");
     rmSync(root, { recursive: true, force: true, maxRetries: 4 });
   }
-}, 100000);
+}, 140000);

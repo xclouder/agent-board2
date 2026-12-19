@@ -53,7 +53,7 @@ export class WorkspaceAccess {
     return Object.assign(check, {
       references: () => request("references"),
       personal: async () => {
-        const { workspace, revision, catalog } = await request<AccountDirectory>("directory");
+        const { workspace, revision, catalog, supportsPersonalGit } = await request<AccountDirectory>("directory");
         if (workspace.id !== this.owner.id || workspace.email !== this.owner.email) throw Error("个人空间授权失效");
         return {
           host:
@@ -63,6 +63,7 @@ export class WorkspaceAccess {
               .digest("hex"),
           name: this.owner.email,
           revision,
+          supportsPersonalGit,
           config: accountCatalog.parse(catalog),
           publish: (next: SharedCatalog) => request("publish", { revision, catalog: next }),
         };

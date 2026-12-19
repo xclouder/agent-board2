@@ -50,7 +50,7 @@ export function LibraryPanel(props: Props) {
           ? await client.call("team.manage", { revision: db!.revision, change })
           : await client.call("team.library", {}),
       );
-      if (change && props.fleet.account.session && ["role","roster","deleteRole","deleteRoster"].includes(change.op)) void props.fleet.account.refresh();
+      if (change && props.fleet.account.session && ["role","roster","deleteRole","deleteRoster","sync","forget"].includes(change.op)) void props.fleet.account.refresh();
       after?.();
     } catch (e) {
       fail(problem(e));
@@ -297,7 +297,7 @@ export function LibraryPanel(props: Props) {
   );
 }
 
-function Remove({ label, run }: { label: string; run(): void }) {
+function Remove({ label, run, detail }: { label: string; run(): void; detail?: string }) {
   const [confirm, ask] = useState(false);
   return (
     <View style={s.row}>
@@ -311,11 +311,12 @@ function Remove({ label, run }: { label: string; run(): void }) {
         {confirm ? "确认" + label : label}
       </Button>
       {confirm && <Button onPress={() => ask(false)}>取消</Button>}
+      {confirm && detail && <Text style={s.hint}>{detail}</Text>}
     </View>
   );
 }
 
-function Sources({ hostKey, db, busy, save, select }: Editor & { select(v: string): void }) {
+function Sources({ hostKey, fleet, db, busy, save, select }: Editor & { select(v: string): void }) {
   const [draft, set] = useState<{ kind: (typeof subscriptionKinds)[number]; location: string; ref?: string }>({
     kind: "git",
     location: "",
@@ -363,7 +364,7 @@ function Sources({ hostKey, db, busy, save, select }: Editor & { select(v: strin
           </Text>
           <Text style={s.hint}>
             {kind === "git"
-              ? "支持 SSH、HTTPS 和工程机 Git。角色和团队从 roles/*.json、teams/*.json 读取。使用工程机的 Git 凭据，地址中请勿包含令牌。"
+              ? "支持 SSH、HTTPS 和工程机 Git。角色和团队从 roles/*.json、teams/*.json 读取。登录后远程仓库地址和分支会同步到个人账号。使用工程机的 Git 凭据，地址中请勿包含令牌。"
               : "请填写工程机路径。递归发现 SKILL.md、mcp.yaml 和 mcp.json，不修改原目录。"}
           </Text>
           <View style={s.row}>
@@ -491,7 +492,10 @@ function Sources({ hostKey, db, busy, save, select }: Editor & { select(v: strin
                 {!!role.skills.length && <Text selectable style={s.hint}>{role.skills.map(skill => skill.name).join(" · ")}</Text>}
               </View>
             ))}
-            <Remove label="取消订阅" run={() => save({ op: "forget", id: src.id })} />
+            <Remove label="取消订阅" run={() => save({ op: "forget", id: src.id })}
+              detail={hostKey === "local" && !src.organizationId && fleet.account.directory?.catalog.gitSources?.some(repo => matchesGitSource(repo, src))
+                ? "同时停止此来源的账号同步，其他设备已扫描的副本会保留。" : undefined}
+            />
           </View>
         );
       })}

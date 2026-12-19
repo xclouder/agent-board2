@@ -1,6 +1,6 @@
 import { Buffer } from "buffer";
 import { z } from "zod";
-import { sourceConfig, libraryChange, type Library, type RoleLock, roleConfig } from "./library.js";
+import { sourceConfig, type SourceConfig, libraryChange, type Library, type RoleLock, roleConfig } from "./library.js";
 export * from "./library.js";
 import { makeTeamTools } from "./team-tools.js";
 export * from "./agent-ui.js";
@@ -914,7 +914,7 @@ const sharedConfig = z.object({
   roles: z.array(roleConfig.extend({ id: z.string().uuid() })).max(48),
   roster: rosterConfig.extend({ id: z.string().uuid() }).optional(),
 });
-export type SharedCatalog = { roles: Library["roles"]; rosters: Roster[] };
+export type SharedCatalog = { gitSources?:PersonalGitSource[]; roles: Library["roles"]; rosters: Roster[] };
 export type OrgReference = {id:string; name:string; revision:number; commit?:string; scope?:string};
 export const orgRef = (orgId:string,id:string) => "org:"+orgId+":"+id;
 export type Catalog = Library & { gitIssues?:Record<string,string>; syncIssue?:string; references?: Record<string,OrgReference>; organizationSources?: (OrgSource & {organization:OrgReference})[];  origins?: Record<string, { host: string; name: string }>; rosters: Roster[]; history: Library["releases"]; storage: { bytes: number; unused: number } };
@@ -924,10 +924,6 @@ export const accountOrigin = z.string().max(512).refine(value=>{
     return url.origin===value && (url.protocol==="https:" || (url.protocol==="http:" && ["127.0.0.1","localhost","[::1]"].includes(url.hostname)));
   }catch{return false}
 },"请输入 HTTPS 服务器地址");
-export const accountCatalog = z.object({
-  roles:z.array(roleConfig.extend({id:z.string().uuid()})).max(256),
-  rosters:z.array(rosterConfig.extend({id:z.string().uuid()})).max(256)
-});
 export interface AccountHostStatus {
   bound:boolean; name:string; publicKey?:string; server?:string; email?:string; code?:string; expires?:number; backup?:string;
   online?:boolean; sync?:boolean; issue?:string; id?:string; fingerprint?:string; synced?:number;
@@ -943,6 +939,21 @@ export const orgSource=sourceConfig.pick({location:true,ref:true}).extend({
  ref:z.string().max(200).regex(/^[a-zA-Z0-9_][\w./-]*$/).optional()
 }).strict();
 export type OrgSource=z.infer<typeof orgSource>;
+export const personalGitSource = orgSource.omit({scope:true}).extend({id:z.string().uuid()}).strict();
+export type PersonalGitSource=z.infer<typeof personalGitSource>;
+export const accountCatalog = z.object({
+  roles:z.array(roleConfig.extend({id:z.string().uuid()})).max(256),
+  rosters:z.array(rosterConfig.extend({id:z.string().uuid()})).max(256),
+  gitSources:z.array(personalGitSource).max(128).refine(list=>
+    new Set(list.map(s=>s.id)).size===list.length &&
+    new Set(list.map(s=>JSON.stringify([s.location,s.ref]))).size===list.length
+  ).optional()
+});
+export function portableGitSource(source:SourceConfig & {id:string}){
+  if(source.organizationId || source.kind!=="git")return;
+  const {kind,location,ref,id}=source;
+  return personalGitSource.safeParse({kind,location,ref:ref||undefined,id}).data;
+}
 export function matchesGitSource(repo:OrgSource, source:{kind:string;location:string;ref?:string;scope?:string}) {
   return source.kind==="git" && source.location===repo.location && source.ref===repo.ref &&
     (!repo.scope || repo.scope===source.scope);
@@ -959,6 +970,7 @@ const orgVersions=z.record(z.string(),z.number().int().nonnegative()).optional()
 export interface RegistrationRequest { id:string; name:string; email:string; note:string; created:number }
 export interface RegistrationStatus { state:"pending"|"approved"|"rejected"; reason?:string }
 export interface AccountDirectory {
+  supportsPersonalGit?:boolean;
   registrations?:RegistrationRequest[]; registration?:AccountInfo["registration"];
   relay?:string;workspace:PersonalWorkspace;organizations:Organization[];
   email:string; name:string; admin:boolean; revision:number; catalog:SharedCatalog;
