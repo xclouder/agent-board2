@@ -97,7 +97,7 @@ async function fill(label, value) {
     await sleep(140);
   }
   await shell("input", "keyevent", "KEYCODE_BACK");
-  if (["密码", "设备验证码或恢复密钥"].includes(label)) return;
+  if (label === "密码") return;
   let received;
   await until(async () => {
     received = (await elements()).find((node) => matches(node, label) && node.class === "android.widget.EditText")?.text ?? received;
@@ -166,7 +166,6 @@ try {
   await tap("连接服务器");
   await fill("邮箱",fixture.email);
   await fill("密码",fixture.password);
-  await fill("设备验证码或恢复密钥",await fixture.loginCode());
   await tap("登录");
   await find("我的主机");
   await tap("关闭弹窗");

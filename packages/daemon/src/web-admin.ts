@@ -83,10 +83,9 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
     if (Number(one("SELECT COUNT(*) n FROM registrations WHERE state='pending'")?.n) >= 500)
       throw new AdminError("待审批申请过多，请联系管理员");
     const receipt = secret(),
-      recovery = secret(),
       now = Date.now();
     run(
-      "INSERT INTO registrations(id,email,name,note,created,expires,receipt,salt,password,recovery) VALUES(?,?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO registrations(id,email,name,note,created,expires,receipt,salt,password) VALUES(?,?,?,?,?,?,?,?,?)",
       randomUUID(),
       email,
       name,
@@ -96,9 +95,8 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
       hash(receipt),
       salt,
       password,
-      hash(recovery),
     );
-    return { receipt, recovery };
+    return { receipt };
   }
   function status(receipt: string) {
     const row = one("SELECT state,reason FROM registrations WHERE receipt=? AND expires>?", hash(receipt), Date.now());
@@ -117,12 +115,11 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
       if (queryUser(email)) throw new AdminError("邮箱已存在");
       const member = randomUUID();
       run(
-        "INSERT INTO users(email,name,salt,password,recovery,admin) VALUES(?,?,?,?,?,0)",
+        "INSERT INTO users(email,name,salt,password,admin) VALUES(?,?,?,?,0)",
         email,
         String(row.name),
         String(row.salt),
         String(row.password),
-        String(row.recovery),
       );
       run("INSERT INTO personal(email,id) VALUES(?,?)", email, member);
       if (input.org) {
@@ -190,12 +187,11 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
         if (pending(email)) throw new AdminError("请先处理该邮箱的注册申请");
         if (queryUser(email)) throw new AdminError("邮箱已存在");
         run(
-          "INSERT INTO users(email,name,salt,password,recovery,admin) VALUES(?,?,?,?,?,0)",
+          "INSERT INTO users(email,name,salt,password,admin) VALUES(?,?,?,?,0)",
           email,
           field(input, "name", 80),
           secret(),
           hash(secret()) + hash(secret()),
-          hash(secret()),
         );
         run("INSERT INTO user_status(email,pending) VALUES(?,1)", email);
         profile(email);
@@ -217,7 +213,12 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
       }
       if (user.disabled) throw new AdminError("请先启用用户");
       const link = secret();
-      run("UPDATE user_status SET link=?,expires=? WHERE email=?", hash(link), Date.now() + 30 * minute, email);
+      run(
+        "UPDATE user_status SET link=?,expires=? WHERE email=?",
+        hash(user.pending ? link : "reset:" + link),
+        Date.now() + 30 * minute,
+        email,
+      );
       audit(actor, op === "create-user" ? "创建用户" : user.pending ? "重发激活链接" : "签发重置链接", email);
       return { link, pending: !!user.pending };
     }
@@ -269,12 +270,13 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
   let hashing = 0;
   async function activate(input: Input) {
     throttle("activation", 60);
-    const digest = hash(field(input, "link")),
+    const link = field(input, "link"),
       password = input.password;
     const lookup = () =>
       one(
-        "SELECT s.email,s.pending,u.recovery FROM user_status s JOIN users u ON s.email=u.email WHERE s.link=? AND s.disabled=0 AND s.expires>?",
-        digest,
+        "SELECT s.email,s.pending FROM user_status s WHERE s.link=CASE WHEN s.pending=1 THEN ? ELSE ? END AND s.disabled=0 AND s.expires>?",
+        hash(link),
+        hash("reset:" + link),
         Date.now(),
       );
     const initial = lookup();
@@ -283,35 +285,21 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
     if (typeof password !== "string" || password.length < 12 || password.length > 256)
       throw new AdminError("密码应为 12–256 位");
     if (hashing >= 3) throw new AdminError("请稍后重试", 429);
-    const salt = secret(),
-      recovery = secret();
+    const salt = secret();
     hashing++;
     const result = await key(password, salt).finally(() => hashing--);
     return transaction(db, () => {
       const current = lookup();
       if (!current) throw new AdminError("链接已失效");
       const email = String(current.email);
-      if (!current.pending) {
-        const proof = hash(field(input, "proof"));
-        if (
-          proof !== current.recovery &&
-          !run("DELETE FROM codes WHERE purpose=? AND digest=? AND expires>?", "login:" + email, proof, Date.now())
-            .changes
-        )
-          throw new AdminError("需要原恢复密钥或已登录设备验证码");
-      }
-      run(
-        "UPDATE users SET salt=?,password=?,recovery=? WHERE email=?",
-        salt,
-        result.toString("hex"),
-        hash(recovery),
-        email,
-      );
+      // A reset link alone now authorizes password replacement. Require fresh host consent.
+      if (!current.pending) run("DELETE FROM hosts WHERE email=?", email);
+      run("UPDATE users SET salt=?,password=?,recovery=NULL WHERE email=?", salt, result.toString("hex"), email);
       run("UPDATE user_status SET pending=0,link=NULL,expires=NULL WHERE email=?", email);
       run("DELETE FROM sessions WHERE email=?", email);
       run("DELETE FROM codes WHERE purpose=?", "login:" + email);
       audit(email, current.pending ? "激活账号" : "重置登录凭证");
-      return { recovery };
+      return {};
     });
   }
   async function handle(
@@ -390,10 +378,9 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
     if (op === "bootstrap" || op === "login") {
       const result = (await auth(op === "bootstrap" ? "register" : "login", { ...body, device: "Web 管理后台" })) as {
         token: string;
-        recovery?: string;
       };
       cookie(result.token);
-      return json({ recovery: result.recovery });
+      return json({});
     }
     if (op === "logout") {
       run("DELETE FROM web_sessions WHERE digest=?", hash(token));

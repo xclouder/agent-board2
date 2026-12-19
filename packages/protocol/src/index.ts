@@ -965,7 +965,7 @@ export interface AccountDirectory {
   hosts:{id:string;name:string;publicKey:string;online:boolean;enabled:boolean;lastSeen:number;owner:true}[];
   sessions:{id:string;name:string;current:boolean;created:number}[];
 }
-export interface AccountLogin { token:string; recovery?:string }
+export interface AccountLogin { token:string }
 export class AccountError extends Error {constructor(message:string,readonly status:number){super(message)}}
 export async function accountRequest<T>(server:string,action:string,body:unknown={},token?:string):Promise<T>{
   if(!accountOrigin.safeParse(server).success)throw new Error("请输入 HTTPS 服务器地址，不含路径");

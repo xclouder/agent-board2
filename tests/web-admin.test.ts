@@ -51,9 +51,9 @@ test("web administration is scoped, activation is single use, and revocation ret
     const { link: old } = await ok("create-user", { name: "Member", email });
     const { link } = await ok("link", { email });
     expect((await post("activate", { link: old, password })).status).toBe(400);
-    const { recovery } = await ok("activate", { link, password });
+    expect(await ok("activate", { link, password })).not.toHaveProperty("recovery");
     expect((await post("activate", { link, password })).status).toBe(400);
-    const credentials = { email, password, proof: recovery, device: "fixture" };
+    const credentials = { email, password, device: "fixture" };
     expect((await post("login", credentials)).status).toBe(403);
     const { token } = await accountRequest<AccountLogin>(url, "login", credentials);
     const directory = () => accountRequest<AccountDirectory>(url, "directory", {}, token);
@@ -76,10 +76,24 @@ test("web administration is scoped, activation is single use, and revocation ret
     await expect(directory()).rejects.toThrow();
     await expect(accountRequest(url, "login", credentials)).rejects.toThrow();
     await ok("enable", { email });
+    const { token: before } = await accountRequest<AccountLogin>(url, "login", credentials);
+    const hostToken = randomUUID();
+    const { code } = await accountRequest<{ code: string }>(url, "begin", {
+      email,
+      name: "PC",
+      publicKey: randomUUID(),
+      digest: hash(hostToken),
+    });
+    const { id: host } = await accountRequest<{ id: string }>(url, "inspect", { code }, before);
+    await accountRequest(url, "approve", { code, id: host }, before);
     const { link: reset } = await ok("link", { email });
-    expect((await post("activate", { link: reset, password, proof: "wrong" })).status).toBe(400);
-    const next = await ok("activate", { link: reset, password, proof: recovery });
-    const newSession = await accountRequest<AccountLogin>(url, "login", { ...credentials, proof: next.recovery });
+    const replacement = randomUUID();
+    await ok("activate", { link: reset, password: replacement });
+    expect((await post("activate", { link: reset, password })).status).toBe(400);
+    await expect(accountRequest(url, "directory", {}, before)).rejects.toThrow();
+    await expect(accountRequest(url, "heartbeat", {}, hostToken)).rejects.toThrow();
+    await expect(accountRequest(url, "login", credentials)).rejects.toThrow();
+    const newSession = await accountRequest<AccountLogin>(url, "login", { ...credentials, password: replacement });
     expect((await accountRequest<AccountDirectory>(url, "directory", {}, newSession.token)).workspace.id).toBe(
       personal.id,
     );
@@ -87,7 +101,7 @@ test("web administration is scoped, activation is single use, and revocation ret
     expect(await accountRequest(url, "info")).toMatchObject({ registration: "closed", relay: "wss://new.example.com" });
     const state = await ok("state");
     expect(state.events.some((e: { event: string }) => e.event === "解散组织")).toBe(true);
-    for (const secret of [old, link, reset, password, token, proof, recovery, login.recovery])
+    for (const secret of [old, link, reset, password, token, proof, replacement])
       expect(JSON.stringify(state)).not.toContain(secret);
     await ok("logout");
     expect((await post("disable", { email })).status).toBe(401);
@@ -128,10 +142,10 @@ test("existing administrator and personal workspace survive web schema installat
     const login = await fetch(origin + "/admin/api", {
       method: "POST",
       headers: { origin, "Content-Type": "application/json", "X-AB2-Admin": "1" },
-      body: JSON.stringify({ action: "login", email, proof, password }),
+      body: JSON.stringify({ action: "login", email, password }),
     });
     expect(login.status).toBe(200);
-    const { token } = await accountRequest<AccountLogin>(origin, "login", { email, proof, password, device: "test" });
+    const { token } = await accountRequest<AccountLogin>(origin, "login", { email, password, device: "test" });
     expect((await accountRequest<AccountDirectory>(origin, "directory", {}, token)).workspace.id).toBe(id);
   } finally {
     service.closeAllConnections();

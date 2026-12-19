@@ -102,15 +102,6 @@ export function adminBrowser() {
   function screen(heading: string, desc: string, op: string, content: string, submit: string) {
     app.innerHTML = `<div class="auth"><section>${brand}<small class="eyebrow">管理控制台</small><h1>${heading}</h1><p>${desc}</p><form data-op="${op}">${content}${alert}<button class="primary">${submit}</button></form></section></div>`;
   }
-  function recovery(value: string, admin: boolean) {
-    screen(
-      "保存恢复密钥",
-      "换设备登录时需要此密钥。请保存在密码管理器中，仅显示一次。",
-      admin ? "finish" : "done",
-      `<code>${h(value)}</code>`,
-      "已安全保存",
-    );
-  }
   const search = () => `<input type="search" aria-label="搜索" placeholder="搜索名称或邮箱" value="${h(query)}">`;
   const matches = (...fields: string[]) => fields.join(" ").toLowerCase().includes(query.toLowerCase());
   function rows() {
@@ -174,7 +165,7 @@ export function adminBrowser() {
           .map((k) => `<option value="${k}" ${k === state.registration ? "selected" : ""}>${policies[k]}</option>`)
           .join("")}</select></label>
     ${field("客户端会话有效天数", "days", "number", String(state.days), "required min=1 max=90")}
-    <p>管理员网页会话固定为 30 分钟。客户端登录仍需要密码和设备验证码或恢复密钥。</p>
+    <p>管理员网页会话固定为 30 分钟。登录只需邮箱和密码。</p>
     <h2>连接服务</h2>${field("Relay 地址", "relay", "url", state.relay)}<p>仅填写可信的 WSS 地址。更换后在线主机与客户端会重新连接。</p>
     <div><button class="primary">保存设置</button></div></form></section>`
       );
@@ -204,11 +195,10 @@ export function adminBrowser() {
       else
         screen(
           "管理员登录",
-          "仅系统管理员可访问。请使用已登录设备生成的验证码或恢复密钥。",
+          "仅系统管理员可访问。",
           "login",
           field("邮箱", "email", "email") +
-            field("密码", "password", "password") +
-            field("设备验证码或恢复密钥", "proof", "password"),
+            field("密码", "password", "password"),
           "登录管理后台",
         );
       return;
@@ -345,7 +335,7 @@ export function adminBrowser() {
           (action === "disable"
             ? "<p>撤销登录会话并停止远程访问，保留个人数据。</p>"
             : action === "link"
-              ? "<p>旧链接将立即失效。已激活的用户还需原恢复密钥或已登录设备验证码。</p>"
+              ? "<p>旧链接将立即失效。重置密码后会注销该用户的所有会话，并需在各主机重新开启远程访问。</p>"
               : ""),
         label,
         "",
@@ -378,22 +368,14 @@ export function adminBrowser() {
       );
       return;
     }
-    if (op === "finish") {
-      await refresh();
-      return;
-    }
-    if (op === "done") {
-      app.innerHTML = `<div class="auth"><section>${brand}<h1>账号已就绪</h1><p>请在 AgentBoard2 客户端填写以下账号服务器地址并登录。</p><code>${h(location.origin)}</code></section></div>`;
-      return;
-    }
     if (op === "activate") data.link = activation;
     if (op === "bootstrap") data.proof = rootProof;
     if (op === "settings" && !confirm("确认更新全局注册策略、会话有效期和 Relay 地址？")) return;
     const result = await api(op, { ...data, id });
-    if (result.recovery) {
-      rootProof = "";
+    rootProof = "";
+    if (op === "activate") {
       activation = "";
-      recovery(result.recovery, op === "bootstrap");
+      app.innerHTML = `<div class="auth"><section>${brand}<h1>账号已就绪</h1><p>请在 AgentBoard2 客户端填写以下账号服务器地址并登录。</p><code>${h(location.origin)}</code></section></div>`;
       return;
     }
     await refresh(op === "login" ? "" : "已保存");
@@ -451,7 +433,7 @@ export function adminBrowser() {
         link.pending ? "激活账号" : "重置密码",
         h(link.email),
         "activate",
-        password() + (link.pending ? "" : field("设备验证码或原恢复密钥", "proof", "password")),
+        password() + (link.pending ? "" : "<p>重置后将退出所有设备。请在各主机重新开启远程访问，本地数据保留。</p>"),
         "确认并保存",
       );
     } else await refresh();

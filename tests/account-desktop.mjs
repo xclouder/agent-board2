@@ -51,9 +51,6 @@ try {
   await fill("确认密码", password);
   await fill("管理员初始化凭证", bootstrap);
   await button("授权并创建管理员").click();
-  const recoveryKey = () => page.getByText(/^[a-zA-Z0-9_-]{43}$/).innerText();
-  const adminProof = await recoveryKey();
-  await button("已保存").click();
   await button("组织空间").click();
   await fill("新组织名称","客户端研发");
   await button("创建组织").click();
@@ -147,7 +144,7 @@ try {
   await button("确认拒绝").click();
   await button("注册审批 (0)").waitFor();
   if ((await accountRequest(url,"registration-status",{receipt})).reason !== "请补充说明") throw Error("Missing reason");
-  const {token} = await accountRequest(url,"login",{email:"damon@example.com",password,proof:adminProof,device:"review"});
+  const {token} = await accountRequest(url,"login",{email:"damon@example.com",password,device:"review"});
   await button("切换账号").click();
   await button("连接服务器").click();
   await button("注册新账号").click();
@@ -156,8 +153,6 @@ try {
   await fill("申请说明（选填）","客户端开发");
   await shot("apply");
   await button("提交注册申请").click();
-  const proof = await recoveryKey();
-  await button("已保存").click();
   await button("检查审批状态").click();
   await page.getByText("申请仍在等待管理员处理").waitFor();
   await page.reload();
@@ -169,7 +164,7 @@ try {
   await button("检查审批状态").click();
   await button("前往登录").click();
   await fill("密码",password);
-  await fill("设备验证码或恢复密钥",proof);
+  if(await page.getByLabel("设备验证码或恢复密钥").count()) throw Error("Unexpected second factor");
   await button("登录").click();
   await button("开启个人远程访问").waitFor();
   if(await button("停用").count())throw Error("Host leaked across personal workspaces");

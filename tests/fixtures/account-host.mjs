@@ -50,7 +50,6 @@ export async function enroll(daemon, relay) {
       port,
       email,
       password,
-      loginCode: async () => (await call("login-code")).code,
     };
   } catch (error) {
     close();

@@ -17,7 +17,7 @@ import {
 import { accountServer } from "../packages/daemon/src/account-server.js";
 import { teamRelay } from "./fixtures/team-relay.mjs";
 
-test("self-hosted account, device proofs, explicit enrollment, encrypted access, revocation and rollback", async () => {
+test("self-hosted account, password login, explicit enrollment, encrypted access, revocation and rollback", async () => {
   const root = mkdtempSync(join(tmpdir(), "ab2-accounts-"));
   const relay = await teamRelay();
   const bootstrap = randomUUID();
@@ -53,10 +53,10 @@ test("self-hosted account, device proofs, explicit enrollment, encrypted access,
     const credentials = { email: "first@example.com", device: "desktop", name: "owner", password: randomUUID() };
     await expect(call("register", credentials)).rejects.toThrow("初始化");
     const owner = await call<AccountLogin>("register", { ...credentials, proof: bootstrap });
-    await expect(call("login", credentials)).rejects.toThrow("验证码");
-    const proof = (await call<{ code: string }>("login-code", {}, owner.token)).code;
-    const second = await call<AccountLogin>("login", { ...credentials, proof });
-    await expect(call("login", { ...credentials, proof })).rejects.toThrow("验证码");
+    expect(owner).not.toHaveProperty("recovery");
+    await expect(call("login", { ...credentials, password: randomUUID() })).rejects.toThrow("密码");
+    await expect(call("login-code", {}, owner.token)).rejects.toThrow();
+    const second = await call<AccountLogin>("login", credentials);
     const invite = await call<{ code: string }>("invite", {}, owner.token);
     const email = "other@example.com";
     const other = await call<AccountLogin>("register", { ...credentials, email, proof: invite.code });

@@ -46,7 +46,6 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
     Platform.OS === "android" ? "Android" : (fleet.machines.find((m) => m.key === "local")?.name ?? "桌面客户端"),
   );
   const [proof, setProof] = useState("");
-  const [recovery, setRecovery] = useState("");
   const [notice, show] = useState("");
   const [busy, wait] = useState(false);
   const [error, fail] = useState("");
@@ -175,7 +174,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
     if (!info) return;
     if (register && password !== repeat) throw Error("两次输入的密码不一致");
     if (register && info.registration === "approval") {
-      const result = await accountRequest<{ receipt: string; recovery: string }>(server, "apply", {
+      const result = await accountRequest<{ receipt: string }>(server, "apply", {
         email,
         name,
         password,
@@ -185,22 +184,20 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
       reset();
       setShowLogin(false);
       setStatus({ state: "pending" });
-      setRecovery(result.recovery);
       if (!(await account.remember({ server, email, receipt: result.receipt })))
-        show("无法安全保存申请进度，请保存恢复密钥，获批后直接登录。");
+        show("无法安全保存申请进度，获批后请直接使用邮箱和密码登录。");
       return;
     }
     const result = await accountRequest<AccountLogin>(server, register ? "register" : "login", {
       name,
       email,
       password,
-      proof,
+      ...(register && proof ? { proof } : {}),
       device,
     });
     reset();
     setShowLogin(false);
     setStatus(undefined);
-    setRecovery(result.recovery ?? "");
     if (!(await account.login(server, info.relay, result))) show("系统安全存储不可用，本次登录仅在当前窗口有效");
   }
   async function approve(value: string, id: string, finish = false) {
@@ -235,7 +232,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
     <Dialog
       title={title}
       close={() => {
-        if (!busy && !recovery) close();
+        if (!busy) close();
       }}
       maxWidth={tab === "organizations" ? 880 : 630}
     >
@@ -244,19 +241,6 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
         contentContainerStyle={{ gap: 14, paddingBottom: 12 }}
         keyboardShouldPersistTaps="handled"
       >
-        {!!recovery && (
-          <View style={s.box}>
-            <Text style={s.title}>保存恢复密钥</Text>
-            <Text style={s.note}>
-              仅显示一次，请保存在密码管理器中。{application && !showLogin ? "获批后首次登录" : "换设备登录"}
-              时需要使用。
-            </Text>
-            <Text selectable style={s.step}>
-              {recovery}
-            </Text>
-            <Button onPress={() => setRecovery("")}>已保存</Button>
-          </View>
-        )}
         {!session ? (
           application && !showLogin ? (
             <>
@@ -276,23 +260,19 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                 {!!status?.reason && <Text style={s.note}>拒绝原因　{status.reason}</Text>}
                 <Text style={s.note}>申请及审批结果各保留 7 天。等待期间可继续使用本地工作台。</Text>
               </View>
-              {!recovery && (
-                <>
-                  {(!status || status.state === "pending") && action("检查审批状态", check, true)}
-                  {action(
-                    status?.state === "approved" ? "前往登录" : "返回登录",
-                    backToLogin,
-                    status?.state === "approved",
-                  )}
-                  <Button onPress={close}>继续本地使用</Button>
-                  {sensitive("清除本机申请记录", "清除后无法再查询审批进度，服务器上的申请仍然有效。", async () => {
-                    await account.remember();
-                    reset();
-                    found(undefined);
-                    setStatus(undefined);
-                  })}
-                </>
+              {(!status || status.state === "pending") && action("检查审批状态", check, true)}
+              {action(
+                status?.state === "approved" ? "前往登录" : "返回登录",
+                backToLogin,
+                status?.state === "approved",
               )}
+              <Button onPress={close}>继续本地使用</Button>
+              {sensitive("清除本机申请记录", "清除后无法再查询审批进度，服务器上的申请仍然有效。", async () => {
+                await account.remember();
+                reset();
+                found(undefined);
+                setStatus(undefined);
+              })}
             </>
           ) : !info ? (
             <>
@@ -375,28 +355,20 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
               {register && info.registration === "approval" ? (
                 <>
                   <Field label="申请说明（选填）" value={note} onChange={setNote} />
-                  <Text style={s.note}>管理员通过后才能登录。请保存提交后显示的恢复密钥。</Text>
+                  <Text style={s.note}>管理员通过后才能登录。</Text>
                 </>
-              ) : (
+              ) : register ? (
                 <Field label="登录设备名称" value={device} onChange={setDevice} />
-              )}
-              {(!register || ["invite", "bootstrap"].includes(info.registration)) && (
+              ) : null}
+              {register && ["invite", "bootstrap"].includes(info.registration) && (
                 <Field
                   secret
-                  label={
-                    register
-                      ? info.registration === "bootstrap"
-                        ? "管理员初始化凭证"
-                        : "邀请码"
-                      : "设备验证码或恢复密钥"
-                  }
+                  label={info.registration === "bootstrap" ? "管理员初始化凭证" : "邀请码"}
                   value={proof}
                   onChange={setProof}
                 />
               )}
-              {!register && (
-                <Text style={s.note}>在已登录设备的「登录设备」中生成一次性验证码，或使用注册时保存的恢复密钥。</Text>
-              )}
+              {!register && <Text style={s.note}>忘记密码？请联系服务器管理员获取重置链接。</Text>}
               {action(
                 !register
                   ? "登录"
@@ -439,14 +411,12 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                 address(session.server);
                 await account.logout();
                 reset();
-                setRecovery("");
                 setEmail("");
                 found(undefined);
                 signup(false);
               })}
               {action("退出账号", async () => {
                 await account.logout();
-                setRecovery("");
                 reset();
                 found(undefined);
               })}
@@ -652,10 +622,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                 )}
                 {tab === "devices" && (
                   <>
-                    <Text style={s.note}>验证码和邀请码 10 分钟内一次有效。退出登录不会停用已绑定的主机。</Text>
-                    {action("生成设备验证码", async () =>
-                      show("设备验证码　" + (await account.request<{ code: string }>("login-code")).code),
-                    )}
+                    <Text style={s.note}>退出登录不会停用已绑定的主机。</Text>
                     {user.admin &&
                       (!user.registration || user.registration === "invite") &&
                       action("生成邀请码", async () =>

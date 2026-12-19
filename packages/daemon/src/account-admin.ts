@@ -64,7 +64,7 @@ node account-server.mjs admin bootstrap [--output <新文件>]
 node account-server.mjs admin reset-admin <邮箱> --confirm [--output <新文件>]
 node account-server.mjs admin registration [approval|invite|open|closed|default]
 通过 AB2_ACCOUNT_DB 指定已初始化的账号数据库。default 取消策略覆盖，恢复服务启动配置。
-bootstrap 立即替换旧凭证。reset-admin 重置密码及恢复密钥，注销该账号所有会话。`;
+bootstrap 立即替换旧凭证。reset-admin 重置密码，注销该账号所有会话。`;
 
 export async function administer(file: string, args: string[]) {
   const { positionals, values } = parseArgs({
@@ -116,24 +116,21 @@ export async function administer(file: string, args: string[]) {
       return "凭证已写入指定文件，请安全保存并及时移除该文件。";
     }
     if (op === "bootstrap") return transaction(db, () => deliver(bootstrapMessage(issue(db))));
-    if (!value || !values.confirm) throw Error("请指定管理员邮箱并使用 --confirm 确认重置密码、恢复密钥和注销全部会话");
+    if (!value || !values.confirm) throw Error("请指定管理员邮箱并使用 --confirm 确认重置密码和注销全部会话");
     const email = value.trim().toLowerCase();
     const password = secret(),
-      recovery = secret(),
       salt = secret();
     const derived = await key(password, salt);
     return transaction(db, () => {
       const changed = db
-        .prepare("UPDATE users SET salt=?,password=?,recovery=? WHERE email=? AND admin=1")
-        .run(salt, derived.toString("hex"), hash(recovery), email);
+        .prepare("UPDATE users SET salt=?,password=?,recovery=NULL WHERE email=? AND admin=1")
+        .run(salt, derived.toString("hex"), email);
       if (!changed.changes) throw Error("未找到该管理员");
       db.prepare("DELETE FROM sessions WHERE email=?").run(email);
       db.prepare("DELETE FROM codes WHERE purpose=?").run("login:" + email);
       return deliver(
         "已重置管理员凭证，所有旧登录会话已撤销。请安全保存以下信息。\n新密码：" +
-          password +
-          "\n新恢复密钥：" +
-          recovery,
+          password,
       );
     });
   } finally {

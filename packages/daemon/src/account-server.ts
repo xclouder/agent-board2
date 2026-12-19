@@ -132,7 +132,6 @@ export function accountServer(options: Options) {
       const result = await key(pass, salt).finally(() => running--);
       // Re-read state after the async password derivation, serialized with local admin commands.
       return transaction(db, () => {
-        let recovery;
         const proof = String(input.proof ?? "").trim();
         if (action === "apply") {
           if (adminWeb || info().registration !== "approval") deny("注册方式已变更，请重新连接");
@@ -158,14 +157,12 @@ export function accountServer(options: Options) {
           if (mode === "open" && proof) deny("注册方式已变更，请重新检测服务器");
           if (mode === "closed" || (mode === "invite" && !consume("invite", proof))) deny("未开放注册或邀请码无效");
           if (one("SELECT email FROM users WHERE email=?", email)) deny("该邮箱已注册");
-          recovery = secret();
           run(
-            "INSERT INTO users(email,name,salt,password,recovery,admin) VALUES(?,?,?,?,?,?)",
+            "INSERT INTO users(email,name,salt,password,admin) VALUES(?,?,?,?,?)",
             email,
             name,
             salt,
             result.toString("hex"),
-            hash(recovery),
             Number(mode === "bootstrap"),
           );
         } else {
@@ -177,14 +174,12 @@ export function accountServer(options: Options) {
             !timingSafeEqual(result, Buffer.from(String(user.password), "hex"))
           )
             deny("邮箱或密码错误");
-          if (hash(proof) !== user.recovery && !consume("login:" + email, proof))
-            deny("需要已登录设备生成的验证码或恢复密钥");
         }
         if (action === "register") {
           run("INSERT INTO personal(email,id) VALUES(?,?)", email, randomUUID());
           web.audit(email, adminWeb ? "创建首个管理员" : "注册账号");
         }
-        if (adminWeb) return { token: web.issue(email), recovery };
+        if (adminWeb) return { token: web.issue(email) };
         const session = secret();
         run(
           "INSERT INTO sessions VALUES(?,?,?,?,?,?)",
@@ -195,7 +190,7 @@ export function accountServer(options: Options) {
           Date.now(),
           Date.now() + web.prefs().days * 1440 * minute,
         );
-        return { token: session, recovery };
+        return { token: session };
       });
     }
     if (action === "begin") {
@@ -486,15 +481,10 @@ export function accountServer(options: Options) {
         ),
       } satisfies AccountDirectory;
     }
-    if (action === "login-code" || action === "invite") {
-      if (action === "invite" && (!user.admin || info().registration !== "invite")) deny();
+    if (action === "invite") {
+      if (!user.admin || info().registration !== "invite") deny();
       const value = code();
-      run(
-        "INSERT INTO codes VALUES(?,?,?)",
-        hash(value),
-        action === "invite" ? "invite" : "login:" + email,
-        Date.now() + 10 * minute,
-      );
+      run("INSERT INTO codes VALUES(?,?,?)", hash(value), "invite", Date.now() + 10 * minute);
       return { code: value };
     }
     if (action === "logout" || action === "revoke") {

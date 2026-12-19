@@ -37,8 +37,6 @@ try {
   await fill("password", password);
   await fill("repeat", password);
   await btn("创建管理员").click();
-  const recovery = await page.locator("code").innerText();
-  await btn("已安全保存").click();
   await btn("系统概览").waitFor();
   const createUser = async (name, email) => {
     await btn("＋ 创建用户").click();
@@ -56,7 +54,7 @@ try {
     await fill("password", password, view);
     await fill("repeat", password, view);
     await btn("确认并保存", view).click();
-    await btn("已安全保存", view).waitFor();
+    await view.getByText("账号已就绪").waitFor();
     await view.close();
   };
   await activate(await createUser("陈雨", "chen@example.com"));
@@ -74,7 +72,7 @@ try {
   await shot("overview");
   const origin = new URL(url).origin;
   const applicant = { name:"陈阳", email:"yang@example.com", password, device:"test", note:"<b>申请加入</b>" };
-  const {receipt,recovery:proof} = await accountRequest(origin,"apply",applicant);
+  const {receipt} = await accountRequest(origin,"apply",applicant);
   await page.reload();
   await page.getByText(/<b>申请加入<\/b>/).waitFor();
   await shot("review");
@@ -83,7 +81,7 @@ try {
   await btn("确认通过").click();
   await btn("通过").waitFor({state:"detached"});
   assert.equal((await accountRequest(origin,"registration-status",{receipt})).state,"approved");
-  const {token} = await accountRequest(origin,"login",{...applicant,proof});
+  const {token} = await accountRequest(origin,"login",applicant);
   const member = await accountRequest(origin,"directory",{},token);
   assert.deepEqual(member.organizations.map(o=>o.name),["质量工程"]);
   assert.equal(member.registrations,undefined);
@@ -109,7 +107,7 @@ try {
   await btn("退出登录").click();
   await fill("email", email);
   await fill("password", password);
-  await fill("proof", recovery);
+  assert.equal(await page.locator("input[name=proof]").count(), 0);
   await btn("登录管理后台").click();
   await btn("系统概览").waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
