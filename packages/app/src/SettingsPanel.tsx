@@ -26,7 +26,7 @@ import { QuickAskSettings } from "./QuickAsk";
 import type { useFleet } from "./useFleet";
 
 type Fleet = ReturnType<typeof useFleet>;
-const installed = nativeApplicationVersion ?? "0.0.21";
+const installed = nativeApplicationVersion ?? "0.0.22";
 const ignoreKey = "agentboard2:update-ignore";
 
 export function useReleaseUpdates() {
