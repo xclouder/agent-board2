@@ -232,9 +232,9 @@ export function AccountPanel({
     configure(false);
     show("授权成功。其他设备登录同一账号后即可访问已上线的主机。");
   }
-  async function bind() {
+  async function bind(replaceId?: string) {
     if (!session || !user) return;
-    const b = await hostOp({ op: "begin", name: hostName, email: user.email, server: session.server, sync: false });
+    const b = await hostOp({ op: "begin", replaceId, name: hostName, email: user.email, server: session.server, sync: false });
     if (!b.code) throw Error("主机未返回授权码");
     const check = await account.request<Pending>("inspect", { code: b.code });
     if (check.fingerprint !== b.fingerprint || check.name !== b.name || check.sync !== b.sync)
@@ -302,7 +302,7 @@ export function AccountPanel({
                 </Text>
               </View>
               <Field label="账号服务器地址" value={server} onChange={address} placeholder="https://ab.example.com" />
-              <Text style={s.note}>请连接可信的服务器。登录后使用独立个人空间，原本地数据保留。</Text>
+              <Text style={s.note}>请连接可信的服务器。切换账号保留本机项目、任务和会话，远程访问需单独授权。</Text>
               {action("连接服务器", connect, true)}
               <View style={s.box}>
                 <Text style={s.title}>还没有服务器？</Text>
@@ -441,6 +441,7 @@ export function AccountPanel({
                 found(undefined);
               })}
             </View>
+            {host?.bound && <Text style={s.note}>切换或退出账号后，{host.email} 仍可远程访问本机，包括后续新建的任务。可在「我的主机」解除绑定。</Text>}
             {user && (
               <>
                 <View style={s.row}>
@@ -474,9 +475,21 @@ export function AccountPanel({
                             setStartup(await desktopBridge!.loginStart!(!startup));
                           })}
                         <Text style={s.title}>
-                          {host.bound ? "本机已绑定 · " + host.name : host.code ? "等待主机授权" : "本机未开启远程访问"}
+                          {host.bound ? "本机已绑定 · " + host.name : host.differentOwner ? "其他账号正在申请绑定" : host.code ? "等待主机授权" : "本机未开启远程访问"}
                         </Text>
-                        {host.bound || host.code ? (
+                        <Text style={s.note}>登录、切换或退出账号都使用同一份本机看板。个人和组织能力库随账号切换。</Text>
+                        {host.legacyBoard && <Text style={s.note}>旧版个人空间数据库已保留，旧任务未自动合并。旧版远程授权不会用于本机看板。</Text>}
+                        {host.differentOwner ? (
+                          <>
+                            <Text style={s.note}>原账号 {host.email} · {host.server}。当前账号尚未获得远程访问权限。</Text>
+                            {host.id && sensitive("转移远程访问",
+                              `将撤销 ${host.email} 的远程权限，并授权 ${user.email}（${session.server}）访问本机所有项目、会话和任务，执行命令。转移前会自动备份。`,
+                              () => bind(host.id))}
+                            {sensitive(host.bound ? "解除原账号绑定" : "取消原账号注册",
+                              "本机会断开原账号的远程连接，项目和任务保留。当前账号不会自动获得访问权限。",
+                              async () => { await hostOp({ op: host.bound ? "unlink" : "cancel" }); await account.refresh(); })}
+                          </>
+                        ) : host.bound || host.code ? (
                           <>
                             <Text style={s.note}>
                               {host.email}　{host.server}　
@@ -515,7 +528,7 @@ export function AccountPanel({
                             {(!localHost || localHost.enabled) && <ErrorText error={host.issue} />}
                             {sensitive(
                               host.bound ? "解除本机绑定" : "取消注册",
-                              "将停止本机账号连接，个人空间内的任务和配置继续保留。",
+                              "将停止本机远程访问，项目、任务和会话继续保留。",
                               async () => {
                                 await hostOp({ op: host.bound ? "unlink" : "cancel" });
                                 await account.refresh();
@@ -528,7 +541,7 @@ export function AccountPanel({
                             <Field label="主机名称" value={hostName} onChange={rename} />
                             <Text style={s.note}>
                               绑定给 {user.email}
-                              。仅本人已验证的客户端可访问此个人空间的项目、管理团队并运行命令。绑定前自动备份。
+                              。该账号的其他设备将能访问本机所有项目、任务和会话，并可执行命令。绑定前自动备份。
                             </Text>
                             {action("确认开启", bind, true)}
                             <Button onPress={() => configure(false)}>取消</Button>
@@ -574,7 +587,7 @@ export function AccountPanel({
                     {local && (
                       <View style={s.box}>
                         <Text style={s.title}>本机数据备份</Text>
-                        <Text style={s.note}>在本机创建当前个人空间的备份并校验，备份不会上传到账号服务器。</Text>
+                        <Text style={s.note}>在本机备份看板和主机数据并校验，备份不会上传到账号服务器。</Text>
                         {action("备份本机数据", async () =>
                           show("备份已验证　" + (await local.call("account.host", { op: "backup" })).backup),
                         )}

@@ -28,7 +28,7 @@ import type {
   SourceConfig,
   TeamMember,
 } from "@agentboard2/protocol";
-import type { Store } from "./store.js";
+import { readJson, writeJson, type Store } from "./store.js";
 import { registry, SkillHeader } from "./registry.js";
 
 export type LibraryState = Omit<Catalog, "storage">;
@@ -185,9 +185,13 @@ export class LibraryService {
   constructor(
     readonly home: string,
     private store: Store,
-  ) {}
+    private profile?: string,
+  ) {
+    if (profile) this.catalog = readJson(join(home, "library.json"), initial);
+  }
+  private catalog?: LibraryState;
   private get db() {
-    return this.store.state.library ?? initial();
+    return this.catalog ?? this.store.state.library ?? initial();
   }
   private adapter(source: SourceConfig) {
     const project =
@@ -674,9 +678,12 @@ export class LibraryService {
       }
     }
     db.revision++;
-    this.store.update((state) => {
-      state.library = db;
-    });
+    if (this.profile) {
+      writeJson(join(this.home, "library.json"), db);
+      this.catalog = db;
+    } else {
+      this.store.update((state) => { state.library = db; });
+    }
     if(this.refs && (c.op==="sync" || c.op==="forget")) return this.withReferences(this.refs.input,()=>this.list(),"cached");
     return this.list();
   }
@@ -696,6 +703,7 @@ export class LibraryService {
     const organization = reference ? this.refs?.references[reference] : undefined;
     if (reference?.startsWith("org:") && !organization) throw Error("组织角色已失效");
     const lock: RoleLock = {
+      ...(this.profile && { profile: this.profile }),
       organization,
       role: { ...config, id: reference ?? config.id ?? "" },
       warnings: [],

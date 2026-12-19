@@ -104,6 +104,7 @@ export const libraryChange = z.discriminatedUnion("op", [
 ]);
 export type LibraryChange = z.infer<typeof libraryChange>;
 export interface RoleLock {
+  profile?: string;
   organization?:{id:string;name:string;revision:number;commit?:string;scope?:string};
   role: Role;
   warnings: string[];

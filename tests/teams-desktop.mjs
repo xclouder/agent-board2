@@ -193,7 +193,7 @@ try {
   const {workspace}=await accountRequest(server,"directory",{},token);
   const local=new BoardClient(await client.call("workspace.open",{server,token,workspaceId:workspace.id}),{},url=>new WebSocket(url));
   const snapshot=await local.connect();
-  assert.equal(snapshot.tasks.length,0);
+  assert.deepEqual(snapshot.tasks.map(t=>t.id),(await client.call("board.get",{})).tasks.map(t=>t.id));
   const shared=await client.call("team.shared",{});
   await local.call("team.manage",{revision:0,change:{op:"role",role:shared.roles[0]}});
   await local.call("team.manage",{revision:1,change:{op:"roster",roster:shared.rosters[0]}});

@@ -118,7 +118,7 @@ async function waitForDaemonExit(pid) {
 }
 
 function supportsCurrentDesktop(snapshot) {
-  return snapshot.capabilities?.providerSettings === true && snapshot.capabilities?.personalWorkspaces === true &&
+  return snapshot.capabilities?.providerSettings === true && snapshot.capabilities?.singleHostBoard === true &&
     snapshot.capabilities?.providerModels === true;
 }
 

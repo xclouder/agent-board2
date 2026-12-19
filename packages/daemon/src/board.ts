@@ -1,4 +1,5 @@
 import { roleChecks, runCheck } from "./role-checks.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { LibraryService, rolePrompt, roleSkills } from "./library.js";
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -164,7 +165,13 @@ interface ActiveRun {
 }
 
 export class Board {
-  readonly library: LibraryService;
+  private readonly localLibrary: LibraryService;
+  private readonly profile = new AsyncLocalStorage<LibraryService>();
+  get library() { return this.profile.getStore() ?? this.localLibrary; }
+  usingLibrary<T>(library: LibraryService, run: () => T) { return this.profile.run(library, run); }
+  private skillHome(profile?: string) {
+    return profile && /^[a-f0-9]{64}$/.test(profile) ? join(this.home + ".workspaces", profile) : this.home;
+  }
   teamRuntime?: Pick<import("./teams.js").Teams, "tools" | "invoke" | "mainTasks">;
   private readonly githubLinkPreviews = new GitHubLinkPreviews();
   private readonly sessions = new Map<string, AgentSession>();
@@ -203,7 +210,7 @@ export class Board {
     private readonly remoteChatBrowser = false,
     private readonly remotePortPreview = false,
   ) {
-    this.library = new LibraryService(home, store);
+    this.localLibrary = new LibraryService(home, store);
     this.accounts = new Accounts(home, store);
     this.antigravity = new AntigravityAccount(store, home);
     this.terminals = new TerminalSessions((id) => this.publishTask(id));
@@ -3103,7 +3110,7 @@ export class Board {
       if (entry.teamId && selected?.effort &&
           !session.controls?.().options.some(o => ["thought_level", "effort", "reasoning_effort", "reasoning"].includes(o.id) &&
             o.current === selected.effort)) throw new Error("该模型不支持指定的推理强度");
-      const roleContext = entry.roleLock && !compact ? rolePrompt(this.home,entry.roleLock) : "";
+      const roleContext = entry.roleLock && !compact ? rolePrompt(this.skillHome(entry.roleLock.profile), entry.roleLock) : "";
       const codexRole = plugin.id === "codex" && !!roleContext;
       const text = await session.run(!codexRole && roleContext ? roleContext + "\n\n" + firstPrompt : firstPrompt, {
         roleContext: codexRole ? roleContext : undefined,
@@ -3367,7 +3374,7 @@ export class Board {
       const launch = await this.prepareLaunch(plugin, provider, entry.task.cwd, accountId);
       if (entry.roleLock) {
         if (entry.roleLock.role.providerId !== plugin.id) throw Error("角色执行器与当前任务不匹配");
-        launch.roleSkills = roleSkills(this.home,entry.roleLock);
+        launch.roleSkills = roleSkills(this.skillHome(entry.roleLock.profile), entry.roleLock);
       }
       if (entry.roleLock && entry.roleLock.role.mode !== "inherit") {
         if (plugin.id !== "codex") throw new Error("该执行器不支持角色 MCP 隔离");

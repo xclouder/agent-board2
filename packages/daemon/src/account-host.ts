@@ -8,6 +8,7 @@ import {
   AccountError,
   type AccountHostStatus,
   type Params,
+  type PersonalWorkspace,
 } from "@agentboard2/protocol";
 import { readJson, writeJson, type Identity } from "./store.js";
 import type { LibraryService } from "./library.js";
@@ -15,6 +16,7 @@ import { backupHost } from "./host-backup.js";
 import type { RelayTransportController } from "./relay-transport.js";
 
 type Binding = {
+  desktopWorkspace?: string;
   server: string;
   email: string;
   name: string;
@@ -41,6 +43,7 @@ export class AccountHost {
     private identity: Identity,
     private library: LibraryService,
     private connect: (id: string, url: string) => RelayTransportController,
+    private desktop = false,
   ) {
     this.file = join(home, "account-host.json");
     try {
@@ -77,13 +80,30 @@ export class AccountHost {
       fingerprint: hash(this.identity.publicKey).slice(0, 16),
     };
   }
-  async command(input: Params<"account.host">): Promise<AccountHostStatus> {
-    if (input.op === "status") return this.status();
+  desktopOwner() {
+    const b = this.binding;
+    if (!b?.id || !b.desktopWorkspace) return;
+    return { server: b.server, id: b.desktopWorkspace, email: b.email, kind: "personal" as const };
+  }
+  async command(input: Params<"account.host">, user?: PersonalWorkspace & { server: string }): Promise<AccountHostStatus> {
+    const current = this.binding;
+    const differentOwner = !!(this.desktop && current && (!user || user.server !== current.server ||
+      user.id !== current.desktopWorkspace || user.email !== current.email));
+    if (input.op === "status") {
+      const status = this.status();
+      return differentOwner ? { ...status, differentOwner, code: undefined, backup: undefined } : status;
+    }
+    if (this.desktop) {
+      if (input.op === "begin" && (!user || user.server !== input.server || user.email !== input.email.toLowerCase()))
+        throw Error("只能绑定到当前登录账号");
+      if (input.op === "sync" || (input.op === "begin" && input.sync)) throw Error("个人配置随登录账号同步");
+      if (input.op === "finish" && differentOwner) throw Error("请使用原账号完成授权");
+    }
     if (this.busy || this.stopped) throw Error("主机正在处理其他操作");
     this.busy = true;
     try {
       const b = this.binding;
-      if (input.op === "backup") return { ...this.status(), backup: backupHost(this.home) };
+      if (input.op === "backup") return { ...this.status(), ...(differentOwner && { differentOwner, code: undefined }), backup: backupHost(this.home) };
       if (input.op === "sync") {
         if (!b?.id) throw Error("请先注册主机");
         if (input.enabled && !b.sync) backupHost(this.home);
@@ -94,11 +114,21 @@ export class AccountHost {
         return this.status();
       }
       if (input.op === "begin") {
-        if (b || this.issue) throw Error("请先处理已有绑定");
-        const prior = this.owner();
+        const transfer = this.desktop && differentOwner && b?.id && input.replaceId === b.id;
+        if (input.replaceId && !transfer) throw Error("主机绑定已变化，请刷新后确认");
+        if (!transfer && (b || this.issue)) throw Error("请先处理已有绑定");
+        const prior = this.desktop ? undefined : this.owner();
         if (prior && (prior.server !== input.server || prior.email !== input.email.toLowerCase()))
           throw Error("此数据目录已属于另一个个人空间，请使用独立目录");
         const backup = backupHost(this.home);
+        if (transfer && b) {
+          // Revoke before enrolling. A failed new enrollment must never restore the old grant.
+          try { await accountRequest(b.server, "detach", {}, b.token); }
+          catch (e) {
+            if (!(e instanceof AccountError && e.status === 401)) throw Error("原账号服务器不可用，未转移绑定");
+          }
+          await this.disconnect();
+        }
         const token = randomBytes(32).toString("base64url");
         const email = input.email.toLowerCase();
         const { code, expires } = await accountRequest<{ code: string; expires: number }>(input.server, "begin", {
@@ -109,6 +139,7 @@ export class AccountHost {
           digest: hash(token),
         });
         const pending = {
+          ...(this.desktop && { desktopWorkspace: user!.id }),
           server: input.server,
           email,
           name: input.name,
@@ -131,11 +162,11 @@ export class AccountHost {
         }>(b.server, "poll", {}, b.token);
         if (result.pending) return this.status();
         if (result.email !== b.email || !result.id) throw Error("绑定身份不匹配");
-        const prior =
+        const prior = this.desktop ? user :
           this.owner() ?? readJson<{ id: string } | undefined>(join(this.home, "workspace.json"), () => undefined);
         if (!result.workspaceId || (prior?.id && prior.id !== result.workspaceId))
           throw Error("个人空间不匹配，请检查账号服务");
-        writeJson(join(this.home, "personal-owner.json"), { id: result.workspaceId, email: b.email, server: b.server });
+        if (!this.desktop) writeJson(join(this.home, "personal-owner.json"), { id: result.workspaceId, email: b.email, server: b.server });
         const bound = {
           ...b,
           id: result.id,
@@ -148,16 +179,9 @@ export class AccountHost {
         await this.start();
       } else if (b) {
         if (input.op === "cancel" && b.id) throw Error("主机已绑定");
-        if (b.id && !this.owner())
+        if (!this.desktop && b.id && !this.owner())
           writeJson(join(this.home, "personal-owner.json"), { email: b.email, server: b.server });
-        rmSync(this.file, { force: true });
-        this.binding = undefined;
-        this.issue = undefined;
-        this.synced = undefined;
-        clearTimeout(this.timer);
-        const link = this.link;
-        this.link = undefined;
-        await link?.stop();
+        await this.disconnect();
         try {
           await accountRequest(b.server, "detach", {}, b.token);
         } catch {
@@ -169,7 +193,18 @@ export class AccountHost {
       this.busy = false;
     }
   }
+  private async disconnect() {
+    rmSync(this.file, { force: true });
+    this.binding = undefined;
+    this.issue = undefined;
+    this.synced = undefined;
+    clearTimeout(this.timer);
+    const link = this.link;
+    this.link = undefined;
+    await link?.stop();
+  }
   async start() {
+    if (this.desktop && !this.binding?.desktopWorkspace) return;
     const b = this.binding;
     if (!b?.id || !b.relay || this.stopped) return;
     try {

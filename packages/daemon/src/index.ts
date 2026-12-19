@@ -16,7 +16,7 @@ import { builtInProviders, type ProviderPlugin } from "@agentboard2/providers";
 import { startRelayTransport, type RelaySocketLike } from "./relay-transport.js";
 import { AccountHost } from "./account-host.js";
 export { restoreHost } from "./host-backup.js";
-import { WorkspacePool, type WorkspaceAccess } from "./workspaces.js";
+import { DesktopProfiles, type Owner } from "./workspaces.js";
 import { PanelPlugins } from "./panel-plugins.js";
 import { Teams } from "./teams.js";
 import { Board } from "./board.js";
@@ -34,7 +34,7 @@ export interface DaemonOptions {
   home?: string;
   port?: number;
   name?: string;
-  workspace?: WorkspaceAccess;
+  desktopBoard?: boolean;
   browserRuntime?: BrowserRuntime;
 }
 
@@ -89,7 +89,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
   const home = resolve(options.home ?? defaultHome());
   const unlock = lockHome(home);
   let server: WebSocketServer | undefined;
-  const pool=options.workspace?undefined:new WorkspacePool(home+".workspaces",(dir,workspace)=>startDaemon({home:dir,workspace,port:0,name:options.name ?? readJson<Settings>(join(home,"settings.json"),()=>({})).name}));
+  const managedByDesktop = !options.home && process.env.AGENTBOARD2_MANAGED_DAEMON === "1";
+  const desktop = managedByDesktop || options.desktopBoard === true;
   let account: AccountHost | undefined;
 
   let store: Store | undefined;
@@ -99,7 +100,6 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
   const stopped = Promise.withResolvers<void>();
   void stopped.promise.catch(() => undefined);
   let shuttingDown = false;
-  const managedByDesktop = !options.home && process.env.AGENTBOARD2_MANAGED_DAEMON === "1";
   try {
     const settingsFile = join(home, "settings.json");
     const settings = readJson<Settings>(settingsFile, () => ({}));
@@ -115,6 +115,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       return typeof address === "object" && address ? address.port : undefined;
     });
     store = new Store(home);
+    const profiles = new DesktopProfiles(home + ".workspaces", store);
     let teams: Teams;
     const board = new Board(store, { id: identity.id, name: identity.name }, providers, (frame) => {
       if ("event" in frame && frame.event === "board") teams?.schedule();
@@ -134,20 +135,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
     const diagnostics = new Diagnostics(home);
     account = new AccountHost(home,identity,board.library,(serverId,relayEndpoint)=>startRelayTransport({
       logger:log,serverId,relayEndpoint,attachSocket:socket=>attach(socket,true,serverId)
-    }));
+    }), desktop);
     const methods = {
       "workspace.open": (input:unknown)=>{
-        if(!pool)throw Error("不可从个人空间切换其他账号");
-        return pool.open(requests["workspace.open"].parse(input));
-      },
-      "account.host": (input:unknown)=>{
-        const command=requests["account.host"].parse(input);
-        if(command.op==="begin"){
-          const owner=options.workspace?.owner;
-          if(owner && (owner.server!==command.server||owner.email!==command.email.toLowerCase()))throw Error("只能绑定到当前个人空间");
-          if(!owner&&managedByDesktop)throw Error("请登录个人空间后注册主机");
-        }
-        return account!.command(command);
+        return profiles.open(requests["workspace.open"].parse(input), connection.direct.url);
       },
       "team.shared": () => board.library.shared(),
       "team.library": () => board.library.list(),
@@ -337,8 +328,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       let mux: RpcMux | undefined;
       let encryptedWrite: ((packet: ArrayBuffer) => Promise<void>) | undefined;
       let accountOwner=false;
-      let references=()=>account!.references();
-      let personal: NonNullable<Awaited<ReturnType<WorkspaceAccess["redeem"]>>>["personal"] | undefined;
+      let profile: Owner | undefined;
+      let references: () => Promise<unknown> = desktop && !protectedRelay ? async () => [] : () => account!.references();
+      let personal: NonNullable<Awaited<ReturnType<DesktopProfiles["redeem"]>>>["session"]["personal"] | undefined;
       let authenticating = false;
       let sessionTimer: ReturnType<typeof setTimeout> | undefined;
       const authTimer = setTimeout(() => socket.close(1008, "Authentication timed out"), 20_000);
@@ -459,13 +451,18 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             const grant=await account?.authorize(accountId,ticket).catch(()=>undefined);
             checkSession=grant?.owner?grant.check:undefined;
             accountOwner=grant?.owner===true;
-          } else if(!protectedRelay && options.workspace && method==="auth"){
-            const session=await options.workspace.redeem(auth.token).catch(()=>undefined);
-            if(session){references=session.references;personal=session.personal;}
-            checkSession=session;
+            if (accountOwner) profile = account?.desktopOwner();
+          } else if (!protectedRelay && method === "auth") {
+            const login = await profiles.redeem(auth.token).catch(() => undefined);
+            if (login) {
+              profile = login.owner;
+              references = login.session.references;
+              personal = login.session.personal;
+              checkSession = login.session;
+            }
           }
           if (peer.signal.aborted) return;
-          if (method !== "auth" || (!checkSession && (protectedRelay || options.workspace || !sameToken(identity.token,auth.token)))) {
+          if (method !== "auth" || (!checkSession && (protectedRelay || !sameToken(identity.token,auth.token)))) {
             send({ id, error: "认证失败" });
             void queue.then(() => socket.close(1008, "Authentication failed"));
             return;
@@ -529,7 +526,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           const snapshot = updates?.snapshot ?? initial;
           send({ id, result: {
             ...snapshot,
-            capabilities: protectedRelay ? snapshot.capabilities : { ...snapshot.capabilities, personalWorkspaces: true },
+            capabilities: protectedRelay ? snapshot.capabilities : { ...snapshot.capabilities, personalWorkspaces: true, singleHostBoard: true },
             rpc,
           } });
           enableMux();
@@ -551,14 +548,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             return;
           }
           if(protectedRelay && (method==="account.host"||method==="workspace.open"))throw Error("仅本机可绑定主机");
+          if (profile && method === "workspace.open") throw Error("不可从个人空间切换其他账号");
           if(protectedRelay&&!accountOwner)throw Error("仅主机所有者可访问");
           if (protectedRelay && method.startsWith("plugin.")) throw new Error("仅本机可使用面板插件");
           if (protectedRelay && method.startsWith("speech.cleanup.")) {
             throw new Error("请在本机使用 AI 语音修订");
           }
           if(method.startsWith("relay.")||method==="team.access")throw Error("配对模式已停用，请使用个人空间");
-          if (method === "daemon.shutdown" && !protectedRelay && !options.workspace && managedByDesktop) {
-            if(pool?.busy())throw Error("个人空间仍有运行中的任务");
+          if (method === "daemon.shutdown" && !protectedRelay && !profile && managedByDesktop) {
             if (board.busy) throw new Error("请先结束正在运行的 Agent 与终端，再重启 daemon");
             if (dictation.activeRecording) throw new Error("请先结束语音输入，再重启 daemon");
             shuttingDown = true;
@@ -597,7 +594,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             return;
           }
           let reply: unknown;
-          if (method === "speech.setup") reply = { ...dictation.setup(), ...(!protectedRelay && { cleanupSupported: true }) };
+          if (method === "account.host") {
+            const command = requests[method].parse(params);
+            if (profile && command.op === "begin" &&
+                (profile.server !== command.server || profile.email !== command.email.toLowerCase()))
+              throw Error("只能绑定到当前个人空间");
+            reply = account!.command(command, profile).then(status => ({
+              ...status, legacyBoard: profile && profiles.legacyBoard(profile),
+            }));
+          }
+          else if (method === "speech.setup") reply = { ...dictation.setup(), ...(!protectedRelay && { cleanupSupported: true }) };
           else if (method === "speech.record.start") {
             const { id, words, projectId } = requests[method].parse(params);
             const context = words ?? (projectId ? { removeFillers: true, terms: board.projectDictationTerms(projectId) } : undefined);
@@ -622,7 +628,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           else if (method === "chat.history") reply = board.nativeHistory(requests[method].parse(params), !protectedRelay);
           else {
             if (!Object.hasOwn(methods, method)) throw new Error("方法不存在");
-            const invoke=()=>methods[method as keyof typeof methods](params, owner, peer.signal);
+            const library = profile && (method.startsWith("team.") || method === "task.start")
+              ? profiles.library(profile) : board.library;
+            const invoke = () => board.usingLibrary(library, () => methods[method as keyof typeof methods](params, owner, peer.signal));
             const startId=method==="task.start"?requests["task.start"].parse(params).taskId:undefined;
             const pending=startId?store!.state.tasks.find(e=>e.task.id===startId):undefined;
             if((pending?.roleLock?.organization&&!pending.teamId)||["team.library","team.manage","team.start","team.roleTask","team.previewRole"].includes(method) ||
@@ -644,8 +652,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
               if (personal && (method === "team.library" || method === "team.manage")) {
                 const profile = await personal();
                 if (peer.signal.aborted) return;
-                reply = board.library.withReferences(refs, () => board.library.withPersonal(profile,invoke), lookup);
-              } else reply=board.library.withReferences(refs,invoke,lookup);
+                reply = library.withReferences(refs, () => library.withPersonal(profile,invoke), lookup);
+              } else reply=library.withReferences(refs,invoke,lookup);
             }else reply=invoke();
           }
           void Promise.resolve(reply).then(
@@ -705,8 +713,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       ...(managedByDesktop && { managedByDesktop: true as const }),
       direct: { kind: "direct", url: `ws://127.0.0.1:${address.port}/ws`, token: identity.token },
     };
-    if(!options.workspace)writeJson(join(home,"connection.json"),connection);
-    pool?.resume();
+    writeJson(join(home,"connection.json"),connection);
     let closing: Promise<void> | undefined;
     closeDaemon = () => closing ??= (async () => {
       shuttingDown = true;
@@ -716,7 +723,6 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       preview?.close();
       for (const socket of sockets) socket.terminate();
       await account?.stop();
-      await pool?.stop();
       await Promise.all([board.stop(), dictation.close(), cleanup.close()]);
 
       await new Promise<void>((done) => listener.close(() => done()));
@@ -726,7 +732,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       stopped.reject(error);
       throw error;
     });
-    if (!managedByDesktop) void account.start();
+    void account.start();
     plugins.startPolling();
     teams.schedule();
     return { connection, closed: stopped.promise, close: closeDaemon,busy:()=>board.busy||dictation.activeRecording };
@@ -734,7 +740,6 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
     browser?.close();
     preview?.close();
     await account?.stop();
-    await pool?.stop();
     server?.close();
     try { store?.close(); } finally { unlock(); }
     throw error;

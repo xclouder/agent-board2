@@ -66,19 +66,19 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     const invite = await call<{ code: string }>("invite", {}, owner.token);
     const email = "other@example.com";
     const other = await call<AccountLogin>("register", { ...credentials, email, proof: invite.code });
-    const daemon = await start();
-    const c = await connect(daemon.connection.direct);
+    const daemon = await start(join(root, "desktop"));
+    const local = await connect(daemon.connection.direct);
     const directory = (token: string) => call<AccountDirectory>("directory", {}, token);
     const first = await directory(owner.token),
       next = await directory(other.token);
-    const open = (token: string, workspaceId: string) => c.call("workspace.open", { server, token, workspaceId });
+    const open = (token: string, workspaceId: string) => local.call("workspace.open", { server, token, workspaceId });
     await expect(open(other.token, first.workspace.id)).rejects.toThrow("无权");
     const ticketA = await open(owner.token, first.workspace.id);
     const a = await connect(ticketA);
     await expect(connect(ticketA)).rejects.toThrow();
     const b = await connect(await open(other.token, next.workspace.id));
-    const personal = await a.call("project.add", { path: root, name: "A-only" });
-    await a.call("task.create", { projectId: personal.id, title: "private", description: "A task" });
+    const personal = await a.call("project.add", { path: root, name: "desktop" });
+    await a.call("task.create", { projectId: personal.id, title: "shared task", description: "A task" });
     const ownRole = {
       name: "my-role",
       skills: [],
@@ -92,13 +92,13 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     await expect(a.call("account.host", { op: "begin", server, name: "wrong", email, sync: false })).rejects.toThrow(
       "个人空间",
     );
-    for (const client of [b, c]) {
+    for (const client of [b, local]) {
       expect((await client.call("team.library", {})).roles).toEqual([]);
-      expect((await client.call("board.get", {})).tasks).toEqual([]);
+      expect((await client.call("board.get", {})).tasks[0].title).toBe("shared task");
     }
     const again = await connect(await open(second.token, first.workspace.id));
     expect((await again.call("team.library", {})).roles[0].name).toBe("my-role");
-    expect((await again.call("board.get", {})).tasks[0].title).toBe("private");
+    expect((await again.call("board.get", {})).tasks[0].title).toBe("shared task");
     // A second physical data directory, logged into the same account without any host enrollment.
     const peerRoot = await connect((await start(join(root, "peer"))).connection.direct);
     const peer = await connect(
@@ -237,7 +237,7 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
       change: { op: "roster", roster: { ...refs.rosters[0], id: undefined, name: "personal" } },
     });
     expect(ownRoster.rosters).toHaveLength(2);
-    const localProject = await b.call("project.add", { path: root, name: "member" });
+    const localProject = personal;
     await b.call("provider.set", { providerId: "codex", config: { command: process.execPath, args: ["--version"] } });
     const roleTask = {
       roleId: reference,
@@ -296,6 +296,7 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     orgRole.persona = "org policy";
     commit();
     await call("org-source", { id: org.id, source, revision: 2 }, owner.token);
+    const c = await connect((await start()).connection.direct);
     const project = await c.call("project.add", { path: root, name: "existing" });
     const task = await c.call("task.create", { projectId: project.id, title: "keep", description: "safe" });
     const role = {
