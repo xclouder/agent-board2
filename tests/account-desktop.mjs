@@ -74,11 +74,21 @@ try {
   await shot("workspace-organizations");
   await button("扫描并审查版本").click();
   await button("确认").click();
-  await page.getByText(/扫描完成 · @team/).waitFor();
+  await page.getByText(/扫描完成 · @team/).waitFor({timeout:30000});
   if(await button("新建组织角色").count())throw Error("Unexpected org editor");
   }
   if(await button("导入个人空间").count())throw Error("Unexpected import action");
   if(await button("关闭弹窗").count())throw Error("Account page should not be a modal");
+  await button("能力管理").click();
+  await button("1 Team").click();
+  await page.getByText("客户端交付组",{exact:true}).waitFor();
+  await shot("source-teams");
+  await button("1 Role").click();
+  await page.getByText("客户端交付组",{exact:true}).waitFor({state:"detached"});
+  await page.getByText("客户端开发",{exact:true}).waitFor();
+  await shot("source-roles");
+  await button("1 Role").click();
+  await page.getByText("客户端开发",{exact:true}).waitFor({state:"detached"});
   await button("角色管理").click();
   await button("另存为个人角色").waitFor();
   await shot("referenced-roles");

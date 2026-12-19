@@ -321,6 +321,7 @@ function Sources({ hostKey, db, busy, save, select }: Editor & { select(v: strin
     location: "",
   });
   const [open, toggle] = useState(!db.sources.length);
+  const [details, inspect] = useState<{ sourceId: string; kind: "roles" | "teams" }>();
   const { kind, location, ref } = draft;
   return (
     <>
@@ -419,9 +420,19 @@ function Sources({ hostKey, db, busy, save, select }: Editor & { select(v: strin
         );
       })}
       {db.sources.map((src) => {
-        const countDefinitions = (items: {id:string}[]) => new Set(items
-          .filter(item=>db.references?.[item.id]?.scope===src.scope)
-          .map(item=>item.id.split(":").at(-1))).size;
+        // A repository can be visible both personally and through an organization.
+        const definitions = <T extends { id: string },>(items: T[]) => {
+          const unique = new Map<string, T>();
+          for (const item of items) {
+            if (db.references?.[item.id]?.scope === src.scope) unique.set(item.id.split(":").at(-1)!, item);
+          }
+          return [...unique.values()];
+        };
+        const roles = definitions(db.roles);
+        const teams = definitions(db.rosters);
+        const active = details?.sourceId === src.id ? details.kind : undefined;
+        const showDefinitions = (kind: "roles" | "teams") =>
+          inspect(active === kind ? undefined : { sourceId: src.id, kind });
         const count = src.packages.filter((v) => v.kind === "skill").length;
         const updates = src.packages.filter((p) =>
           db.releases.some((r) => r.name === p.name && r.digest !== p.digest),
@@ -449,11 +460,37 @@ function Sources({ hostKey, db, busy, save, select }: Editor & { select(v: strin
             <View style={s.row}>
               <Button onPress={() => select("skill")}>{count} Skills</Button>
               <Button onPress={() => select("mcp")}>{src.packages.length - count} MCP</Button>
-              {src.kind==="git" && <Text style={s.hint}>{countDefinitions(db.roles)} 个角色　·　{countDefinitions(db.rosters)} 个团队</Text>}
+              {src.kind === "git" && <>
+                <Button kind={active === "teams" ? "primary" : "secondary"} disabled={!teams.length}
+                  onPress={() => showDefinitions("teams")}>{teams.length} {teams.length === 1 ? "Team" : "Teams"}</Button>
+                <Button kind={active === "roles" ? "primary" : "secondary"} disabled={!roles.length}
+                  onPress={() => showDefinitions("roles")}>{roles.length} {roles.length === 1 ? "Role" : "Roles"}</Button>
+              </>}
               <Text style={s.hint}>
                 {updates} 项有变化　·　{new Date(src.updatedAt).toLocaleString()}
               </Text>
             </View>
+            {active === "teams" && teams.map(team => (
+              <View key={team.id} style={s.sub}>
+                <View style={s.row}>
+                  <Text style={[s.body, s.flex]}>{team.name}</Text>
+                  <Text style={s.tag}>{team.members.length} 名成员</Text>
+                </View>
+                <Text style={s.hint}>{team.members.map(member =>
+                  roles.find(role => role.id === member.roleId)?.name || member.role || member.title
+                ).join(" · ")}</Text>
+              </View>
+            ))}
+            {active === "roles" && roles.map(role => (
+              <View key={role.id} style={s.sub}>
+                <View style={s.row}>
+                  <Text style={[s.body, s.flex]}>{role.name}</Text>
+                  <Text style={s.tag}>{role.providerId} · {role.model || "默认模型"}</Text>
+                </View>
+                {!!role.persona && <Text style={s.hint}>{role.persona}</Text>}
+                {!!role.skills.length && <Text selectable style={s.hint}>{role.skills.map(skill => skill.name).join(" · ")}</Text>}
+              </View>
+            ))}
             <Remove label="取消订阅" run={() => save({ op: "forget", id: src.id })} />
           </View>
         );
