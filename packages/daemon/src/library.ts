@@ -2,23 +2,24 @@ import { parse as yaml } from "yaml";
 import type { Launch } from "@agentboard2/providers";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { organizationReferences, authorizedSource } from "./organization-references.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
-  readFileSync,
   readdirSync,
   renameSync,
   rmSync,
-  writeFileSync,
+  openSync,
+  closeSync,
+  readSync,
+  fstatSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import semver from "semver";
 import type { Catalog, Params, Release, RoleConfig, RoleLock, SourceConfig, TeamMember } from "@agentboard2/protocol";
 import type { Store } from "./store.js";
-import { digest, registry, type Files } from "./registry.js";
+import { registry, SkillHeader } from "./registry.js";
 
 export type LibraryState = Omit<Catalog, "storage">;
 const initial = (): LibraryState => ({
@@ -36,34 +37,59 @@ function folder(home: string, hash: string) {
   return join(home, "capability-store", hash);
 }
 
-function readPackage(root: string) {
-  const files: Files = new Map();
-  let total = 0;
-  let entries = 0;
+// Preserve the original sorted [path,length] + bytes digest for existing snapshots.
+function snapshotDigest(root: string) {
+  const names: string[] = [];
   function walk(dir: string) {
-    if (++entries > 20000 || dir.split("/").length > 17) throw Error("技能目录过大");
     const path = join(root, dir);
-    if (lstatSync(path).isSymbolicLink()) throw new Error("缓存含符号链接");
+    if (lstatSync(path).isSymbolicLink()) throw Error("缓存含符号链接");
     for (const item of readdirSync(path, { withFileTypes: true })) {
       const file = dir ? dir + "/" + item.name : item.name;
       if (item.isDirectory()) walk(file);
-      else if (item.isFile()) {
-        total += lstatSync(join(root, file)).size;
-        if (total > 32 * 1024 * 1024 || files.size >= 512) throw Error("技能文件超出包大小限制");
-        files.set(file, readFileSync(join(root, file)));
-      } else throw new Error("缓存文件不受支持");
+      else if (item.isFile()) names.push(file);
+      else throw Error("缓存文件不受支持");
     }
   }
   walk("");
-  return files;
+  const hash = createHash("sha256"),
+    buffer = Buffer.allocUnsafe(256 * 1024);
+  for (const name of names.sort()) {
+    const fd = openSync(join(root, name), "r");
+    try {
+      const { size } = fstatSync(fd);
+      hash.update(JSON.stringify([name, size]));
+      let count = 0;
+      for (;;) {
+        const n = readSync(fd, buffer, 0, buffer.length, null);
+        if (!n) break;
+        count += n;
+        hash.update(buffer.subarray(0, n));
+      }
+      if (count !== size) throw Error("校验期间文件已修改");
+    } finally {
+      closeSync(fd);
+    }
+  }
+  return hash.digest("hex");
 }
 
 function skillName(dir: string, pkg: string): string {
   const path = join(dir, "SKILL.md");
   const stat = lstatSync(path);
-  if (!stat.isFile() || stat.size > 32 * 1024 * 1024 || lstatSync(dir).isSymbolicLink())
-    throw Error(pkg + " 无效的技能文件");
-  const front = readFileSync(path, "utf8").match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!stat.isFile() || lstatSync(dir).isSymbolicLink()) throw Error(pkg + " 无效的技能文件");
+  const header = new SkillHeader();
+  const fd = openSync(path, "r");
+  try {
+    while (!header.complete) {
+      const chunk = Buffer.allocUnsafe(16384);
+      const n = readSync(fd, chunk, 0, chunk.length, null);
+      if (!n) break;
+      header.push(chunk.subarray(0, n));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  const front = header.text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   const meta = front && yaml(front[1], { maxAliasCount: 0, schema: "core" });
   if (
     typeof meta?.name !== "string" ||
@@ -85,8 +111,7 @@ export function roleSkills(home: string, lock: RoleLock): Launch["roleSkills"] {
     .filter((p) => p.kind === "skill")
     .map((p) => {
       const dir = folder(home, p.digest);
-      const files = readPackage(dir);
-      if (digest(files) !== p.digest) throw Error(p.name + " 缓存已修改，请重新获取");
+      if (snapshotDigest(dir) !== p.digest) throw Error(p.name + " 缓存已修改，请重新获取");
       const name = skillName(dir, p.name);
       if (p.nativeName && name !== p.nativeName) throw Error(p.name + " 技能名称已变化");
       const ref = lock.role.skills.find((r) => r.name === p.name);
@@ -101,7 +126,7 @@ export function roleSkills(home: string, lock: RoleLock): Launch["roleSkills"] {
     items,
     matches(path, hash) {
       try {
-        return digest(readPackage(dirname(path))) === hash;
+        return snapshotDigest(dirname(path)) === hash;
       } catch {
         return false;
       }
@@ -114,7 +139,7 @@ export function rolePrompt(home: string, lock: RoleLock) {
     .filter((p) => p.kind === "skill" && !nativeDelivery(lock))
     .map((p) => {
       const dir = folder(home, p.digest);
-      if (!existsSync(dir) || digest(readPackage(dir)) !== p.digest)
+      if (!existsSync(dir) || snapshotDigest(dir) !== p.digest)
         throw new Error(p.name + " 缓存缺失或内容已修改，请重新获取");
       return p.name + "@" + p.version + " → " + join(dir, "SKILL.md");
     });
@@ -158,8 +183,10 @@ export class LibraryService {
       if (team.status !== "running" && team.status !== "paused") continue;
       for (const lock of this.store.state.teamLocks?.[team.id] ?? []) lock.packages.forEach((p) => keep.add(p.digest));
     }
+    const seen = new Set<string>();
+    // Count retained snapshots first. A link in an obsolete package frees no space while another link survives.
     if (existsSync(root))
-      for (const hash of readdirSync(root)) {
+      for (const hash of readdirSync(root).sort((a, b) => Number(keep.has(b)) - Number(keep.has(a)))) {
         if (!/^[a-f0-9]{64}$/.test(hash)) continue;
         const dir = folder(this.home, hash);
         if (lstatSync(dir).isSymbolicLink()) continue;
@@ -169,7 +196,13 @@ export class LibraryService {
         }
         for (const item of readdirSync(dir, { recursive: true, withFileTypes: true })) {
           if (!item.isFile()) continue;
-          const size = lstatSync(join(item.parentPath, item.name)).size;
+          const stat = lstatSync(join(item.parentPath, item.name), { bigint: true });
+          if (stat.nlink > 1n) {
+            const identity = stat.dev + ":" + stat.ino;
+            if (seen.has(identity)) continue;
+            seen.add(identity);
+          }
+          const size = Number(stat.size);
           bytes += size;
           if (!keep.has(hash)) unused += size;
         }
@@ -197,11 +230,42 @@ export class LibraryService {
   roster(id?: string) {
     return this.db.rosters.find((r) => r.id === id) ?? this.refs?.rosters.find((r) => r.id === id);
   }
+  private reusable() {
+    const paths = new Map<string, string>();
+    for (const pkg of [...this.db.releases, ...this.db.history]) {
+      if (pkg.kind !== "skill" || !pkg.hashes) continue;
+      const root = folder(this.home, pkg.digest);
+      if (!existsSync(root) || lstatSync(root).isSymbolicLink()) continue;
+      const exec = new Set(pkg.executables);
+      for (const name of pkg.files) {
+        const file = join(root, name);
+        const key = (exec.has(name) ? "x:" : "-:") + pkg.hashes[name];
+        if (!paths.has(key) && existsSync(file) && lstatSync(file).isFile()) paths.set(key, file);
+      }
+    }
+    return paths;
+  }
   list(): Catalog {
     const db = this.db,
       refs = this.refs;
+    const reusable = this.reusable();
     return {
       ...db,
+      sources: db.sources.map((source) => ({
+        ...source,
+        packages: source.packages.map((pkg) => {
+          if (pkg.kind !== "skill" || !pkg.sizes || !pkg.hashes) return pkg;
+          const counted = new Set<string>(),
+            exec = new Set(pkg.executables);
+          let additionalBytes = 0;
+          for (const name of pkg.files) {
+            const key = (exec.has(name) ? "x:" : "-:") + pkg.hashes[name];
+            if (!reusable.has(key) && !counted.has(key)) additionalBytes += pkg.sizes[name];
+            counted.add(key);
+          }
+          return { ...pkg, additionalBytes };
+        }),
+      })),
       storage: this.storage(),
       ...(refs && {
         references: refs.references,
@@ -214,15 +278,17 @@ export class LibraryService {
   private async cache(pkg: Release) {
     if (pkg.native || pkg.kind === "mcp") return;
     const dir = folder(this.home, pkg.digest);
-    if (existsSync(dir) && digest(readPackage(dir)) === pkg.digest) return;
-    const files = await this.adapter(this.db.sources.find((s) => s.id === pkg.sourceId)!).fetch(pkg);
-    if (digest(files) !== pkg.digest) throw new Error("来源内容已变化，请重新同步后检查");
+    if (existsSync(dir) && snapshotDigest(dir) === pkg.digest) return;
     const tmp = dir + "-" + randomUUID();
+    const adapter = this.adapter(this.db.sources.find((s) => s.id === pkg.sourceId)!);
     try {
-      for (const [name, content] of files) {
-        const path = join(tmp, name);
-        mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, content, { flag: "wx" });
+      const result = await adapter.fetch(pkg, { root: tmp, reusable: this.reusable() });
+      if (result.digest !== pkg.digest) throw Error("来源内容已变化，请重新同步后检查");
+      if (snapshotDigest(tmp) !== pkg.digest) {
+        // An existing link target may have been damaged. Restore from the pinned source.
+        rmSync(tmp, { recursive: true, force: true });
+        const retry = await adapter.fetch(pkg, { root: tmp, reusable: new Map() });
+        if (retry.digest !== pkg.digest || snapshotDigest(tmp) !== pkg.digest) throw Error("技能快照校验失败");
       }
       if (existsSync(dir)) renameSync(dir, dir + "-corrupt-" + randomUUID());
       renameSync(tmp, dir);

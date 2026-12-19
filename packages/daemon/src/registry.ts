@@ -1,30 +1,50 @@
 import { serverFingerprint } from "@agentboard2/providers";
 import { createHash, randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, isAbsolute } from "node:path";
-import { existsSync, mkdirSync } from "node:fs";
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { createReadStream, existsSync, mkdirSync } from "node:fs";
+import { link, lstat, open, readdir, readFile } from "node:fs/promises";
 import { parse as yaml } from "yaml";
 import { parse as toml } from "smol-toml";
 import semver from "semver";
 import { sourceConfig, mcpDefinition, type Artifact, type Source, type SourceConfig } from "@agentboard2/protocol";
 
-export type Files = Map<string, Buffer>;
+export type Install = { root: string; reusable: Map<string, string> };
+type Contents = {
+  digest: string;
+  hashes: Record<string, string>;
+  sizes: Record<string, number>;
+  executables: string[];
+};
 export interface Registry {
   scan(): Promise<Source>;
-  fetch(pkg: Artifact): Promise<Files>;
+  fetch(pkg: Artifact, install?: Install): Promise<Contents>;
+}
+type Blob = { size: number; executable: boolean; stream: AsyncIterable<Buffer> };
+// Stop buffering a SKILL.md after its YAML front matter. Remaining bytes are only hashed.
+export class SkillHeader {
+  private chunks: Buffer[] = [];
+  private done = false;
+  private tail = "";
+  push(chunk: Buffer) {
+    if (this.done) return;
+    this.chunks.push(chunk);
+    const text = this.tail + chunk.toString("latin1");
+    if ((this.chunks.length === 1 && text.length >= 5 && !/^---\r?\n/.test(text)) || text.includes("\n---"))
+      this.done = true;
+    this.tail = text.slice(-4);
+  }
+  get text() {
+    return Buffer.concat(this.chunks).toString("utf8");
+  }
+  get complete() {
+    return this.done;
+  }
 }
 
-export function digest(files: Files) {
-  const hash = createHash("sha256");
-  for (const file of [...files.keys()].sort()) {
-    const data = files.get(file)!;
-    hash.update(JSON.stringify([file, data.length])).update(data);
-  }
-  return hash.digest("hex");
-}
+const hashText = (value: string) => createHash("sha256").update(value).digest("hex");
 
 const execute = promisify(execFile);
 const ignored = new Set([".git", "node_modules", "__pycache__", ".venv", "dist", "build", ".cache", ".idea"]);
@@ -74,11 +94,9 @@ export class DirectoryRegistry implements Registry {
   protected async list() {
     if (!isAbsolute(this.root)) throw new Error("请选择绝对路径");
     const files: string[] = [];
-    let count = 0;
     const walk = async (dir: string, depth: number) => {
       if (depth > 16) throw new Error("目录层级过深，请缩小扫描范围");
       for (const item of await readdir(join(this.root, dir), { withFileTypes: true })) {
-        if (++count > 20000) throw new Error("请指定更小的能力目录");
         if (ignored.has(item.name) || item.isSymbolicLink()) continue;
         const name = dir ? dir + "/" + item.name : item.name;
         if (item.isDirectory()) await walk(name, depth + 1);
@@ -88,27 +106,85 @@ export class DirectoryRegistry implements Registry {
     await walk("", 0);
     return files;
   }
-  protected async read(path: string) {
+  protected async blob(path: string): Promise<Blob> {
     let file = this.root;
+    if ((await lstat(file)).isSymbolicLink()) throw Error("能力源目录不能是符号链接");
     for (const part of clean(path).split("/")) {
       file = join(file, part);
-      const info = await lstat(file);
-      if (info.isSymbolicLink() || info.size > 8 * 1024 * 1024) throw new Error("文件过大或为符号链接 " + path);
+      if ((await lstat(file)).isSymbolicLink()) throw Error("不支持符号链接 " + path);
     }
-    return readFile(file);
+    const stat = await lstat(file);
+    if (!stat.isFile()) throw Error("无效文件 " + path);
+    return {
+      size: stat.size,
+      executable: process.platform !== "win32" && !!(stat.mode & 0o111),
+      stream: (async function* () {
+        yield* createReadStream(file);
+      })(),
+    };
   }
-  async fetch(pkg: Artifact) {
-    this.commit = pkg.commit;
-    const files: Files = new Map();
-    let bytes = 0;
-    if (pkg.files.length > 512) throw new Error("单个能力最多 512 个文件");
-    for (const name of pkg.files) {
-      const data = await this.read(pkg.path ? pkg.path + "/" + name : name);
-      bytes += data.length;
-      if (bytes > 32 * 1024 * 1024) throw new Error("单个能力上限 32 MB");
-      files.set(name, data);
+  // Only descriptors need parsing. Never buffer companion tools or assets.
+  protected async read(path: string) {
+    const { stream } = await this.blob(path);
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    return Buffer.concat(chunks);
+  }
+  private async descriptor(path: string) {
+    const { stream } = await this.blob(path);
+    const header = new SkillHeader(),
+      hash = createHash("sha256");
+    for await (const data of stream) {
+      hash.update(data);
+      header.push(data);
     }
-    return files;
+    return { raw: header.text, hash: hash.digest("hex") };
+  }
+  async fetch(pkg: Artifact, install?: Install): Promise<Contents> {
+    this.commit = pkg.commit;
+    const overall = createHash("sha256");
+    const hashes: Record<string, string> = Object.create(null),
+      sizes: Record<string, number> = Object.create(null);
+    const executables: string[] = [];
+    for (const name of [...pkg.files].sort()) {
+      const path = clean(pkg.path ? pkg.path + "/" + clean(name) : name);
+      const { size, executable, stream } = await this.blob(path);
+      const hash = createHash("sha256");
+      overall.update(JSON.stringify([name, size]));
+      let count = 0;
+      const dest = install && join(install.root, name);
+      let output;
+      try {
+        if (install && dest) {
+          mkdirSync(dirname(dest), { recursive: true });
+          const candidate = install.reusable.get((executable ? "x:" : "-:") + pkg.hashes?.[name]);
+          let linked = false;
+          if (candidate) {
+            try {
+              await link(candidate, dest);
+              linked = true;
+            } catch {
+              /* Filesystem may not support hard links. */
+            }
+          }
+          if (!linked) output = await open(dest, "wx", executable ? 0o755 : 0o644);
+        }
+        for await (const data of stream) {
+          count += data.length;
+          hash.update(data);
+          overall.update(data);
+          if (output) await output.writeFile(data);
+        }
+      } finally {
+        await output?.close();
+      }
+      if (count !== size) throw new Error("来源文件长度已变化 " + path);
+      hashes[name] = hash.digest("hex");
+      sizes[name] = size;
+      if (executable) executables.push(name);
+      if (install && dest) install.reusable.set((executable ? "x:" : "-:") + hashes[name], dest);
+    }
+    return { hashes, sizes, executables, digest: overall.digest("hex") };
   }
   async scan(): Promise<Source> {
     const names = (await this.list()).filter(
@@ -131,17 +207,38 @@ export class DirectoryRegistry implements Registry {
       for (const key of ["namespace", "scope"])
         if (Object.hasOwn(manifest, key)) claim(manifest[key], "agentboard.yaml", "manifest");
     }
-    const entries = [manifest.skills, manifest.mcp].flatMap((list) => (Array.isArray(list) ? list.map(plain) : []));
+    const entries = (list: unknown) => (Array.isArray(list) ? list.map(plain) : []);
+    const skills = entries(manifest.skills),
+      servers = entries(manifest.mcp);
+    const skillRoots = names
+      .filter((n) => n === "SKILL.md" || n.endsWith("/SKILL.md"))
+      .map((n) => (dirname(n) === "." ? "" : dirname(n) + "/"));
     for (const entry of names.filter((n) => /(^|\/)(SKILL\.md|mcp\.(yaml|json))$/.test(n))) {
       const dir = dirname(entry) === "." ? "" : dirname(entry);
-      const declared = entries.find((e) => e.path === (dir || "."));
-      if (entries.length && !declared) continue;
       const skill = entry.endsWith("SKILL.md");
-      const raw = String(await this.read(entry));
+      const declared = (skill ? skills : servers).find((e) => e.path === (dir || "."));
+      if ((skills.length || servers.length) && !declared) continue;
+      // Nested client configs are part of their enclosing skill. Explicit entries opt in.
+      if (
+        !skill &&
+        !declared &&
+        skillRoots.some((prefix) => entry.startsWith(prefix) && entry.slice(prefix.length).includes("/"))
+      )
+        continue;
+      const descriptor = skill ? await this.descriptor(entry) : undefined;
+      const raw = descriptor?.raw ?? String(await this.read(entry));
       const info = (dir ? dir + "/" : "") + "skill.json";
       const front = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
       const infoText = skill && names.includes(info) ? String(await this.read(info)) : undefined;
       const metadata = skill ? (front ? parse(front[1]) : {}) : parse(raw);
+      if (
+        !skill &&
+        !declared &&
+        names.includes((dir ? dir + "/" : "") + "SKILL.md") &&
+        !metadata.command &&
+        !metadata.url
+      )
+        continue;
       const meta = infoText ? { ...metadata, ...plain(JSON.parse(infoText)) } : metadata;
       if (portable) {
         for (const value of [declared?.name, metadata.name, meta.name]) {
@@ -177,8 +274,8 @@ export class DirectoryRegistry implements Registry {
       };
       const content = await this.fetch(pkg);
       if (
-        String(content.get(basename(entry))) !== raw ||
-        (infoText !== undefined && String(content.get("skill.json")) !== infoText)
+        content.hashes[basename(entry)] !== (descriptor?.hash ?? hashText(raw)) ||
+        (infoText !== undefined && content.hashes["skill.json"] !== hashText(infoText))
       )
         throw new Error("扫描期间文件已修改");
       if (!skill) {
@@ -201,10 +298,7 @@ export class DirectoryRegistry implements Registry {
         }
         pkg.mcp = config;
       }
-      pkg.hashes = Object.fromEntries(
-        [...content].map(([file, bytes]) => [file, createHash("sha256").update(bytes).digest("hex")]),
-      );
-      pkg.digest = digest(content);
+      Object.assign(pkg, content);
       pkg.version = version ? String(version) : "0.0.0+" + pkg.digest.slice(0, 12);
       if (!dir && !declared?.name && !meta.name) anonymous.add(pkg);
       packages.push(pkg);
@@ -228,12 +322,42 @@ export class DirectoryRegistry implements Registry {
 }
 
 export class GitRegistry extends DirectoryRegistry {
+  private process?: ReturnType<typeof spawn>;
+  private modes = new Set<string>();
+  private scanning = false;
+  async scan() {
+    this.scanning = true;
+    try {
+      return await super.scan();
+    } finally {
+      this.scanning = false;
+      await this.closeBatch();
+    }
+  }
+  async fetch(pkg: Artifact, install?: Install) {
+    if (!this.scanning)
+      this.modes = new Set((pkg.executables ?? []).map((name) => (pkg.path ? pkg.path + "/" + name : name)));
+    try {
+      return await super.fetch(pkg, install);
+    } finally {
+      if (!this.scanning) await this.closeBatch();
+    }
+  }
+  private async closeBatch() {
+    const child = this.process;
+    this.process = undefined;
+    if (!child || child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+    const closed = new Promise<void>((done) => child.once("close", () => done()));
+    child.stdout?.resume();
+    child.stdin?.end();
+    await closed;
+  }
   private async git(...args: string[]) {
     const result = await execute("git", ["-c", "core.hooksPath=" + join(this.root, "disabled-hooks"), ...args], {
       cwd: this.root,
       windowsHide: true,
       timeout: 60000,
-      maxBuffer: 8 * 1024 * 1024,
+      maxBuffer: Infinity,
       encoding: "buffer",
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "https:ssh:file" },
     });
@@ -251,13 +375,65 @@ export class GitRegistry extends DirectoryRegistry {
     if (!existsSync(join(this.root, "HEAD"))) await this.git("init", "--bare");
     await this.git("fetch", "--no-tags", "--no-recurse-submodules", location, ref || "HEAD");
     this.commit = String(await this.git("rev-parse", "FETCH_HEAD^{commit}")).trim();
-    return String(await this.git("ls-tree", "-rz", this.commit))
-      .split("\0")
-      .filter((v) => /^100(644|755) blob /.test(v))
-      .map((v) => v.slice(v.indexOf("\t") + 1));
+    this.modes.clear();
+    const names: string[] = [];
+    for (const row of String(await this.git("ls-tree", "-rz", this.commit)).split("\0")) {
+      if (!/^100(644|755) blob /.test(row)) continue;
+      const name = row.slice(row.indexOf("\t") + 1);
+      if (row.startsWith("100755")) this.modes.add(name);
+      names.push(name);
+    }
+    return names;
   }
-  protected async read(path: string) {
-    return this.git("cat-file", "blob", this.commit + ":" + clean(path));
+  // One sequential cat-file process per scan/install. Requests never overlap.
+  protected async blob(path: string): Promise<Blob> {
+    if (!this.commit || !/^[a-f0-9]{40,64}$/.test(this.commit)) throw Error("缺少锁定的 Git 提交");
+    clean(path);
+    if (!this.process) {
+      const child = spawn("git", ["cat-file", "--batch"], {
+        cwd: this.root,
+        windowsHide: true,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      });
+      child.stderr.resume();
+      child.once("error", (err) => child.stdout.destroy(err));
+      child.stdin.on("error", () => child.stdout.destroy());
+      this.process = child;
+    }
+    const child = this.process;
+    const reader = child.stdout!.iterator({ destroyOnReturn: false });
+    child.stdin!.write(this.commit + ":" + path + "\n");
+    let head: Buffer = Buffer.alloc(0);
+    while (!head.includes(10)) {
+      const chunk = await reader.next();
+      if (chunk.done || head.length > 8192) throw Error("无法读取 Git 对象 " + path);
+      head = Buffer.concat([head, chunk.value]);
+    }
+    const end = head.indexOf(10);
+    const header = /^[a-f0-9]+ blob (\d+)$/.exec(head.subarray(0, end).toString());
+    if (!header) throw Error("无效 Git 文件 " + path);
+    const size = Number(header[1]);
+    async function* data() {
+      let remaining = size;
+      let chunk = head.subarray(end + 1);
+      try {
+        for (;;) {
+          if (chunk.length > remaining) {
+            if (chunk.length !== remaining + 1 || chunk[remaining] !== 10) throw Error("Git 数据长度异常");
+            if (remaining) yield chunk.subarray(0, remaining);
+            return;
+          }
+          if (chunk.length) yield chunk;
+          remaining -= chunk.length;
+          const next = await reader.next();
+          if (next.done) throw Error("Git 文件读取中断 " + path);
+          chunk = next.value;
+        }
+      } finally {
+        await reader.return?.();
+      }
+    }
+    return { size, executable: this.modes.has(path), stream: data() };
   }
 }
 
@@ -320,8 +496,11 @@ export function registry(home: string, input: SourceConfig, project?: string): R
       }
       return { ...source, scopeOrigin, packages, updatedAt: new Date().toISOString() };
     },
-    async fetch(pkg) {
-      return new DirectoryRegistry(source, roots[Number(pkg.path[0])]).fetch({ ...pkg, path: pkg.path.slice(2) });
+    async fetch(pkg, install) {
+      return new DirectoryRegistry(source, roots[Number(pkg.path[0])]).fetch(
+        { ...pkg, path: pkg.path.slice(2) },
+        install,
+      );
     },
   };
 }

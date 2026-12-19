@@ -38,6 +38,9 @@ export interface Artifact {
   native?: string;
   commit?: string;
   hashes?: Record<string, string>;
+  sizes?: Record<string, number>;
+  executables?: string[];
+  additionalBytes?: number;
 }
 export type Source = SourceConfig & { scopeOrigin?: "manifest" | "package" | "builtin" | "legacy"; id: string; packages: Artifact[]; updatedAt: string; commit?: string };
 export interface Release extends Artifact {

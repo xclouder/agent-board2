@@ -14,7 +14,8 @@ type Change = Params<"team.manage">["change"];
 type Props = TeamHost & { client: BoardClient; snapshot: Snapshot; section: string };
 type Editor = Props & { db: Catalog; projectId: string; busy: boolean; save(c: Change, after?: () => void): void };
 const problem = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const size = (n: number) => (n / 1048576).toFixed(2) + " MB";
+const size = (n: number) =>
+  n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(2) + " MiB";
 const invocationLabels = { auto: "按需使用", first: "默认调用", verify: "强制验收" };
 const subscriptionKinds = ["local", "git"] as const;
 const kinds = { local: "本地目录", git: "Git 仓库", codex: "Codex 全局", project: "当前工程" };
@@ -306,7 +307,10 @@ function Remove({ label, run }: { label: string; run(): void }) {
 }
 
 function Sources({ hostKey, db, busy, save, select }: Editor & { select(v: string): void }) {
-  const [draft, set] = useState<{ kind: (typeof subscriptionKinds)[number]; location: string; ref?: string }>({ kind: "git", location: "" });
+  const [draft, set] = useState<{ kind: (typeof subscriptionKinds)[number]; location: string; ref?: string }>({
+    kind: "git",
+    location: "",
+  });
   const [open, toggle] = useState(!db.sources.length);
   const { kind, location, ref } = draft;
   return (
@@ -483,6 +487,13 @@ function PackageCard({ db, pkg, sourceId, busy, save }: Editor & { pkg: Artifact
         <Text style={[s.hint, s.flex]}>
           {current && changed ? identity(current) + " → " : ""}
           {identity(pkg)}　·　{roles.length} 个角色
+          {pkg.kind === "skill" &&
+            pkg.sizes &&
+            pkg.additionalBytes !== undefined &&
+            "　·　包大小 " +
+              size(Object.values(pkg.sizes).reduce((n, v) => n + v, 0)) +
+              "　·　预计新增 " +
+              size(pkg.additionalBytes)}
         </Text>
         <Button onPress={() => toggle(!open)}>{open ? "收起" : "查看版本与引用"}</Button>
       </View>

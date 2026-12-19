@@ -96,6 +96,7 @@ try {
   await button("扫描并订阅").click();
   await page.getByText("@android",{exact:true}).waitFor();
   await button("Skills").click();
+  await page.getByText(/包大小.*预计新增/u).first().waitFor();
   await button("查看版本与引用").click();
   await button("批准引用").click();
   await button("重新获取").waitFor();
