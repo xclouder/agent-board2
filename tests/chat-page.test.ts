@@ -2,7 +2,8 @@ import { expect, test } from "vitest";
 import { chatOutlineEntries, requests, type ConversationPage, type Message, type Params, type Task } from "@agentboard2/protocol";
 import { historyProgress, previousQuestion } from "../packages/app/src/phoneHistory";
 import { chatPageBytes, chatWindow } from "../packages/daemon/src/chat-page.js";
-import { mergeConversationPage, olderCursor, prependPage, type LoadedConversation } from "../packages/app/src/chatPages";
+import { mergeConversationPage, olderCursor, prependPage, prependPages, visibleHistoryChanged, type HistoryStep, type LoadedConversation } from "../packages/app/src/chatPages";
+import { isChatTurn, mobileChatRows } from "../packages/app/src/mobileChatTurns";
 
 const at = "2026-01-01T00:00:00Z";
 const task = { id: "test" } as Task;
@@ -89,4 +90,62 @@ test("pushes slide the tail until explicit paging and an overtaken opening never
   expect(mergeConversationPage(expanded, push).messages).toEqual(rows.slice(40));
   const reset = { ...opening, epoch: 2 };
   expect(mergeConversationPage(expanded, reset)).toBe(reset);
+});
+
+test("older paging skips collapsed tool-only pages until a visible message appears, unless the turn is expanded", () => {
+  const opener: Message = { id: "u0", role: "user", text: "优化 puerts", at };
+  const tools: Message[] = Array.from({ length: 241 }, (_, i) => ({
+    id: "t" + (i + 1),
+    role: "system",
+    text: "",
+    at,
+    timeline: {
+      id: "tl" + (i + 1),
+      kind: i % 2 === 0 ? "thought" : "tool",
+      title: "step " + (i + 1),
+      status: "completed",
+      text: "x".repeat(2500),
+    },
+  }));
+  const answer: Message = {
+    id: "a1",
+    role: "assistant",
+    text: "模块一开发及自测完成",
+    at,
+    turnEnd: { state: "completed", startedAt: at, endedAt: at },
+  };
+  const rows = [opener, ...tools, answer];
+  const initial: LoadedConversation = page(rows);
+  const render = (state: LoadedConversation) =>
+    mobileChatRows(state.messages, false, { startsAtBeginning: state.start === 0, endsAtLatest: true, desktopFooters: true });
+  const beforeRows = render(initial);
+  const collapsedTurn = beforeRows.find(isChatTurn)!;
+  expect(collapsedTurn).toBeDefined();
+
+  // Collapsed turn: keeps advancing past folded tool/thought pages until opener appears.
+  let accumulated = initial;
+  let stepCursor = olderCursor(accumulated);
+  const steps: HistoryStep[] = [];
+  let visibleChanged = false;
+  while (stepCursor && steps.length < 12) {
+    const older = page(rows, stepCursor);
+    accumulated = prependPage(accumulated, older, stepCursor);
+    steps.push({ cursor: stepCursor, page: older });
+    if (visibleHistoryChanged(beforeRows, render(accumulated), new Set())) {
+      visibleChanged = true;
+      break;
+    }
+    stepCursor = olderCursor(accumulated);
+  }
+  expect(visibleChanged).toBe(true);
+  expect(steps.length).toBeGreaterThan(1);
+  expect(accumulated.start).toBe(0);
+  expect(prependPages(initial, steps).messages).toEqual(rows);
+
+  // Expanded turn: stops on the first page because newly loaded details are immediately visible.
+  const firstCursor = olderCursor(initial)!;
+  const firstPage = page(rows, firstCursor);
+  const afterFirst = prependPage(initial, firstPage, firstCursor);
+  expect(visibleHistoryChanged(beforeRows, render(afterFirst), new Set())).toBe(false);
+  expect(visibleHistoryChanged(beforeRows, render(afterFirst), new Set([collapsedTurn.id]))).toBe(true);
 });

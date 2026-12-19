@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Defs, Path, Pattern, Rect } from "react-native-svg";
 import dagre from "@dagrejs/dagre";
 import type { Task, Team } from "@agentboard2/protocol";
@@ -78,7 +78,7 @@ export function TeamGraph({ members, tasks, status, open, compact = false }: {
   const [hover, setHover] = useState<number>();
   const [collapsed, collapse] = useState(false);
   useEffect(() => {
-    if (selected === undefined || typeof window === "undefined") return;
+    if (selected === undefined || Platform.OS !== "web" || typeof window?.addEventListener !== "function") return;
     const escape = (event: KeyboardEvent) => { if (event.key === "Escape") { select(undefined); setHover(undefined); } };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);

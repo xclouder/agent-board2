@@ -12,7 +12,7 @@ import { desktopBridge } from "./connectionStorage";
 import { useAccount } from "./useAccount";
 
 import { diagnosticRecorder } from "./diagnostics";
-import { mergeConversationPage, prependPage, type LoadedConversation } from "./chatPages";
+import { mergeConversationPage, prependPage, prependPages, type HistoryStep, type LoadedConversation } from "./chatPages";
 
 export interface Machine {
   key: string;
@@ -367,6 +367,23 @@ export function useFleet() {
     }
   }
 
+  function applyHistory(
+    key: string,
+    taskId: string,
+    steps: readonly HistoryStep[],
+    expectedClient: BoardClient,
+    beforePrepend?: () => boolean | void,
+  ) {
+    if (!steps.length || clients.current.get(key) !== expectedClient || beforePrepend?.() === false) return;
+    setConversations((previous) => {
+      const conversationKey = `${key}/${taskId}`;
+      const existing = previous[conversationKey];
+      return clients.current.get(key) === expectedClient && existing
+        ? { ...previous, [conversationKey]: prependPages(existing, steps) }
+        : previous;
+    });
+  }
+
   async function loadHistory(
     key: string,
     taskId: string,
@@ -403,6 +420,7 @@ export function useFleet() {
     connectedClient: (key: string) => (current ? clients.current.get(key) : undefined),
     openTask,
     loadHistory,
+    applyHistory,
     openPortPreview,
   };
 }

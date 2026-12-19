@@ -1,6 +1,6 @@
 import { teamCoverage } from "@agentboard2/protocol";
 import { useState, type ReactNode } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import Svg, { Circle } from "react-native-svg";
 import type { BoardClient } from "@agentboard2/client";
 import type { Team, Task, Snapshot, Params, TeamNode, TeamMember } from "@agentboard2/protocol";
@@ -49,6 +49,7 @@ function Metric({ name, value, hint, color, fraction }: {
 
 export function TeamConsole(props: Props) {
   const { team, snapshot, open, busy, act } = props;
+  const compact = useWindowDimensions().width < 760;
   const [confirm, ask] = useState<Action["action"]>();
   const [reason, setReason] = useState("");
   const [editor, edit] = useState<TeamMember>();
@@ -133,7 +134,7 @@ export function TeamConsole(props: Props) {
         {confirm && <Button kind="ghost" onPress={() => ask(undefined)}>取消操作</Button>}
       </View>
     </View>
-    <TeamGraph members={team.members} tasks={snapshot.tasks} status={team.status} open={open} />
+    <TeamGraph compact={compact} members={team.members} tasks={snapshot.tasks} status={team.status} open={open} />
     <Section title={groups.size + " 名成员"}>
       <View style={[s.row, { alignItems: "stretch" }]}>
         {[...groups].map(([name, list]) => {

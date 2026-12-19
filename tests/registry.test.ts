@@ -124,3 +124,66 @@ test("Git and directory hashes agree above 512 files and 8 MiB including a stand
   symlinkSync(target, join(dir, "link"), "junction");
   await expect(local.fetch({ ...pkg, files: ["link/bad"] })).rejects.toThrow("符号链接");
 }, 60000);
+
+test("roleSkills matches external copies differing only in CRLF/LF or runtime caches, while rejecting real diffs", async () => {
+  const home = scratch(),
+    location = scratch(),
+    projectCopy = scratch();
+  writeFileSync(join(location, "agentboard.yaml"), "namespace: test\n");
+  const skillDir = join(location, "review");
+  mkdirSync(join(skillDir, "scripts"), { recursive: true });
+  const lfSkill = "---\nname: review\ndescription: Review code\n---\nLine 1\nLine 2\n";
+  const longLf = "a".repeat(256 * 1024 - 1) + "\nsecond line\n";
+  const bin = Buffer.from([0x00, 0x0d, 0x0a, 0x01, 0x02]);
+  writeFileSync(join(skillDir, "SKILL.md"), lfSkill);
+  writeFileSync(join(skillDir, "scripts", "long.txt"), longLf);
+  writeFileSync(join(skillDir, "scripts", "tool.bin"), bin);
+
+  const state = { tasks: [] } as unknown as Store["state"];
+  const svc = new LibraryService(home, {
+    state,
+    update: (fn: (s: typeof state) => void) => fn(state),
+  } as unknown as Store);
+  await svc.manage({ revision: 0, change: { op: "sync", source: { kind: "local", location } } });
+  const lock = svc.preview({
+    role: {
+      name: "Reviewer",
+      providerId: "codex",
+      manual: false,
+      persona: "",
+      skills: [{ name: "@test/review", range: "latest", optional: false }],
+      mode: "inherit",
+      servers: [],
+    },
+  });
+  const mounted = roleSkills(home, lock)!;
+  const item = mounted.items[0];
+
+  // Mirror with CRLF text endings (including across 256 KiB chunk boundary) + Python __pycache__.
+  mkdirSync(join(projectCopy, "scripts", "__pycache__"), { recursive: true });
+  writeFileSync(join(projectCopy, "SKILL.md"), lfSkill.replace(/\n/g, "\r\n"));
+  writeFileSync(join(projectCopy, "scripts", "long.txt"), longLf.replace(/\n/g, "\r\n"));
+  writeFileSync(join(projectCopy, "scripts", "tool.bin"), bin);
+  writeFileSync(join(projectCopy, "scripts", "__pycache__", "mod.cpython-312.pyc"), Buffer.from([1, 2, 3]));
+  expect(mounted.matches(join(projectCopy, "SKILL.md"), item.digest)).toBe(true);
+
+  // Real text edit must fail.
+  writeFileSync(join(projectCopy, "SKILL.md"), lfSkill.replace("Line 2", "Line 3").replace(/\n/g, "\r\n"));
+  expect(mounted.matches(join(projectCopy, "SKILL.md"), item.digest)).toBe(false);
+  writeFileSync(join(projectCopy, "SKILL.md"), lfSkill.replace(/\n/g, "\r\n"));
+
+  // Binary CRLF alteration must fail (never normalize binaries containing NUL).
+  writeFileSync(join(projectCopy, "scripts", "tool.bin"), Buffer.from([0x00, 0x0a, 0x01, 0x02]));
+  expect(mounted.matches(join(projectCopy, "SKILL.md"), item.digest)).toBe(false);
+  writeFileSync(join(projectCopy, "scripts", "tool.bin"), bin);
+
+  // Extra non-cache file must fail.
+  writeFileSync(join(projectCopy, "scripts", "extra.py"), "print(1)\n");
+  expect(mounted.matches(join(projectCopy, "SKILL.md"), item.digest)).toBe(false);
+  rmSync(join(projectCopy, "scripts", "extra.py"));
+  expect(mounted.matches(join(projectCopy, "SKILL.md"), item.digest)).toBe(true);
+
+  // Managed capability-store snapshot itself still enforces strict byte-for-byte integrity.
+  writeFileSync(item.path, lfSkill.replace(/\n/g, "\r\n"));
+  expect(mounted.matches(item.path, item.digest)).toBe(false);
+});

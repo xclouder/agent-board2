@@ -1,5 +1,5 @@
-import { historyProgress, historyError, previousQuestion, withHistoryTimeout } from "./phoneHistory";
-import { olderCursor, canPrepend as canPrependPage, prependPage } from "./chatPages";
+import { historyError, olderHistorySummary, previousQuestion, withHistoryTimeout } from "./phoneHistory";
+import { olderCursor, canPrepend as canPrependPage, prependPage, prependPages, visibleHistoryChanged, type HistoryCursor, type HistoryStep, type LoadedConversation } from "./chatPages";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Clipboard from "expo-clipboard";
 import { getRandomValues } from "expo-crypto";
@@ -1582,7 +1582,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
 
   function loadOlder(manual = false, question = false) {
     const navigation = historyNavigation.current;
-    if (!modern || !online || !visible || !cursor || terminalChatShown ||
+    if (!modern || !online || !visible || !cursor || !windowData || terminalChatShown ||
       (!manual && (failedToLoadHistory || historyAnchorPending === historyKey || returningBookmark)) ||
       activeHistoryLoad.current?.key === historyKey && activeHistoryLoad.current.navigation === navigation) return;
     follow.current = false;
@@ -1594,10 +1594,9 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     setHistoryNotice(undefined);
     const sameHistory = () => activeHistoryLoad.current === request && currentHistoryKey.current === historyKey &&
       historyNavigation.current === navigation;
-    const canPrepend = (older: ConversationPage) => canPrependPage(windowData, older, cursor);
-    const preservePosition = (older: ConversationPage) => {
+    const preservePosition = () => {
       if (!sameHistory()) return false;
-      if (!canPrepend(older) || follow.current || !desktopLayout) return;
+      if (follow.current || !desktopLayout) return;
       const scroller = getDesktopScroller();
       if (!scroller?.clientHeight) return;
       const anchor = captureChatReadingAnchor(scroller);
@@ -1606,16 +1605,32 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         setHistoryAnchorPending(historyKey);
       }
     };
+    const rowsFor = (state: LoadedConversation) => {
+      const start = state.start ?? 0;
+      const rows = mobileChatRows(state.messages, turnWorking, {
+        cwd: task.cwd,
+        startsAtBeginning: start === 0,
+        endsAtLatest: !historyWindow || start + state.messages.length >= Math.max(historyWindow.total, conversation?.total ?? 0),
+        showDiffs: diffVisible,
+        desktopFooters: desktopLayout,
+      });
+      return task.forkedFrom && task.forkedFrom.inheritedMessages !== 0 ? markMobileFork(rows, task.forkedFrom) : rows;
+    };
     const load = async () => {
+      const peer = client();
       if (question) {
-        const outline = await client().call("chat.outline", { taskId: task.id });
+        const outline = await (phoneLayout
+          ? withHistoryTimeout(() => peer.call("chat.outline", { taskId: task.id }))
+          : peer.call("chat.outline", { taskId: task.id }));
         if (!sameHistory()) return;
         const target = previousQuestion(outline, pageStart, epoch);
         if (!target) {
           setHistoryNotice({ key: historyKey, text: outline.omitted ? "更早的提问不在目录中，请逐页加载" : "没有更早的提问" });
           return;
         }
-        const page = await client().call("chat.page", { taskId: task.id, around: target.index, aroundMessageId: target.id });
+        const page = await (phoneLayout
+          ? withHistoryTimeout(() => peer.call("chat.page", { taskId: task.id, around: target.index, aroundMessageId: target.id }))
+          : peer.call("chat.page", { taskId: task.id, around: target.index, aroundMessageId: target.id }));
         if (!sameHistory()) return;
         if (page.epoch !== epoch || !page.messages.some(row => row.id === target.id)) {
           throw new Error("提问位置已变化，请重试");
@@ -1630,18 +1645,47 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         setAtBottom(false);
         return;
       }
-      const older = historyWindow
-        ? await client().call("chat.page", { taskId: task.id, ...cursor })
-        : await calls.current.loadHistory(machine.key, task.id, cursor, preservePosition);
-      if (!sameHistory()) return;
-      if (!canPrepend(older)) throw new Error("历史记录已变化，请重新打开会话");
-      if (historyWindow) {
-        preservePosition(older);
-        setAnchor(current => current === historyWindow ? prependPage(historyWindow, older, cursor) : current);
+      const maxPages = phoneLayout ? 8 : 12;
+      const beforeRows = transcriptRows;
+      let accumulated: LoadedConversation = windowData;
+      let stepCursor: HistoryCursor | undefined = cursor;
+      const steps: HistoryStep[] = [];
+      let visibleChanged = false;
+      for (let pageIndex = 0; pageIndex < maxPages && stepCursor; pageIndex++) {
+        let older: ConversationPage;
+        try {
+          older = await (phoneLayout
+            ? withHistoryTimeout(() => peer.call("chat.page", { taskId: task.id, ...stepCursor! }))
+            : peer.call("chat.page", { taskId: task.id, ...stepCursor! }));
+        } catch (error) {
+          if (!steps.length) throw error;
+          break;
+        }
+        if (!sameHistory()) return;
+        if (!canPrependPage(accumulated, older, stepCursor)) {
+          if (!steps.length) throw new Error("历史记录已变化，请重新打开会话");
+          break;
+        }
+        accumulated = prependPage(accumulated, older, stepCursor);
+        steps.push({ cursor: stepCursor, page: older });
+        if (visibleHistoryChanged(beforeRows, rowsFor(accumulated), openTurns)) {
+          visibleChanged = true;
+          break;
+        }
+        stepCursor = olderCursor(accumulated);
       }
-      if (phoneLayout) setHistoryNotice({ key: historyKey, text: historyProgress(older, !!cursor.beforeText) });
+      if (!steps.length || !sameHistory()) return;
+      if (historyWindow) {
+        preservePosition();
+        setAnchor(current => current === historyWindow ? prependPages(historyWindow, steps) : current);
+      } else {
+        calls.current.applyHistory(machine.key, task.id, steps, peer, preservePosition);
+      }
+      if (phoneLayout || !visibleChanged) {
+        setHistoryNotice({ key: historyKey, text: olderHistorySummary(steps, visibleChanged) });
+      }
     };
-    void (phoneLayout ? withHistoryTimeout(load) : load()).catch(error => {
+    void load().catch(error => {
       if (sameHistory()) setOlderFailure({ key: historyKey, reason: historyError(error), question });
     }).finally(() => {
       if (activeHistoryLoad.current !== request) return;
@@ -2240,13 +2284,26 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
             <Button kind="ghost" onPress={() => setTerminalShown(true)}>显示终端</Button>
           </View>
           : !terminalChatShown && cursor ? (desktopLayout ? <div data-chat-older-history=""
-            style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: 36 }}>
+            style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 4, minHeight: 36, padding: "4px 0" }}>
             {failedToLoadHistory ? <View style={styles.olderHistoryStatus}>
-              <Text accessibilityRole="alert" style={styles.hint}>无法加载更早的消息</Text>
-              <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true)}>重试</Button>
+              <Text accessibilityRole="alert" style={styles.hint}>{olderFailure.reason}</Text>
+              <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true, olderFailure.question)}>
+                {olderFailure.question ? "重试跳转" : "重试"}
+              </Button>
             </View> : loadingHistory ? (showHistoryLoading &&
-              <ActivityIndicator size={16} color={palette.muted} accessibilityLabel="正在加载更早的消息" />)
-              : <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true)}>加载更早的消息</Button>}
+              <View style={styles.olderHistoryStatus}>
+                <ActivityIndicator size={16} color={palette.muted} accessibilityLabel="正在加载更早的消息" />
+                <Text style={styles.hint}>正在加载更早的消息…</Text>
+              </View>)
+              : <>
+                {historyNotice?.key === historyKey &&
+                  <Text accessibilityLiveRegion="polite" style={styles.hint}>{historyNotice.text}</Text>}
+                <View style={styles.olderHistoryStatus}>
+                  <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true)}>加载更早的消息</Button>
+                  {outlineSupport && pageStart > 0 &&
+                    <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true, true)}>跳到更早提问</Button>}
+                </View>
+              </>}
           </div> : <View style={styles.phoneHistory}>
             {!online ? <Text accessibilityRole="alert" style={styles.hint}>主机离线，重新连接后可加载历史消息</Text>
               : loadingHistory ? <Text accessibilityLiveRegion="polite" style={[styles.hint, styles.phoneHistoryLoading]}>正在加载更早的消息…</Text>
@@ -2264,8 +2321,13 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
                   </Button>}
                 </View>
               </>}
-          </View>) : phoneLayout && !terminalChatShown && messages.length > 0 && historyNotice?.key === historyKey
-            ? <Text accessibilityLiveRegion="polite" style={styles.hint}>已到最早的消息</Text> : null}
+          </View>) : !terminalChatShown && messages.length > 0 && historyNotice?.key === historyKey
+            ? (desktopLayout ? <div data-chat-older-history=""
+                style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: 28 }}>
+                <Text accessibilityLiveRegion="polite" style={styles.hint}>{historyNotice.text}</Text>
+              </div>
+              : phoneLayout ? <Text accessibilityLiveRegion="polite" style={styles.hint}>已到最早的消息</Text> : null)
+            : null}
         ListFooterComponent={phoneLayout && promptCollapsed && task.permission
           ? <View style={styles.waiting}><ComposerIcon name={task.permission.kind === "question" ? "question" : "shield"} size={15} />
             <Text style={styles.waitingText}>{task.permission.kind === "question" ? "等待你的回答" : "等待审批"}</Text></View>

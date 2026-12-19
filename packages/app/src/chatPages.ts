@@ -1,7 +1,11 @@
 import type { Conversation, ConversationPage, Message, Params } from "@agentboard2/protocol";
+import { isChatTurn, isDesktopChatWorkRun, type MobileChatRow } from "./mobileChatTurns";
 
 export type LoadedConversation = Conversation & Partial<Pick<ConversationPage, "start" | "total" | "epoch" | "persistedTotal" | "windowStart" | "precedingPlans">>
   & { expandedHistory?: boolean };
+
+export type HistoryCursor = Pick<Params<"chat.page">, "before" | "beforeText">;
+export type HistoryStep = { cursor: HistoryCursor; page: ConversationPage };
 
 export function olderCursor(page: LoadedConversation | undefined) {
   if (page?.start === undefined) return;
@@ -11,7 +15,7 @@ export function olderCursor(page: LoadedConversation | undefined) {
   return { before: page.start + index + 1, beforeText: { id, offset: textStart! } };
 }
 
-type Cursor = Pick<Params<"chat.page">, "before" | "beforeText">;
+type Cursor = HistoryCursor;
 
 export function canPrepend(existing: LoadedConversation | undefined, page: ConversationPage, cursor: Cursor) {
   if (existing?.start === undefined || existing.epoch !== page.epoch) return false;
@@ -46,6 +50,66 @@ export function prependPage<T extends LoadedConversation>(current: T, page: Conv
   }
   return { ...current, expandedHistory: true, start: page.start, precedingPlans: page.precedingPlans,
     messages: [...page.messages.slice(0, current.start! - page.start), ...current.messages] };
+}
+
+export function prependPages<T extends LoadedConversation>(current: T, steps: readonly HistoryStep[]): T {
+  let next = current;
+  for (const { cursor, page } of steps) next = prependPage(next, page, cursor);
+  return next;
+}
+
+function visibleRowSignature(rows: readonly MobileChatRow[]) {
+  const items: string[] = [];
+  let turnCount = 0;
+  for (const row of rows) {
+    if (isChatTurn(row)) {
+      turnCount++;
+      continue;
+    }
+    if (isDesktopChatWorkRun(row)) {
+      const chars = row.work.reduce((sum, entry) => sum + entry.text.length, 0);
+      items.push(`w:${row.id}:${row.work.length}:${chars}`);
+    } else if ("fork" in row) {
+      items.push(`f:${row.id}`);
+    } else {
+      items.push(`m:${row.id}:${row.text.length}`);
+    }
+  }
+  return { items, turnCount };
+}
+
+function turnDetailSize(row: Extract<MobileChatRow, { details: unknown }>) {
+  return row.details.length + ":" + row.details.reduce((sum, entry) => sum + entry.text.length, 0);
+}
+
+/**
+ * Returns true when prepending older pages actually exposes new visible content on screen
+ * (new top-level message/turn/work run, longer visible text, or more details inside an
+ * already-expanded turn). Pages that only append folded records into collapsed turns return false.
+ */
+export function visibleHistoryChanged(
+  before: readonly MobileChatRow[],
+  after: readonly MobileChatRow[],
+  openTurns: ReadonlySet<string>,
+): boolean {
+  const prev = visibleRowSignature(before);
+  const next = visibleRowSignature(after);
+  if (prev.turnCount !== next.turnCount || prev.items.length !== next.items.length) return true;
+  for (let i = 0; i < prev.items.length; i++) {
+    if (prev.items[i] !== next.items[i]) return true;
+  }
+  if (!openTurns.size) return false;
+  const afterTurns = after.filter(isChatTurn);
+  for (const turn of before) {
+    if (!isChatTurn(turn) || !openTurns.has(turn.id)) continue;
+    const prevIds = new Set(turn.details.map(entry => entry.id));
+    const matched = afterTurns.find(candidate =>
+      candidate.id === turn.id ||
+      (turn.replyId && candidate.replyId === turn.replyId) ||
+      candidate.details.some(entry => prevIds.has(entry.id)));
+    if (matched && turnDetailSize(matched) !== turnDetailSize(turn)) return true;
+  }
+  return false;
 }
 
 export function mergeConversationPage(existing: LoadedConversation | undefined, page: ConversationPage, older = false): LoadedConversation {

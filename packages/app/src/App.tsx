@@ -10,7 +10,7 @@ import { BoardForm, useTaskExecution, type FormName } from "./forms";
 import { TaskAttachments, useTaskAttachments } from "./TaskAttachments";
 import { PluginPanel, usePanelPlugins } from "./PanelPlugins";
 import { TeamHostBar } from "./TeamSharing";
-import { canManageTeams, TeamNavigation, type TeamTarget } from "./teamNavigation";
+import { canManageTeams, TeamNavigation, visibleBoardTasks, type TeamTarget } from "./teamNavigation";
 import { TeamPanel } from "./TeamPanel";
 import { ProjectDrawer } from "./ProjectDrawer";
 import { SettingsPanel, type SettingsPage, useReleaseUpdates } from "./SettingsPanel";
@@ -99,10 +99,13 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
   const [panelKey, setPanelKey] = useState<string>();
   const selectedPanel = plugins.panels.find(p => p.key === panelKey);
   const [teamKey, setTeamKey] = useState("local");
-  const teamHost = fleet.machines.find(m => m.key === teamKey);
-  const teamClient = teamHost?.status === "online" && canManageTeams(teamHost) ? fleet.connectedClient(teamKey) : undefined;
+  const teamHost = fleet.machines.find(m => m.key === teamKey)
+    ?? fleet.machines.find(m => m.status === "online" && canManageTeams(m))
+    ?? fleet.machines.find(m => canManageTeams(m));
+  const resolvedTeamKey = teamHost?.key ?? teamKey;
+  const teamClient = teamHost?.status === "online" && canManageTeams(teamHost) ? fleet.connectedClient(resolvedTeamKey) : undefined;
   const showTeams = panelKey === "teams";
-  const teamUI = Platform.OS === "web" && fleet.machines.some(m => m.status === "online");
+  const teamUI = fleet.machines.some(m => m.status === "online" && canManageTeams(m));
   const { width } = useWindowDimensions();
   const compact = width < 760;
   const denseBoard = !compact && width < 1240;
@@ -161,16 +164,17 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
     setForm("task");
   }), [cancelStartupRestore]);
   useEffect(() => {
-    if (Platform.OS !== "android" || (!scope && !settings) || form || showProjects) return;
+    if (Platform.OS !== "android" || (!scope && !settings && !panelKey) || form || showProjects) return;
     const back = BackHandler.addEventListener("hardwareBackPress", () => {
       if (Keyboard.isVisible()) Keyboard.dismiss();
       else if (settings) closeSettings();
       else if (selection) setSelection(undefined);
+      else if (panelKey) setPanelKey(undefined);
       else changeScope();
       return true;
     });
     return () => back.remove();
-  }, [scope, selection, form, settings, showProjects]);
+  }, [scope, selection, form, settings, showProjects, panelKey]);
   const startupSnapshot = fleet.machines.find(({ key }) => key === startupProject?.machine)?.snapshot;
   useEffect(() => {
     if (!startupProject || !startupSnapshot || startupRestoreCancelled.current) return;
@@ -197,13 +201,11 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
       return key === currentProjectKey || retainedProjects.has(key) ? [{ key, machine, project }] : [];
     })) : scopedMachine && scopedProject && currentProjectKey ? [{ key: currentProjectKey, machine: scopedMachine, project: scopedProject }] : [];
   const taskIndex = useMemo(() => fleet.machines.map(machine => {
-    const all = machine.snapshot?.tasks ?? [];
-    const main = teamUI && canManageTeams(machine) && machine.snapshot?.teamTasks;
-    const visible = main ? [...main,...all.filter(t=>!t.teamNode && !main.some(m=>m.teamId===t.teamId))] : all;
+    const visible = visibleBoardTasks(machine);
     const counts = new Map<string, number>();
     for (const task of visible) counts.set(task.projectId, (counts.get(task.projectId) ?? 0) + 1);
     return { machine, visible, counts };
-  }), [fleet.machines, teamUI]);
+  }), [fleet.machines]);
   const cards = useMemo(() => taskIndex.flatMap(({machine, visible}) => {
     if (scope && scope.machine !== machine.key) return [];
     return visible.flatMap((task) => {
@@ -332,8 +334,9 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
           <ComposerIcon name="sidebar" size={21} color={palette.ink} />
         </Pressable>}
         <Text numberOfLines={1} style={styles.breadcrumb}>
-          {[compact ? "AgentBoard2" : "工作台", scopedMachine?.name, scopedProject?.name].filter(Boolean).join(" / ")}
+          {[compact ? "AgentBoard2" : "工作台", showTeams ? "团队协作" : scopedMachine?.name, showTeams ? undefined : scopedProject?.name].filter(Boolean).join(" / ")}
         </Text>
+        {compact && showTeams && <Button kind="ghost" onPress={() => setPanelKey(undefined)}>返回看板</Button>}
         {Platform.OS === "android" && <Pressable accessibilityRole="button" accessibilityLabel="快速问答"
           onPress={openAsk} style={styles.drawerToggle}>
           <ComposerIcon name="question" size={22} color={palette.ink} />
@@ -362,11 +365,11 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
         client={plugins.client} panel={selectedPanel} machine={plugins.machine}
         configure={() => setSettings("plugins")} open={task => task.stage === "todo"
           ? setSelection({ machine: "local", task: task.id }) : openChat("local", task)} />}
-      {showTeams && <TeamHostBar fleet={fleet} hostKey={teamKey}
+      {showTeams && <TeamHostBar fleet={fleet} hostKey={resolvedTeamKey}
         select={key=>{setTeamTarget(undefined);setTeamKey(key);}} />}
-      {teamClient && teamHost?.snapshot && showTeams && <TeamPanel key={JSON.stringify([teamKey,teamTarget])}
+      {teamClient && teamHost?.snapshot && showTeams && <TeamPanel key={JSON.stringify([resolvedTeamKey,teamTarget])}
         generation={JSON.stringify(fleet.account.directory?.organizations.map(o=>[o.id,o.revision]))} target={teamTarget} client={teamClient} snapshot={teamHost.snapshot}
-        open={task => task.stage === "todo" ? setSelection({ machine: teamKey, task: task.id }) : openChat(teamKey, task)} />}
+        open={task => task.stage === "todo" ? setSelection({ machine: resolvedTeamKey, task: task.id }) : openChat(resolvedTeamKey, task)} />}
       {!currentProjectKey && !selectedPanel && !showTeams && <>
       <View style={[styles.boardHeader, compact && styles.compactBoardHeader]}>
         <View style={{ flex: 1 }}>

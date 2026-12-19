@@ -15,7 +15,7 @@ import {
   readSync,
   fstatSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import semver from "semver";
 import type {
@@ -47,13 +47,17 @@ function folder(home: string, hash: string) {
   return join(home, "capability-store", hash);
 }
 
-// Preserve the original sorted [path,length] + bytes digest for existing snapshots.
-function snapshotDigest(root: string) {
+const CR = Buffer.from([0x0d]);
+const LF = Buffer.from([0x0a]);
+const ignoredRuntimeEntries = new Set(["__pycache__", ".pytest_cache", ".DS_Store", "Thumbs.db"]);
+
+function listFiles(root: string, skipRuntime = false) {
   const names: string[] = [];
   function walk(dir: string) {
     const path = join(root, dir);
     if (lstatSync(path).isSymbolicLink()) throw Error("缓存含符号链接");
     for (const item of readdirSync(path, { withFileTypes: true })) {
+      if (skipRuntime && ignoredRuntimeEntries.has(item.name)) continue;
       const file = dir ? dir + "/" + item.name : item.name;
       if (item.isDirectory()) walk(file);
       else if (item.isFile()) names.push(file);
@@ -61,9 +65,95 @@ function snapshotDigest(root: string) {
     }
   }
   walk("");
+  return names.sort();
+}
+
+function rawFileDigest(file: string) {
+  const hash = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(256 * 1024);
+  const fd = openSync(file, "r");
+  try {
+    const { size } = fstatSync(fd);
+    let count = 0;
+    for (;;) {
+      const n = readSync(fd, buffer, 0, buffer.length, null);
+      if (!n) break;
+      count += n;
+      hash.update(buffer.subarray(0, n));
+    }
+    if (count !== size) throw Error("校验期间文件已修改");
+    return { size, digest: hash.digest("hex") };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function normalizedTextDigest(file: string): string | undefined {
+  const hash = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(256 * 1024);
+  const fd = openSync(file, "r");
+  let pendingCr = false;
+  try {
+    for (;;) {
+      const n = readSync(fd, buffer, 0, buffer.length, null);
+      if (!n) break;
+      const chunk = buffer.subarray(0, n);
+      if (chunk.includes(0)) return undefined;
+      let start = 0;
+      if (pendingCr) {
+        if (chunk[0] === 0x0a) {
+          hash.update(LF);
+          start = 1;
+        } else {
+          hash.update(CR);
+        }
+        pendingCr = false;
+      }
+      let segmentStart = start;
+      for (let i = start; i < n; i++) {
+        if (chunk[i] !== 0x0d) continue;
+        if (i + 1 < n) {
+          if (chunk[i + 1] === 0x0a) {
+            if (i > segmentStart) hash.update(chunk.subarray(segmentStart, i));
+            hash.update(LF);
+            i++;
+            segmentStart = i + 1;
+          }
+        } else {
+          if (i > segmentStart) hash.update(chunk.subarray(segmentStart, i));
+          pendingCr = true;
+          segmentStart = n;
+        }
+      }
+      if (segmentStart < n) hash.update(chunk.subarray(segmentStart, n));
+    }
+    if (pendingCr) hash.update(CR);
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest("hex");
+}
+
+function sameFileContent(a: string, b: string) {
+  const rawA = rawFileDigest(a);
+  const rawB = rawFileDigest(b);
+  if (rawA.size === rawB.size && rawA.digest === rawB.digest) return true;
+  const textA = normalizedTextDigest(a);
+  if (!textA) return false;
+  const textB = normalizedTextDigest(b);
+  return textB !== undefined && textA === textB;
+}
+
+function samePath(a: string, b: string) {
+  return process.platform === "win32" ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b);
+}
+
+// Preserve the original sorted [path,length] + bytes digest for existing snapshots.
+function snapshotDigest(root: string) {
+  const names = listFiles(root);
   const hash = createHash("sha256"),
     buffer = Buffer.allocUnsafe(256 * 1024);
-  for (const name of names.sort()) {
+  for (const name of names) {
     const fd = openSync(join(root, name), "r");
     try {
       const { size } = fstatSync(fd);
@@ -81,6 +171,21 @@ function snapshotDigest(root: string) {
     }
   }
   return hash.digest("hex");
+}
+
+function matchesSnapshot(home: string, candidateDir: string, hash: string) {
+  if (snapshotDigest(candidateDir) === hash) return true;
+  const snapDir = folder(home, hash);
+  // Managed capability-store snapshots must match strictly byte-for-byte.
+  if (samePath(candidateDir, snapDir) || !existsSync(snapDir) || snapshotDigest(snapDir) !== hash) return false;
+  const snapFiles = listFiles(snapDir, true);
+  const candFiles = listFiles(candidateDir, true);
+  if (snapFiles.length !== candFiles.length) return false;
+  for (let i = 0; i < snapFiles.length; i++) {
+    if (snapFiles[i] !== candFiles[i]) return false;
+    if (!sameFileContent(join(snapDir, snapFiles[i]), join(candidateDir, candFiles[i]))) return false;
+  }
+  return true;
 }
 
 function skillName(dir: string, pkg: string): string {
@@ -136,7 +241,7 @@ export function roleSkills(home: string, lock: RoleLock): Launch["roleSkills"] {
     items,
     matches(path, hash) {
       try {
-        return snapshotDigest(dirname(path)) === hash;
+        return matchesSnapshot(home, dirname(path), hash);
       } catch {
         return false;
       }

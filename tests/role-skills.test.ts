@@ -39,7 +39,7 @@ test("role skill registration checks effective paths, enabled state, digest and 
   await expect(registerSkills(launch, fixture([{ ...item, enabled: false }], []))).rejects.toThrow("同名");
   await expect(
     registerSkills({ ...launch, roleSkills: { items: [item], matches: () => false } }, fixture([item], [])),
-  ).rejects.toThrow("同名");
+  ).rejects.toThrow(/同名.*冲突路径/);
   await expect(
     registerSkills(
       { ...launch, roleSkills: { ...launch.roleSkills!, items: [item, { ...item, digest: "xyz" }] } },

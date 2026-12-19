@@ -19,8 +19,12 @@ async function list(rpc: Rpc, cwd: string) {
 export async function registerSkills(launch: Launch, rpc: Rpc) {
   const policy = launch.roleSkills;
   if (!policy?.items.length) return;
-  const conflict = (name: string) =>
-    new Error("技能同名但内容或启用状态不同，请在角色或 Codex 配置中只保留一个版本：" + name);
+  const conflict = (name: string, detail?: string) =>
+    new Error(
+      "技能同名但内容或启用状态不同，请在角色或 Codex 配置中只保留一个版本：" +
+        name +
+        (detail ? "（" + detail + "）" : ""),
+    );
   const unique = new Map<string, Item>();
   for (const item of policy.items) {
     const prior = unique.get(item.name);
@@ -34,8 +38,9 @@ export async function registerSkills(launch: Launch, rpc: Rpc) {
     if (!existing.length) roots.add(dirname(item.path));
     else {
       for (const s of existing) {
-        if (s.enabled === false || typeof s.path !== "string" || !policy.matches(s.path, item.digest))
-          throw conflict(item.name);
+        if (s.enabled === false) throw conflict(item.name, "Codex 中已禁用：" + String(s.path ?? ""));
+        if (typeof s.path !== "string" || !policy.matches(s.path, item.digest))
+          throw conflict(item.name, "冲突路径：" + String(s.path ?? "未知") + "，角色版本：" + item.path);
       }
       item.path = String(existing[0].path);
     }
@@ -53,9 +58,11 @@ export async function registerSkills(launch: Launch, rpc: Rpc) {
       const found = effective.filter((s) => s.name === item.name);
       if (!found.some((s) => s.enabled !== false && typeof s.path === "string" && key(s.path) === key(item.path)))
         throw Error("Codex 未加载指定技能，请检查 SKILL.md、禁用设置及版本：" + item.name);
-      for (const s of found)
-        if (s.enabled === false || typeof s.path !== "string" || !policy.matches(s.path, item.digest))
-          throw conflict(item.name);
+      for (const s of found) {
+        if (s.enabled === false) throw conflict(item.name, "Codex 中已禁用：" + String(s.path ?? ""));
+        if (typeof s.path !== "string" || !policy.matches(s.path, item.digest))
+          throw conflict(item.name, "冲突路径：" + String(s.path ?? "未知") + "，角色版本：" + item.path);
+      }
     }
   };
   await verify();
