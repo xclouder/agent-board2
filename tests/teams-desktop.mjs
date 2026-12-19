@@ -84,6 +84,10 @@ try {
   };
   await page.setViewportSize({width:1380,height:1040});
   await button("能力管理").click();
+  await button("Git 仓库").waitFor();
+  const subscription = page.getByText("订阅能力源", { exact: true }).locator("..");
+  await subscription.getByRole("button", { name: "本地目录", exact: true }).waitFor();
+  assert.equal(await subscription.getByRole("button", { name: /^(Codex 全局|当前工程)$/u }).count(), 0);
   await shot("source-subscription");
   await button("本地目录").click();
   assert.equal(await page.getByLabel("命名空间").count(),0);

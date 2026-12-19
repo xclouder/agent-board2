@@ -2,7 +2,7 @@ import { useContext, useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
 import { skillCommand } from "@agentboard2/protocol";
-import type { Artifact, Catalog, Params, RoleConfig, Snapshot, SourceConfig } from "@agentboard2/protocol";
+import type { Artifact, Catalog, Params, RoleConfig, Snapshot } from "@agentboard2/protocol";
 import { SharedPicker, type TeamHost } from "./TeamSharing";
 import { TeamNavigation } from "./teamNavigation";
 import { SettingMenu } from "./ProviderSettings";
@@ -16,6 +16,7 @@ type Editor = Props & { db: Catalog; projectId: string; busy: boolean; save(c: C
 const problem = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const size = (n: number) => (n / 1048576).toFixed(2) + " MB";
 const invocationLabels = { auto: "按需使用", first: "默认调用", verify: "强制验收" };
+const subscriptionKinds = ["local", "git"] as const;
 const kinds = { local: "本地目录", git: "Git 仓库", codex: "Codex 全局", project: "当前工程" };
 const modes = { inherit: "继承执行器", only: "仅指定服务", extend: "继承并添加" };
 const owners = (db: Catalog, name: string) =>
@@ -304,8 +305,8 @@ function Remove({ label, run }: { label: string; run(): void }) {
   );
 }
 
-function Sources({ hostKey, db, busy, projectId, save, select }: Editor & { select(v: string): void }) {
-  const [draft, set] = useState<Omit<SourceConfig, "scope">>({ kind: "git", location: "" });
+function Sources({ hostKey, db, busy, save, select }: Editor & { select(v: string): void }) {
+  const [draft, set] = useState<{ kind: (typeof subscriptionKinds)[number]; location: string; ref?: string }>({ kind: "git", location: "" });
   const [open, toggle] = useState(!db.sources.length);
   const { kind, location, ref } = draft;
   return (
@@ -325,39 +326,31 @@ function Sources({ hostKey, db, busy, projectId, save, select }: Editor & { sele
         <View style={s.card}>
           <Text style={s.title}>订阅能力源</Text>
           <View style={s.row}>
-            {Object.entries(kinds).map(([id, label]) => (
+            {subscriptionKinds.map((id) => (
               <Button
                 key={id}
                 kind={id === kind ? "primary" : "secondary"}
-                onPress={() => set({ kind: id as SourceConfig["kind"], location: "" })}
+                onPress={() => set({ kind: id, location: "" })}
               >
-                {label}
+                {kinds[id]}
               </Button>
             ))}
           </View>
-          {(kind === "git" || kind === "local") && (
-            <Field
-              label={kind === "git" ? "Git 仓库地址" : "目录路径"}
-              value={location}
-              onChange={(location) => set({ ...draft, location })}
-            />
-          )}
+          <Field
+            label={kind === "git" ? "Git 仓库地址" : "目录路径"}
+            value={location}
+            onChange={(location) => set({ ...draft, location })}
+          />
           {kind === "git" && (
             <Field label="分支或标签（默认 HEAD）" value={ref ?? ""} onChange={(ref) => set({ ...draft, ref })} />
           )}
           <Text style={s.hint}>
-            {kind === "git" || kind === "local"
-              ? "命名空间从能力源自动读取。根目录 agentboard.yaml 可声明 namespace: android，也可在包中声明 @android/包名。"
-              : kind === "codex"
-                ? "命名空间为 @codex。"
-                : "优先读取工程根目录 agentboard.yaml 的命名空间，未声明时按工程目录名生成。"}
+            命名空间从能力源自动读取。根目录 agentboard.yaml 可声明 namespace: android，也可在包中声明 @android/包名。
           </Text>
           <Text style={s.hint}>
             {kind === "git"
               ? "支持 SSH、HTTPS 和工程机 Git。使用工程机的 Git 凭据，地址中请勿包含令牌。"
-              : kind === "local"
-                ? "请填写工程机路径。递归发现 SKILL.md、mcp.yaml 和 mcp.json，不修改原目录。"
-                : "扫描 .agents/skills、.codex/skills 和 Codex 原生 MCP。仅保存原生连接的名称和指纹。"}
+              : "请填写工程机路径。递归发现 SKILL.md、mcp.yaml 和 mcp.json，不修改原目录。"}
           </Text>
           <View style={s.row}>
             {hostKey === "local" && desktopBridge && kind === "local" && (
@@ -371,15 +364,9 @@ function Sources({ hostKey, db, busy, projectId, save, select }: Editor & { sele
               </Button>
             )}
             <Button
-              disabled={
-                busy || ((kind === "local" || kind === "git") && !location.trim()) || (kind === "project" && !projectId)
-              }
+              disabled={busy || !location.trim()}
               kind="primary"
-              onPress={() =>
-                save({ op: "sync", source: { ...draft, projectId: kind === "project" ? projectId : undefined } }, () =>
-                  toggle(false),
-                )
-              }
+              onPress={() => save({ op: "sync", source: draft }, () => toggle(false))}
             >
               扫描并订阅
             </Button>

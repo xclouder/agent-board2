@@ -2798,6 +2798,8 @@ test("portable capability sources resolve the same skill and MCP names across ho
   const b=await connect((await start()).connection.direct);
   const sync=(client:BoardClient,revision:number,source:Omit<import("@agentboard2/protocol").SourceConfig,"scope">&{scope?:string})=>
     client.call("team.manage",{revision,change:{op:"sync",source}});
+  for (const kind of ["codex", "project"] as const)
+    await expect(sync(a,0,{kind,location:""})).rejects.toThrow("新增能力源仅支持");
   const local={kind:"local" as const,location};
   const first=(await sync(a,0,local)).sources[0];
   const repo=(await sync(b,0,{kind:"git",location})).sources[0];

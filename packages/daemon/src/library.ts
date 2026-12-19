@@ -347,6 +347,8 @@ export class LibraryService {
       if (roster) saveRoster({ ...roster, shared: false });
     } else if (c.op === "sync") {
       const existing = db.sources.find((s) => s.id === c.source.id);
+      if (!existing && c.source.kind !== "local" && c.source.kind !== "git")
+        throw new Error("新增能力源仅支持本地目录和 Git 仓库");
       const input = { ...c.source, scope: c.source.scope ?? existing?.scope ?? "" };
       if (!authorizedSource(this.refs, input)) throw Error("组织来源已失效，请刷新");
       if (c.source.id && !existing) throw new Error("来源不存在");
