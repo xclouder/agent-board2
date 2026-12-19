@@ -99,6 +99,8 @@ try {
   await button("解除本机绑定").waitFor();
   await button("刷新").click();
   await button("停用").waitFor();
+  if(await button("机器 办公室开发机").count() || await button("解绑").count()) throw Error("Local host duplicated");
+  await page.getByText(/远程访问在线/).waitFor();
   await shot("host-bound");
   await page.reload();
   await button("团队协作").waitFor();

@@ -71,7 +71,8 @@ export class AccountHost {
       backup: b?.backup,
       sync: b?.sync,
       synced: this.synced,
-      issue: this.issue,
+      issue: this.issue ?? this.link?.issue?.(),
+      publicKey: this.identity.publicKey,
       online: this.link?.connected() ?? false,
       fingerprint: hash(this.identity.publicKey).slice(0, 16),
     };

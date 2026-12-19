@@ -33,7 +33,7 @@ export function LibraryPanel(props: Props) {
   const [projectId, project] = useState(snapshot.projects[0]?.id ?? "");
   const [scope, filter] = useState("all");
   const organizations = props.fleet.account.directory?.organizations ?? [];
-  const generation = JSON.stringify(organizations.map((o) => [o.id, o.revision]));
+  const generation = JSON.stringify([props.fleet.account.directory?.revision, organizations.map((o) => [o.id, o.revision])]);
   const visible = (item: { id: string }) => scope === "all" || (db?.references?.[item.id]?.id ?? "personal") === scope;
   const [query, search] = useState("");
   const [role, edit] = useState<RoleConfig>();
@@ -48,6 +48,7 @@ export function LibraryPanel(props: Props) {
           ? await client.call("team.manage", { revision: db!.revision, change })
           : await client.call("team.library", {}),
       );
+      if (change && props.fleet.account.session && ["role","roster","deleteRole","deleteRoster"].includes(change.op)) void props.fleet.account.refresh();
       after?.();
     } catch (e) {
       fail(problem(e));
@@ -56,12 +57,16 @@ export function LibraryPanel(props: Props) {
     }
   }
   useEffect(() => {
-    void run();
-  }, [client, generation]);
+    // Keep the original revision while editing so a concurrent save cannot be overwritten.
+    if (!role) void run();
+  }, [client, generation, !!role]);
   const args = { ...props, db: db!, busy, projectId, save: run };
   const title = section === "roles" ? "角色管理" : section === "rosters" ? "团队管理" : "能力管理";
   return (
     <ScrollView style={{ flex: 1, backgroundColor: p.canvas }} contentContainerStyle={s.page}>
+      {section !== "library" && props.hostKey === "local" && props.fleet.account.session &&
+        <Text style={s.hint}>个人角色和常驻团队保存后会同步至同一账号的其他桌面端。请勿在配置中填写密钥。</Text>}
+      {props.fleet.syncIssue && <ErrorText error={"个人配置同步失败 · " + props.fleet.syncIssue} />}
       <View style={s.row}>
         <Text style={[s.heading, s.flex]}>{title}</Text>
         <SettingMenu

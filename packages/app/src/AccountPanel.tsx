@@ -68,7 +68,6 @@ export function AccountPanel({
       .then(setStartup)
       .catch(() => {});
   }, []);
-  const [sync, toggle] = useState(false);
   const [code, enter] = useState("");
   const [pending, inspect] = useState<Pending>();
 
@@ -125,6 +124,27 @@ export function AccountPanel({
       live = false;
     };
   }, [local]);
+  const localHost = user?.hosts.find(
+    (h) => h.id === host?.id || h.publicKey === host?.publicKey || h.id === fleet.localHost?.id,
+  );
+  useEffect(() => {
+    if (!local || !host?.bound || tab !== "hosts" || busy) return;
+    let live = true;
+    const timer = setInterval(() => {
+      void local
+        .call("account.host", { op: "status" })
+        .then((h) => {
+          if (live) setHost(h);
+        })
+        .catch((e) => {
+          if (live) fail(problem(e));
+        });
+    }, 3000);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [local, host?.bound, tab, busy]);
   async function mutate(op: string, payload: unknown = {}) {
     await account.request(op, payload);
     await account.refresh();
@@ -142,7 +162,6 @@ export function AccountPanel({
     preview(undefined);
     ask(undefined);
     enter("");
-    toggle(false);
     choose("hosts");
     configure(false);
   }
@@ -215,11 +234,11 @@ export function AccountPanel({
     enter("");
     inspect(undefined);
     configure(false);
-    show("授权成功，主机连接后将自动显示");
+    show("授权成功。其他设备登录同一账号后即可访问已上线的主机。");
   }
   async function bind() {
     if (!session || !user) return;
-    const b = await hostOp({ op: "begin", name: hostName, email: user.email, server: session.server, sync });
+    const b = await hostOp({ op: "begin", name: hostName, email: user.email, server: session.server, sync: false });
     if (!b.code) throw Error("主机未返回授权码");
     const check = await account.request<Pending>("inspect", { code: b.code });
     if (check.fingerprint !== b.fingerprint || check.name !== b.name || check.sync !== b.sync)
@@ -517,7 +536,14 @@ export function AccountPanel({
                         {host.bound || host.code ? (
                           <>
                             <Text style={s.note}>
-                              {host.email}　{host.server}　{host.online ? "在线" : "连接中"}
+                              {host.email}　{host.server}　
+                              {localHost && !localHost.enabled
+                                ? "远程访问已停用"
+                                : host.issue
+                                  ? "远程连接异常"
+                                  : host.online
+                                    ? "远程访问在线"
+                                    : "等待远程连接"}
                             </Text>
                             {host.code && (
                               <>
@@ -539,7 +565,11 @@ export function AccountPanel({
                             <Text selectable style={s.note}>
                               绑定前备份　{host.backup}
                             </Text>
-                            <ErrorText error={host.issue} />
+                            {localHost &&
+                              action(localHost.enabled ? "停用" : "启用", () =>
+                                mutate(localHost.enabled ? "disable" : "enable", { id: localHost.id }),
+                              )}
+                            {(!localHost || localHost.enabled) && <ErrorText error={host.issue} />}
                             {sensitive(
                               host.bound ? "解除本机绑定" : "取消注册",
                               "将停止本机账号连接，个人空间内的任务和配置继续保留。",
@@ -557,19 +587,13 @@ export function AccountPanel({
                               绑定给 {user.email}
                               。仅本人已验证的客户端可访问此个人空间的工程、管理团队并运行命令。绑定前自动备份。
                             </Text>
-                            <Button onPress={() => toggle(!sync)}>{sync ? "✓ " : ""}自动接收账号角色和团队</Button>
-                            {sync && (
-                              <Text style={s.note}>
-                                信任此服务器后开启。导入提示词与执行配置，保留本地同名项，不会自动运行任务。
-                              </Text>
-                            )}
                             {action("确认开启", bind, true)}
                             <Button onPress={() => configure(false)}>取消</Button>
                           </>
                         ) : (
                           <>
                             <Text style={s.note}>
-                              个人空间独立保存工程、会话和角色。退出登录可返回原本地空间。只有登录同一账号的设备可以远程访问，组织管理员和成员均无权访问。
+                              开启后，你可以在其他设备上访问本机工程、查看会话和执行任务。仅限同一账号，组织成员和管理员无法访问。关闭远程访问不影响角色和团队同步。
                             </Text>
                             <View style={s.row}>
                               <Button onPress={close}>暂不开启</Button>
@@ -581,28 +605,29 @@ export function AccountPanel({
                         )}
                       </View>
                     )}
-                    {user.hosts.map((h) => (
-                      <View key={h.id} style={s.box}>
-                        <View style={s.row}>
-                          <Text style={[s.title, { flex: 1 }]}>{h.name}</Text>
-                          <Text style={s.step}>{!h.enabled ? "停用" : h.online ? "在线" : "离线"}</Text>
+                    {user.hosts
+                      .filter((h) => h.id !== localHost?.id)
+                      .map((h) => (
+                        <View key={h.id} style={s.box}>
+                          <View style={s.row}>
+                            <Text style={[s.title, { flex: 1 }]}>{h.name}</Text>
+                            <Text style={s.step}>{!h.enabled ? "停用" : h.online ? "在线" : "离线"}</Text>
+                          </View>
+                          <Text style={s.note}>仅本人 · 个人空间</Text>
+                          <View style={s.row}>
+                            {action(h.enabled ? "停用" : "启用", () =>
+                              mutate(h.enabled ? "disable" : "enable", { id: h.id }),
+                            )}
+                            {sensitive(
+                              "解绑",
+                              "解绑 " + h.name + " 后需在主机上重新注册。工程和任务会保留。",
+                              async () => {
+                                await mutate("remove", { id: h.id });
+                              },
+                            )}
+                          </View>
                         </View>
-                        <Text style={s.note}>仅本人 · 个人空间</Text>
-                        <View style={s.row}>
-                          {action(h.enabled ? "停用" : "启用", () =>
-                            mutate(h.enabled ? "disable" : "enable", { id: h.id }),
-                          )}
-                          {sensitive(
-                            "解绑",
-                            "解绑 " + h.name + " 后需在主机上重新注册。工程和任务会保留。",
-                            async () => {
-                              await mutate("remove", { id: h.id });
-                              if (host?.id === h.id) await hostOp({ op: "unlink" });
-                            },
-                          )}
-                        </View>
-                      </View>
-                    ))}
+                      ))}
                     <View style={s.box}>
                       <Text style={s.title}>绑定无界面主机</Text>
                       <Field
@@ -617,7 +642,7 @@ export function AccountPanel({
                       {pending && (
                         <>
                           <Text style={s.note}>
-                            {pending.name} · 指纹 {pending.fingerprint} · {pending.sync ? "同步配置" : "不同步配置"}
+                            {pending.name} · 指纹 {pending.fingerprint}
                             。请与主机终端核对。
                           </Text>
                           {action("确认绑定", () => approve(code, pending.id), true)}
@@ -654,28 +679,10 @@ export function AccountPanel({
                     <Text style={s.note}>角色　{user.catalog.roles.map((r) => r.name).join("、") || "暂无"}</Text>
                     <Text style={s.note}>团队　{user.catalog.rosters.map((r) => r.name).join("、") || "暂无"}</Text>
                     <Text style={s.note}>
-                      选择同步的主机会自动接收。仅上传你确认的配置，包括提示词和能力引用。请先检查文本中是否包含密钥。
+                      登录后，个人空间中保存的角色和常驻团队自动同步到同一账号的其他桌面端，无需开启远程访问。组织配置直接引用。仅同步配置和能力引用，工程、会话、工具和凭据保留在本机。请勿在提示词中填写密钥。
                     </Text>
-                    {host?.bound && (
-                      <Text style={s.note}>
-                        本机自动接收　
-                        {host.sync
-                          ? "已开启 · " + (host.synced === undefined ? "等待同步" : "版本 " + host.synced)
-                          : "已关闭"}
-                      </Text>
-                    )}
-                    {host?.bound &&
-                      host.email === user.email &&
-                      host.server === session.server &&
-                      sensitive(
-                        host.sync ? "暂停自动接收" : "开启自动接收",
-                        host.sync
-                          ? "已同步的配置保留在本机。"
-                          : "信任此账号服务的角色和团队指令。系统会在开启前备份，保留已编辑的本地配置。",
-                        async () => {
-                          await hostOp({ op: "sync", enabled: !host.sync });
-                        },
-                      )}
+                    <ErrorText error={fleet.syncIssue} />
+                    <Text style={s.note}>升级前仅保存在本机的配置可预览后手动合并。</Text>
                     {local &&
                       action("预览上传当前个人空间配置", async () => {
                         const { roles, rosters, references } = await local.call("team.library", {});
@@ -692,7 +699,7 @@ export function AccountPanel({
                         </Text>
                         {sensitive(
                           "合并到个人空间",
-                          "同 ID 的账号配置将更新，其他配置保留。已开启同步的主机会接收更新。",
+                          "同 ID 的账号配置将更新，其他配置保留。同一账号的其他桌面端会自动接收更新。",
                           async () => {
                             const combine = <T extends { id: string }>(a: T[], b: T[]) =>
                               Array.from(new Map([...a, ...b].map((v) => [v.id, v])).values());

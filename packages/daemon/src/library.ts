@@ -17,7 +17,16 @@ import {
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import semver from "semver";
-import type { Catalog, Params, Release, RoleConfig, RoleLock, SourceConfig, TeamMember } from "@agentboard2/protocol";
+import type {
+  Catalog,
+  SharedCatalog,
+  Params,
+  Release,
+  RoleConfig,
+  RoleLock,
+  SourceConfig,
+  TeamMember,
+} from "@agentboard2/protocol";
 import type { Store } from "./store.js";
 import { registry, SkillHeader } from "./registry.js";
 
@@ -159,6 +168,17 @@ export function rolePrompt(home: string, lock: RoleLock) {
     .join("\n");
 }
 
+class PersonalConflict extends Error {}
+
+type PersonalProfile = {
+  conflict?: string;
+  host: string;
+  name: string;
+  revision: number;
+  config: SharedCatalog;
+  publish(config: SharedCatalog): Promise<unknown>;
+};
+
 export class LibraryService {
   constructor(
     readonly home: string,
@@ -251,6 +271,7 @@ export class LibraryService {
     const reusable = this.reusable();
     return {
       ...db,
+      ...(this.personal.getStore()?.conflict && { syncIssue: this.personal.getStore()?.conflict }),
       sources: db.sources.map((source) => ({
         ...source,
         packages: source.packages.map((pkg) => {
@@ -304,6 +325,33 @@ export class LibraryService {
     };
   }
 
+  private readonly personal = new AsyncLocalStorage<PersonalProfile>();
+  private applied?: { remote: number; local: number };
+  async withPersonal<T>(profile: PersonalProfile, invoke: () => T) {
+    // Each LibraryService is scoped to a single workspace. Do not replay a delayed reply.
+    if (this.applied && profile.revision < this.applied.remote) throw Error("账号配置已变更，请刷新");
+    if (profile.revision !== this.applied?.remote || this.db.revision !== this.applied.local) {
+      try {
+        await this.manage({
+          revision: this.db.revision,
+          change: {
+            op: "accountSync",
+            host: profile.host,
+            name: profile.name,
+            config: profile.config,
+            mirror: true,
+          },
+        });
+        this.applied = { remote: profile.revision, local: this.db.revision };
+      } catch (error) {
+        if (!(error instanceof PersonalConflict)) throw error;
+        // Keep the local library readable so the user can resolve legacy edits.
+        profile.conflict = error.message;
+      }
+    }
+    return this.personal.run(profile, invoke);
+  }
+
   async manage({
     revision,
     change: c,
@@ -313,6 +361,7 @@ export class LibraryService {
         revision: number;
         change: {
           op: "accountSync";
+          mirror?: boolean;
           host: string;
           name: string;
           config: import("@agentboard2/protocol").SharedCatalog;
@@ -323,6 +372,7 @@ export class LibraryService {
     };
     check();
     const db = structuredClone(this.db);
+    let edited: string | undefined;
     const saveRole = (input: RoleConfig) => {
       const role = { ...input, id: input.id ?? randomUUID() };
       const old = db.roles.find((r) => r.id === role.id);
@@ -372,15 +422,41 @@ export class LibraryService {
         throw Error("账号配置依赖不完整");
       db.origins ??= {};
       let changed = false;
+      if (c.mirror) {
+        // Only prune records we received from this account. Preserve unrelated local edits.
+        const live = new Set([...roles, ...rosters].map((item) => item.id));
+        const removed = (id: string) => db.origins?.[id]?.host === c.host && !live.has(id);
+        db.rosters = db.rosters.filter((t) => !removed(t.id));
+        db.roles = db.roles.filter(
+          (r) => !removed(r.id) || db.rosters.some((t) => !live.has(t.id) && t.members.some((m) => m.roleId === r.id)),
+        );
+        for (const id of Object.keys(db.origins))
+          if (removed(id)) {
+            delete db.origins[id];
+            changed = true;
+          }
+      }
       for (const item of [...roles, ...rosters]) {
         const old = [...db.roles, ...db.rosters].find((v) => v.id === item.id);
-        const incoming = { ...item, shared: false };
+        const incoming = { ...item, shared: old?.shared ?? false };
         if (
           old &&
-          isDeepStrictEqual(JSON.parse(JSON.stringify({ ...old, shared: false })), JSON.parse(JSON.stringify(incoming)))
-        )
+          isDeepStrictEqual(
+            JSON.parse(JSON.stringify({ ...old, shared: old.shared ?? false })),
+            JSON.parse(JSON.stringify(incoming)),
+          )
+        ) {
+          if (c.mirror && !db.origins[item.id]) {
+            db.origins[item.id] = { host: c.host, name: c.name };
+            changed = true;
+          }
           continue;
-        if (old && db.origins[item.id]?.host !== c.host) throw Error("本机已编辑，未覆盖 " + item.name);
+        }
+        if (old && db.origins[item.id]?.host !== c.host)
+          throw new PersonalConflict("本机已编辑，未覆盖 " + item.name + "。请在个人配置中预览并确认合并。");
+        const peers = "members" in incoming ? db.rosters : db.roles;
+        if (peers.some((p) => p.id !== item.id && p.name === item.name))
+          throw new PersonalConflict("本机已有同名配置，请改名后同步：" + item.name);
         if ("members" in incoming) saveRoster(incoming);
         else saveRole(incoming);
         db.origins[item.id] = { host: c.host, name: c.name };
@@ -507,6 +583,7 @@ export class LibraryService {
       db.history = db.history.filter((p) => p.name !== c.name);
     } else if (c.op === "role") {
       const id = saveRole(c.role);
+      edited = id;
       if (db.origins) delete db.origins[id];
     } else if (c.op === "deleteRole") {
       if (db.rosters.some((t) => t.members.some((m) => m.roleId === c.id)))
@@ -514,6 +591,7 @@ export class LibraryService {
       db.roles = db.roles.filter((r) => r.id !== c.id);
     } else if (c.op === "roster") {
       const id = saveRoster(c.roster);
+      edited = id;
       if (db.origins) delete db.origins[id];
     } else if (c.op === "deleteRoster") {
       db.rosters = db.rosters.filter((r) => r.id !== c.id);
@@ -537,6 +615,34 @@ export class LibraryService {
     } else if (c.op === "clean") this.storage(true);
     check();
     if (db.origins && (c.op === "deleteRole" || c.op === "deleteRoster")) delete db.origins[c.id];
+    const personal = this.personal.getStore();
+    if (personal && (edited || c.op === "deleteRole" || c.op === "deleteRoster")) {
+      const id = c.op === "deleteRole" || c.op === "deleteRoster" ? c.id : edited!;
+      const config = structuredClone(personal.config);
+      if (personal.conflict && [...config.roles, ...config.rosters].some((v) => v.id === id))
+        throw Error(personal.conflict);
+      const role = db.roles.find((r) => r.id === id);
+      const team = db.rosters.find((t) => t.id === id);
+      const known = [...config.roles, ...config.rosters].some((item) => item.id === id);
+      config.roles = config.roles.filter((r) => r.id !== id);
+      config.rosters = config.rosters.filter((t) => t.id !== id);
+      if (role) config.roles.push({ ...role, shared: false });
+      if (team) {
+        if (
+          team.members.some(
+            (m) => m.roleId && !m.roleId.startsWith("org:") && !config.roles.some((r) => r.id === m.roleId),
+          )
+        )
+          throw Error("团队引用了尚未同步的本机角色，请先在个人配置中确认上传");
+        config.rosters.push({ ...team, shared: false });
+      }
+      if (edited || known) {
+        await personal.publish(config);
+        check();
+        this.applied = { remote: personal.revision + 1, local: revision + 1 };
+        if (edited) (db.origins ??= {})[id] = { host: personal.host, name: personal.name };
+      }
+    }
     db.revision++;
     this.store.update((state) => {
       state.library = db;

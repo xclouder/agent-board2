@@ -21,7 +21,12 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
   const root = mkdtempSync(join(tmpdir(), "ab2-accounts-"));
   const relay = await teamRelay();
   const bootstrap = randomUUID();
-  const service = accountServer({ registration: "invite", file: join(root, "accounts.db"), bootstrap, relay: relay.url });
+  const service = accountServer({
+    registration: "invite",
+    file: join(root, "accounts.db"),
+    bootstrap,
+    relay: relay.url,
+  });
   service.listen(0, "127.0.0.1");
   await once(service, "listening");
   const address = service.address();
@@ -93,6 +98,53 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     const again = await connect(await open(second.token, first.workspace.id));
     expect((await again.call("team.library", {})).roles[0].name).toBe("my-role");
     expect((await again.call("board.get", {})).tasks[0].title).toBe("private");
+    // A second physical data directory, logged into the same account without any host enrollment.
+    const peerRoot = await connect((await start(join(root, "peer"))).connection.direct);
+    const peer = await connect(
+      await peerRoot.call("workspace.open", { server, token: second.token, workspaceId: first.workspace.id }),
+    );
+    const copy = await peer.call("team.library", {});
+    expect(copy.roles[0].persona).toBe("private");
+    expect((await peer.call("board.get", {})).tasks).toEqual([]);
+    expect((await directory(owner.token)).hosts).toHaveLength(0);
+    const updated = await peer.call("team.manage", {
+      revision: copy.revision,
+      change: { op: "role", role: { ...copy.roles[0], persona: "edited" } },
+    });
+    await expect(a.call("team.manage", { revision: 1, change: { op: "role", role: copy.roles[0] } })).rejects.toThrow(
+      "刷新",
+    );
+    expect((await a.call("team.library", {})).roles[0].persona).toBe("edited");
+    const reverted = await peer.call("team.manage", {
+      revision: updated.revision,
+      change: { op: "role", role: copy.roles[0] },
+    });
+    const team = await peer.call("team.manage", {
+      revision: reverted.revision,
+      change: {
+        op: "roster",
+        roster: {
+          name: "synced",
+          captain: { providerId: "codex" },
+          maxParallel: 1,
+          maxRepairs: 1,
+          members: [
+            {
+              roleId: copy.roles[0].id,
+              providerId: "codex",
+              title: "client",
+              instruction: "build",
+              needs: [],
+              write: false,
+            },
+          ],
+        },
+      },
+    });
+    const synced = await a.call("team.library", {});
+    expect(synced.rosters[0].name).toBe("synced");
+    await a.call("team.manage", { revision: synced.revision, change: { op: "deleteRoster", id: team.rosters[0].id } });
+    expect((await peer.call("team.library", {})).rosters).toHaveLength(0);
     const org = await call<{ id: string }>("org-create", { name: "Research" }, owner.token);
     const orgCode = await call<{ code: string }>("org-invite", org, owner.token);
     await call("org-join", orgCode, other.token);
@@ -211,7 +263,8 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
       mode: "inherit",
     };
     const catalog = { roles: [role], rosters: [] };
-    await call("publish", { revision: 0, catalog }, owner.token);
+    const revision = (await directory(owner.token)).revision;
+    await call("publish", { revision, catalog }, owner.token);
     await expect(call("publish", { revision: 0, catalog }, owner.token)).rejects.toThrow("刷新");
     const pending = await c.call("account.host", {
       op: "begin",
@@ -227,7 +280,7 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     expect(fingerprint).toBe(pending.fingerprint);
     await call("approve", { id, code }, owner.token);
     await expect(call("approve", { id, code }, owner.token)).rejects.toThrow("授权码");
-    expect(await c.call("account.host", { op: "finish" })).toMatchObject({ bound: true, synced: 1 });
+    expect(await c.call("account.host", { op: "finish" })).toMatchObject({ bound: true, synced: revision + 1 });
     expect((await c.call("team.library", {})).roles[0].name).toBe(role.name);
     expect((await c.call("account.host", { op: "sync", enabled: false })).sync).toBe(false);
     expect((await c.call("account.host", { op: "sync", enabled: true })).sync).toBe(true);

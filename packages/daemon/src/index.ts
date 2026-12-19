@@ -89,7 +89,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
   const home = resolve(options.home ?? defaultHome());
   const unlock = lockHome(home);
   let server: WebSocketServer | undefined;
-  const pool=options.workspace?undefined:new WorkspacePool(home+".workspaces",(dir,workspace)=>startDaemon({home:dir,workspace,port:0}));
+  const pool=options.workspace?undefined:new WorkspacePool(home+".workspaces",(dir,workspace)=>startDaemon({home:dir,workspace,port:0,name:options.name ?? readJson<Settings>(join(home,"settings.json"),()=>({})).name}));
   let account: AccountHost | undefined;
 
   let store: Store | undefined;
@@ -338,6 +338,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       let encryptedWrite: ((packet: ArrayBuffer) => Promise<void>) | undefined;
       let accountOwner=false;
       let references=()=>account!.references();
+      let personal: NonNullable<Awaited<ReturnType<WorkspaceAccess["redeem"]>>>["personal"] | undefined;
       let authenticating = false;
       let sessionTimer: ReturnType<typeof setTimeout> | undefined;
       const authTimer = setTimeout(() => socket.close(1008, "Authentication timed out"), 20_000);
@@ -460,7 +461,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             accountOwner=grant?.owner===true;
           } else if(!protectedRelay && options.workspace && method==="auth"){
             const session=await options.workspace.redeem(auth.token).catch(()=>undefined);
-            if(session)references=session.references;
+            if(session){references=session.references;personal=session.personal;}
             checkSession=session;
           }
           if (peer.signal.aborted) return;
@@ -628,7 +629,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
               method==="team.control" && requests["team.control"].parse(params).member?.roleId){
               const refs=await references();
               if(peer.signal.aborted)return;
-              reply=board.library.withReferences(refs,invoke);
+              if (personal && (method === "team.library" || method === "team.manage")) {
+                const profile = await personal();
+                if (peer.signal.aborted) return;
+                reply = board.library.withReferences(refs, () => board.library.withPersonal(profile,invoke));
+              } else reply=board.library.withReferences(refs,invoke);
             }else reply=invoke();
           }
           void Promise.resolve(reply).then(

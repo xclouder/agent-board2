@@ -2,6 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
+  accountCatalog,
+  type AccountDirectory,
+  type SharedCatalog,
   accountOrigin,
   accountRequest,
   personalWorkspace,
@@ -46,7 +49,25 @@ export class WorkspaceAccess {
       if (current.id !== this.owner.id || current.email !== this.owner.email) throw Error("个人空间授权失效");
     };
     await check();
-    return Object.assign(check,{references:()=>accountRequest<unknown>(this.owner.server,"references",{},ticket.token)});
+    const request = <T>(op: string, body: unknown = {}) => accountRequest<T>(this.owner.server, op, body, ticket.token);
+    return Object.assign(check, {
+      references: () => request("references"),
+      personal: async () => {
+        const { workspace, revision, catalog } = await request<AccountDirectory>("directory");
+        if (workspace.id !== this.owner.id || workspace.email !== this.owner.email) throw Error("个人空间授权失效");
+        return {
+          host:
+            "account:" +
+            createHash("sha256")
+              .update(this.owner.server + "|" + this.owner.email)
+              .digest("hex"),
+          name: this.owner.email,
+          revision,
+          config: accountCatalog.parse(catalog),
+          publish: (next: SharedCatalog) => request("publish", { revision, catalog: next }),
+        };
+      },
+    });
   }
 }
 export class WorkspacePool {

@@ -917,7 +917,7 @@ const sharedConfig = z.object({
 export type SharedCatalog = { roles: Library["roles"]; rosters: Roster[] };
 export type OrgReference = {id:string; name:string; revision:number};
 export const orgRef = (orgId:string,id:string) => "org:"+orgId+":"+id;
-export type Catalog = Library & { references?: Record<string,OrgReference>; organizationSources?: (OrgSource & {organization:OrgReference})[];  origins?: Record<string, { host: string; name: string }>; rosters: Roster[]; history: Library["releases"]; storage: { bytes: number; unused: number } };
+export type Catalog = Library & { syncIssue?:string; references?: Record<string,OrgReference>; organizationSources?: (OrgSource & {organization:OrgReference})[];  origins?: Record<string, { host: string; name: string }>; rosters: Roster[]; history: Library["releases"]; storage: { bytes: number; unused: number } };
 export const accountOrigin = z.string().max(512).refine(value=>{
   try {
     const url=new URL(value);
@@ -929,7 +929,7 @@ export const accountCatalog = z.object({
   rosters:z.array(rosterConfig.extend({id:z.string().uuid()})).max(256)
 });
 export interface AccountHostStatus {
-  bound:boolean; name:string; server?:string; email?:string; code?:string; expires?:number; backup?:string;
+  bound:boolean; name:string; publicKey?:string; server?:string; email?:string; code?:string; expires?:number; backup?:string;
   online?:boolean; sync?:boolean; issue?:string; id?:string; fingerprint?:string; synced?:number;
 }
 export interface AccountInfo { bootstrapExpiresAt?:number; service:"agentboard2"; relay:string; registration:"approval"|"bootstrap"|"open"|"invite"|"closed" }

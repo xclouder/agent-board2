@@ -61,6 +61,37 @@ export function useFleet() {
       : "local";
   const [activeKey, activate] = useState("");
   const current = activeKey === workspaceKey;
+  const [localIdentity, setLocalIdentity] = useState<{ workspace: string; key?: string; id?: string }>();
+  const localHost =
+    current && localIdentity?.workspace === workspaceKey
+      ? directory?.hosts.find((h) => h.publicKey === localIdentity.key || h.id === localIdentity.id)
+      : undefined;
+  const localClient = current ? clients.current.get("local") : undefined;
+  const [syncIssue, setSyncIssue] = useState("");
+  const pulled = useRef<{ client: BoardClient; revision: number } | undefined>(undefined);
+  useEffect(() => {
+    if (!localClient || !sessionInfo || !directory) {
+      pulled.current = undefined;
+      setSyncIssue("");
+      return;
+    }
+    if (pulled.current?.client === localClient && pulled.current.revision === directory.revision) return;
+    let live = true;
+    // Retry failed pulls on directory refresh, without reloading unchanged libraries.
+    void localClient
+      .call("team.library", {})
+      .then((result) => {
+        if (!live) return;
+        if (!result.syncIssue) pulled.current = { client: localClient, revision: directory.revision };
+        setSyncIssue(result.syncIssue ?? "");
+      })
+      .catch((e) => {
+        if (live) setSyncIssue(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [localClient, workspaceKey, directory, sessionInfo]);
   useEffect(() => {
     for (const agent of agents.current.values()) agent.stop();
     agents.current.clear();
@@ -101,7 +132,7 @@ export function useFleet() {
     ];
     if (sessionInfo && directory)
       for (const host of directory.hosts) {
-        if (!host.owner) continue;
+        if (!host.owner || host.id === localHost?.id) continue;
         const { relay } = sessionInfo;
         sources.push({
           key: "owner:" + host.id,
@@ -209,6 +240,11 @@ export function useFleet() {
           const snapshot = await client.connect();
           if (stopped || client !== next) return;
           attempt = 0;
+          if (source.key === "local" && sessionInfo) {
+            const status = await next.call("account.host", { op: "status" }).catch(() => undefined);
+            if (stopped || client !== next) return;
+            setLocalIdentity({ workspace: workspaceKey, key: status?.publicKey, id: status?.id });
+          }
           clients.current.set(source.key, next);
           const baseline = baselines.current.get(snapshot.host.id) ?? initialChats(snapshot);
           baselines.current.set(snapshot.host.id, baseline);
@@ -270,7 +306,7 @@ export function useFleet() {
       });
       void connect();
     }
-  }, [current, workspaceKey, account.ready, sessionInfo, directory]);
+  }, [current, workspaceKey, account.ready, sessionInfo, directory, localHost?.id]);
 
   useEffect(
     () => () => {
@@ -358,6 +394,8 @@ export function useFleet() {
   });
   return {
     account,
+    localHost,
+    syncIssue,
     workspaceKey,
     machines: current ? visible : [],
     conversations: current ? conversations : ({} as typeof conversations),

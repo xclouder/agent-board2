@@ -16,6 +16,7 @@ export interface RelayTransportController {
   latency: () => number | undefined;
   stop: () => Promise<void>;
   connected: () => boolean;
+  issue?: () => string | undefined;
 }
 
 export interface RelaySocketLike {
@@ -124,6 +125,7 @@ export function startRelayTransport({
   let sample: { at: number; ms: number } | undefined;
   let controlConnectionSeq = 0;
   let controlReady = false;
+  let issue: string | undefined;
 
   const stop = async (): Promise<void> => {
     stopped = true;
@@ -172,6 +174,7 @@ export function startRelayTransport({
     const markControlReady = () => {
       if (controlWs !== socket) return;
       if (controlConnected) return;
+      issue = undefined;
       controlReady = true;
       controlConnected = true;
       reconnectAttempt = 0;
@@ -198,6 +201,7 @@ export function startRelayTransport({
         if (stopped) return;
         if (controlWs !== socket) return;
         if (controlConnected) return;
+        issue = "Relay 握手超时，请确认服务地址与 WebSocket 转发";
         relayLogger.warn(
           { url, connectionId, waitedMs: CONTROL_READY_TIMEOUT_MS },
           "relay_control_ready_timeout_terminating",
@@ -264,6 +268,7 @@ export function startRelayTransport({
         { code, reason: reason?.toString?.(), url, connectionId },
         "relay_control_disconnected",
       );
+      issue ??= "Relay 连接已断开（" + code + "），正在重试";
       controlWs = null;
       controlReady = false;
       if (controlKeepaliveInterval) {
@@ -279,6 +284,9 @@ export function startRelayTransport({
 
     socket.on("error", (err) => {
       if (controlWs !== socket) return;
+      const message = err instanceof Error ? err.message : "连接失败";
+      issue = "Relay " + relayEndpoint + " · " + (/socket hang up|unexpected server response/i.test(message)
+        ? "握手失败，请检查端口是否被其他服务占用或 WebSocket 转发是否正常" : message);
       relayLogger.warn({ err, connectionId }, "relay_error");
       // close event will schedule reconnect
     });
@@ -393,6 +401,6 @@ export function startRelayTransport({
 
   connectControl();
 
-  return { stop, connected: () => controlReady,
+  return { stop, issue: () => issue, connected: () => controlReady,
     latency: () => controlReady && sample && Date.now() - sample.at < 2 * CONTROL_PING_INTERVAL_MS ? sample.ms : undefined };
 }
