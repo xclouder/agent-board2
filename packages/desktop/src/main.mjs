@@ -344,7 +344,7 @@ if (ownsInstance) void app.whenReady().then(() => {
     const check = setTimeout(() => void updates.check(), 12_000);
     app.once("will-quit", () => clearTimeout(check));
   }
-  if (!globalShortcut.register("Ctrl+Shift+I", () => {
+  const openNewTask = () => {
     const window = mainWindow() ?? createWindow();
     if (window.isMinimized()) window.restore();
     window.show();
@@ -352,7 +352,10 @@ if (ownsInstance) void app.whenReady().then(() => {
     const open = () => window.webContents.send("agentboard2:new-task");
     if (window.webContents.isLoadingMainFrame() || !window.webContents.getURL()) window.webContents.once("did-finish-load", open);
     else open();
-  })) console.warn("Ctrl+Shift+I is already registered on this host");
+  };
+  for (const shortcut of ["Ctrl+Alt+N", "Ctrl+Shift+I"]) {
+    if (!globalShortcut.register(shortcut, openNewTask)) console.warn(`${shortcut} is already registered on this host`);
+  }
   installQuickAsk(appUrl, assertRenderer);
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });

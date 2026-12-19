@@ -15,9 +15,9 @@ export function TeamHostBar({ fleet, hostKey, select }: TeamHost & { select(key:
   return (
     <View style={s.bar}>
       <View style={s.row}>
-        <Text style={s.title}>工程机</Text>
+        <Text style={s.title}>主机</Text>
         <SettingMenu
-          label="切换工程机"
+          label="切换主机"
           align="start"
           disabled={false}
           value={machine ? machine.name + (local ? " · 本机" : "") : "请选择机器"}
@@ -30,7 +30,7 @@ export function TeamHostBar({ fleet, hostKey, select }: TeamHost & { select(key:
           }}
         />
         <Text style={[s.hint, { flex: 1 }]}>
-          {offline?"机器离线，请重新连接或切换机器":local?"配置和任务保存在当前空间":"我的主机 · 使用工程机环境"}
+          {offline?"机器离线，请重新连接或切换机器":local?"配置和任务保存在当前空间":"我的主机 · 使用主机环境"}
         </Text>
       </View>
     </View>
@@ -88,7 +88,7 @@ export function SharedPicker({ fleet, hostKey, db, section, busy, save }: Import
             仅限同一账号的主机。导入到 {target?.name} 后独立使用，更新时重新导入。编辑副本会断开来源关联。
           </Text>
           <Text style={s.hint}>
-            常驻团队会同时导入或更新所引用的角色。Skill、MCP 仅传递引用，请在目标机器的能力管理中配置。
+            常驻团队会同时导入或更新所引用的角色。Skill、MCP 仅传递引用，请在目标机器的能力库中配置。
           </Text>
           {sources.length ? (
             <View style={s.row}>

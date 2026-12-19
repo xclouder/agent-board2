@@ -6,7 +6,7 @@ import type { Task, Team } from "@agentboard2/protocol";
 import { ProviderIcon } from "./ComposerIcons";
 import { palette } from "./ui";
 
-const width = 214, height = 108;
+const height = 108;
 type Point = { x: number; y: number };
 
 function curve(points: Point[]) {
@@ -19,9 +19,9 @@ function curve(points: Point[]) {
   return d;
 }
 
-function layout(needs: number[][], all: boolean) {
+function layout(needs: number[][], all: boolean, width: number, compact: boolean) {
   const graph = new dagre.graphlib.Graph().setGraph({
-    rankdir: "LR", nodesep: 20, ranksep: 80, marginx: 22, marginy: 24,
+    rankdir: "LR", nodesep: 20, ranksep: compact ? 40 : 80, marginx: compact ? 12 : 22, marginy: 24,
   });
   // A repair can be inserted after its reviewer. Follow dependencies by ID.
   const ancestors = needs.map(() => new Set<number>());
@@ -69,7 +69,8 @@ export function nodeState(team: Team["status"] | undefined, member: Team["member
   return { color: gray, label: team === "paused" ? "已暂停" : "待执行" };
 }
 
-export function TeamGraph({ members, tasks, status, open }: {
+export function TeamGraph({ members, tasks, status, open, compact = false }: {
+  compact?: boolean;
   members: Team["members"]; tasks?: Task[]; status?: Team["status"]; open?(task: Task): void;
 }) {
   const [all, setAll] = useState(false);
@@ -87,7 +88,8 @@ export function TeamGraph({ members, tasks, status, open }: {
   const detail = members[index];
   const refs = (items: number[]) => items.map(n => "T" + (n + 1)).join("、") || "无";
   const topology = JSON.stringify(members.map(m => m.needs));
-  const data = useMemo(() => layout(JSON.parse(topology), all), [topology, all]);
+  const width = compact ? 160 : 214;
+  const data = useMemo(() => layout(JSON.parse(topology), all, width, compact), [topology, all, width, compact]);
   const linked = members.map(m => tasks?.find(t => t.id === m.taskId));
   const states = members.map((m, i) => nodeState(status, m, linked[i], i === members.length - 1));
   return <View style={s.frame}>
@@ -130,7 +132,7 @@ export function TeamGraph({ members, tasks, status, open }: {
                 onFocus={() => setHover(i)} onBlur={() => setHover(undefined)}
                 accessibilityState={{ selected: selected === i }}
                 onPress={() => select(selected === i ? undefined : i)}
-                style={[s.node, { left: x - width / 2, top: y - height / 2, borderColor: focus === i ? color : color + "42" }]}>
+                style={[s.node, { width, left: x - width / 2, top: y - height / 2, borderColor: focus === i ? color : color + "42" }]}>
                 <View style={[s.bar, { backgroundColor: color }]} />
                 <View style={s.row}>
                   <Text style={s.id}>T{i + 1}</Text>
@@ -150,7 +152,7 @@ export function TeamGraph({ members, tasks, status, open }: {
         </ScrollView>
       </ScrollView>
     </View>
-    {detail && <View style={{ borderTopWidth: 1, borderColor: palette.edge, padding: 15, gap: 7 }}>
+    {detail && (!compact || selected !== undefined) && <View style={{ borderTopWidth: 1, borderColor: palette.edge, padding: 15, gap: 7 }}>
       <View style={s.row}>
         <Text style={s.id}>T{index + 1}</Text>
         <Text style={[s.title, { flex: 1 }]}>{detail.title}</Text>
@@ -175,7 +177,7 @@ const s = StyleSheet.create({
   toggle: { color: palette.accent, fontSize: 13, fontWeight: "600" },
   canvas: { backgroundColor: palette.paper, borderTopWidth: 1, borderTopColor: palette.edge },
   center: { flexGrow: 1, justifyContent: "center" },
-  node: { position: "absolute", width, height, borderRadius: 11, backgroundColor: palette.paper, borderWidth: 1,
+  node: { position: "absolute", height, borderRadius: 11, backgroundColor: palette.paper, borderWidth: 1,
     boxShadow: "0 3px 10px #1b213410",
     paddingHorizontal: 14, paddingVertical: 10, justifyContent: "space-between" },
   bar: { position: "absolute", left: -1, top: 12, bottom: 12, width: 3, borderRadius: 2 },

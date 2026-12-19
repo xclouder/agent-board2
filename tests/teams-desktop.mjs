@@ -29,7 +29,13 @@ try {
   const page = await app.firstWindow();
   page.setDefaultTimeout(15000);
   const button = name => page.getByRole("button", { name, exact: true });
-  await button("团队协作").waitFor();
+  await page.getByTestId("online-machine").first().waitFor();
+  for (const name of ["团队协作","团队管理","角色管理","能力管理","多设备互联"]) assert.equal(await button(name).count(),0);
+  async function library() {
+    await button("设置").click();
+    await button("能力库").click();
+    await button("能力源").waitFor();
+  }
   client = new BoardClient(readConnection(home).direct, {}, url => new WebSocket(url));
   await client.connect();
   await client.call("project.add", { path: checkout, name: "Teams project" });
@@ -37,6 +43,7 @@ try {
     config: { command: process.execPath, args: [resolve("tests/fixtures/" + file), ...args] } });
   await configure("quick-ask.mjs");
   await page.getByText("Teams project", { exact: true }).first().waitFor();
+  await library();
   await button("团队协作").click();
   await page.getByLabel("目标与验收要求").fill("Submit team demo");
   await button("生成协作计划").click();
@@ -83,11 +90,11 @@ try {
     await page.screenshot({path:join(process.env.AB2_PREVIEW,name+".png")});
   };
   await page.setViewportSize({width:1380,height:1040});
-  await button("能力管理").click();
+  await library();
   await button("Git 仓库").waitFor();
   const subscription = page.getByText("订阅能力源", { exact: true }).locator("..");
   await subscription.getByRole("button", { name: "本地目录", exact: true }).waitFor();
-  assert.equal(await subscription.getByRole("button", { name: /^(Codex 全局|当前工程)$/u }).count(), 0);
+  assert.equal(await subscription.getByRole("button", { name: /^(Codex 全局|当前项目)$/u }).count(), 0);
   await shot("source-subscription");
   await button("本地目录").click();
   assert.equal(await page.getByLabel("命名空间").count(),0);
@@ -101,7 +108,7 @@ try {
   await button("批准引用").click();
   await button("重新获取").waitFor();
   await shot("skills");
-  await button("角色管理").click();
+  await button("角色").click();
   await button("＋ 新建角色").click();
   await page.getByLabel("角色名称").fill("客户端开发");
   await page.getByLabel("角色提示词").fill("审查 Android 客户端性能，列出可复现的证据和修复建议。");
@@ -119,7 +126,7 @@ try {
   await button("设为共享").click();
   await button("取消共享").waitFor();
   await shot("roles");
-  await button("团队管理").click();
+  await button("团队").click();
   await button("＋ 新建常驻团队").click();
   await button("添加任务").click();
   await button("绑定角色").click();
@@ -128,26 +135,38 @@ try {
   await page.getByLabel("常驻团队名称").fill("客户端性能小组");
   await button("保存为常驻团队").click();
   await button("更新常驻配置").waitFor();
-  await button("团队管理").click();
+  await library();
+  await button("团队").click();
   await button("创建任务").waitFor();
   await button("设为共享").click();
   await button("取消共享").waitFor();
   await shot("rosters");
   await button("创建任务").click();
-  await page.getByLabel("目标与验收要求").fill("分析首页启动卡顿");
+  await page.getByLabel("目标与验收要求").waitFor();
+  await button("全局看板").click();
+  await button("新建任务").click();
+  await page.getByLabel("任务详情",{exact:true}).fill("分析首页启动卡顿");
+  await button("执行设置").click();
+  await button("选择项目").click();
+  await button("Teams project").last().click();
+  await button("团队协作").click();
+  await button("客户端性能小组 · 个人").click();
+  await button("节点 2 · 负责人汇总").waitFor();
+  await shot("create-team-task");
   await button("批准并运行").click();
   await page.getByText(/0 \/ 2 已提交/u).waitFor();
   await button("全局看板").click();
   await button("团队任务 · 分析首页启动卡顿").waitFor();
   await button("新建任务").click();
   await page.getByLabel("任务详情",{exact:true}).fill("核对启动日志中的首帧时间");
-  await page.getByLabel("任务标记（可选）").fill("首帧时间核对");
+  await page.getByLabel("任务标题（可选）").fill("首帧时间核对");
   await button("执行设置").click();
   await button("选择项目").click();
   await button("Teams project").last().click();
   await button("使用角色").click();
-  await button("选择角色").click();
-  await menu("客户端开发").click();
+  await button("客户端开发 · 个人").click();
+  await page.getByRole("heading",{name:"角色预览"}).waitFor();
+  await page.getByText("@android/trace-review",{exact:true}).first().waitFor();
   await shot("create-role-task");
   await button("加入待办").click();
   await button("首帧时间核对").waitFor();
@@ -155,7 +174,13 @@ try {
   const active = (await client.call("team.list",{})).find(t=>t.goal==="分析首页启动卡顿");
   assert.ok(active?.rosterId);
   assert.equal(active.members[0].role,"客户端开发");
-  const task = await client.call("task.get",{taskId:active.members[0].taskId});
+  const memberTask = () => client.call("task.get",{taskId:active.members[0].taskId});
+  let task = await memberTask();
+  const deadline = Date.now()+15000;
+  while (!task.task.error && !task.messages.some(m=>m.role==="assistant" && m.text.includes("客户端开发")) && Date.now()<deadline) {
+    await page.waitForTimeout(150);
+    task = await memberTask();
+  }
   assert.equal(task.task.error,undefined);
   assert.ok(task.messages.some(m=>m.role==="assistant"&&m.text.includes("客户端开发")));
   console.log("Library, role, reusable team and objective passed");
@@ -185,9 +210,11 @@ try {
   await page.evaluate(async s=>localStorage.setItem("agentboard2.account",await window.agentboard2.account("protect",JSON.stringify(s))),{token,server,relay:relay.url});
   await page.reload();
   await page.getByText("远端工程",{exact:true}).first().waitFor({timeout:35000});
-  await button("团队管理").click();
-  await button("切换工程机").click();
+  await library();
+  await button("团队").click();
+  await button("Agent 主机").click();
   await menu("工程机 B").click();
+  await button("团队").click();
   await button("从其他机器导入").click();
   await button("共享来源").click();
   await menu(snapshot.host.name).click();
@@ -198,11 +225,12 @@ try {
   assert.equal(db.roles.length,1);
   assert.equal(db.rosters[0].members[0].roleId,db.roles[0].id);
   assert.equal(db.sources.length,0);
-  await button("角色管理").click();
+  await button("角色").click();
   await page.getByText(/缺少已批准的能力 @android/u).waitFor();
   await shot("shared-role");
   await admin.call("team.start",{goal:"Submit 远端团队测试",projectId:remoteProject.id,captain:{providerId:"codex"},
     members:[{title:"远端验证",instruction:"核对",providerId:"codex",write:false,needs:[]}]});
+  await button("返回工作台").click();
   await button("全局看板").click();
   await button("团队任务 · Submit 远端团队测试").click();
   await button("查看汇总").waitFor();

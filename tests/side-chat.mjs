@@ -22,7 +22,7 @@ try {
   page = await app.firstWindow();
   page.setDefaultTimeout(12000);
   const button = name => page.getByRole("button", { name, exact: true });
-  await button("团队协作").waitFor();
+  await page.getByTestId("online-machine").first().waitFor();
   client = new BoardClient(readConnection(home).direct, {}, url => new WebSocket(url));
   await client.connect();
   const project = await client.call("project.add", { path: checkout, name: "Side project" });

@@ -4,6 +4,10 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions } from "react-native";
 import type { AntigravityChatAccount, AntigravityChatAuth, Project, ProviderAccount, ProviderAccounts, ProviderInfo } from "@agentboard2/protocol";
 import { PluginSettings, type usePanelPlugins } from "./PanelPlugins";
+import { AccountPanel } from "./AccountPanel";
+import { ComposerIcon } from "./ComposerIcons";
+import { LibraryPanel } from "./LibraryPanel";
+import { canManageTeams } from "./teamNavigation";
 import { ProjectParentSettings } from "./ProjectPicker";
 import { desktopBridge } from "./connectionStorage";
 import { setChatDiffVisible, setChatLinkPreviews, setChatLinksInApp, setChatMarkNewMessages, setChatScrollOnSend, setChatWorkspaceVisible,
@@ -111,19 +115,21 @@ export function useReleaseUpdates() {
 }
 
 const pages = [
-  { id: "providers", label: "Agents" },
-  { id: "accounts", label: "AI Provider 账号" },
-  { id: "projects", label: "项目" },
-  { id: "plugins", label: "插件管理" },
-  { id: "chat", label: "聊天" },
-  { id: "ask", label: "快速问答" },
-  { id: "voice", label: "语音输入" },
-
-  { id: "diagnostics", label: "调试与诊断" },
-  { id: "updates", label: "应用更新" },
+  { id: "providers", label: "Agents", icon: "bot", group: "执行环境" },
+  { id: "accounts", label: "AI Provider 账号", icon: "user" },
+  { id: "projects", label: "项目", icon: "folder" },
+  { id: "library", label: "能力库", icon: "branch", group: "能力与扩展" },
+  { id: "plugins", label: "插件管理", icon: "tool" },
+  { id: "chat", label: "聊天", icon: "comment", group: "使用偏好" },
+  { id: "ask", label: "快速问答", icon: "question" },
+  { id: "voice", label: "语音输入", icon: "mic" },
+  { id: "devices", label: "账号与设备", icon: "computer", group: "账号与应用" },
+  { id: "diagnostics", label: "调试与诊断", icon: "connection" },
+  { id: "updates", label: "应用更新", icon: "download" },
 ] as const;
+export type SettingsPage = typeof pages[number]["id"];
 
-export function SettingsPanel({ plugins, pluginId, fleet, close, primaryMachine, project, updates, initial = "providers" }: {
+export function SettingsPanel({ plugins, pluginId, fleet, close, server, address, newTask, primaryMachine, project, updates, initial = "providers" }: {
   fleet: Fleet;
   close(): void;
 
@@ -132,7 +138,10 @@ export function SettingsPanel({ plugins, pluginId, fleet, close, primaryMachine,
   updates: ReturnType<typeof useReleaseUpdates>;
   plugins: ReturnType<typeof usePanelPlugins>;
   pluginId?: string;
-  initial?: "providers" | "updates" | "ask" | "plugins";
+  initial?: SettingsPage;
+  server?: string;
+  address(server?: string): void;
+  newTask(): void;
 }) {
   const [section, setSection] = useState<typeof pages[number]["id"]>(initial);
   const [key, setKey] = useState(primaryMachine ?? "");
@@ -146,22 +155,55 @@ export function SettingsPanel({ plugins, pluginId, fleet, close, primaryMachine,
     if (!machine) throw new Error("请先连接运行 Agent 的机器");
     return fleet.clientFor(machine.key);
   };
-  return <Dialog title="设置" close={close} maxWidth={1020}>
-    <View style={[styles.layout, compact && { flexDirection: "column" }]}>
-      <View style={[styles.navigation, compact && styles.mobileNavigation]}>
-        {pages.filter(({ id }) => (id !== "plugins" || !!desktopBridge) && (id !== "voice" || Platform.OS === "web") && (id !== "diagnostics" || Platform.OS === "android"))
-          .map(({ id, label }) => <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: section === id }}
-          onPress={() => setSection(id)} style={[styles.navItem, section === id && styles.navSelected]}>
-          <Text style={[styles.title, section === id && { color: palette.accent }]}>{label}</Text>
-        </Pressable>)}
+  const localPage = section === "library" || section === "devices";
+  const available = pages.filter(({ id }) => (id !== "plugins" || !!desktopBridge) &&
+    (id !== "library" || Platform.OS === "web") && (id !== "voice" || Platform.OS === "web") &&
+    (id !== "diagnostics" || Platform.OS === "android"));
+  const sharedHost = ["providers", "accounts", "projects", "diagnostics", "library"].includes(section);
+  const libraryClient = machine?.status === "online" && canManageTeams(machine) && fleet.connectedClient(machine.key);
+  return <View style={[styles.layout, compact && { flexDirection: "column" }]}>
+    <View style={compact ? styles.mobileNavigation : styles.navigation}>
+      <View style={styles.brand}>
+        <ComposerIcon name="settings" color="#b7b2ff" size={22} />
+        <Text style={styles.brandText}>设置</Text>
+        {compact && <Button onPress={close}>返回工作台</Button>}
       </View>
-      <ScrollView keyboardShouldPersistTaps="handled" accessibilityLabel="设置内容"
-        style={{ flex: 1 }} contentContainerStyle={{ gap: 14, paddingBottom: 6 }}>
+      <ScrollView horizontal={compact} style={compact ? {flexGrow:0} : {flex:1}} contentContainerStyle={{gap:4}}>
+        {!compact && <Pressable accessibilityRole="button" onPress={close} style={styles.navItem}>
+          <ComposerIcon name="back" color={palette.onDark} /><Text style={styles.navText}>返回工作台</Text>
+        </Pressable>}
+        {available.map(item => <View key={item.id}>
+          {!compact && "group" in item && <Text style={styles.group}>{item.group}</Text>}
+          <Pressable accessibilityRole="button" accessibilityLabel={item.label} accessibilityState={{ selected: section === item.id }}
+            onPress={() => {
+              if (section === item.id) return;
+              address(item.id === "devices" ? fleet.account.session?.server ?? "" : undefined);
+              setSection(item.id);
+            }}
+            style={({pressed})=>[styles.navItem, (pressed || section === item.id) && styles.navSelected]}>
+            <ComposerIcon name={item.icon} color="#b7b2ff" />
+            <Text style={styles.navText}>{item.label}</Text>
+          </Pressable>
+        </View>)}
+      </ScrollView>
+    </View>
+    <View style={{flex:1, minWidth:0}}>
+      <View style={styles.topbar}>
+        <Text style={styles.hint}>工作台　›　设置</Text>
+        <Button kind="primary" label="新建任务" onPress={newTask}>＋ 新建任务</Button>
+      </View>
+      <View style={[styles.content, compact && {padding:12}]}>
         <View style={styles.row}>
           <Text accessibilityRole="header" style={styles.pageTitle}>{pages.find(({ id }) => id === section)?.label}</Text>
-          {(section === "providers" || section === "accounts" || section === "projects" || section === "diagnostics") && machine && <SettingMenu label="Agent 主机" value={machine.name}
+          {sharedHost && machine && <SettingMenu label="Agent 主机" value={machine.name}
             options={fleet.machines.map(({ key, name }) => ({ id: key, label: name }))} onSelect={setKey} />}
         </View>
+        {section === "devices" && <AccountPanel fleet={fleet} server={server ?? ""} address={address} close={close} />}
+        {section === "library" && (machine?.snapshot && libraryClient ?
+          <LibraryPanel key={machine.key} fleet={fleet} hostKey={machine.key} client={libraryClient} snapshot={machine.snapshot} />
+          : <ErrorText error="请选择在线且有权限管理能力库的个人主机" />)}
+        {!localPage && <ScrollView key={section} keyboardShouldPersistTaps="handled" accessibilityLabel="设置内容"
+          style={{flex:1}} contentContainerStyle={{gap:14,paddingBottom:24}}>
         {section === "diagnostics" ? <DiagnosticsPanel key={machine?.key} machine={machine} client={machine && fleet.connectedClient(machine.key)} version={installed} /> :
           section === "updates" ? <UpdateSettings updates={updates} /> :
           section === "plugins" ? <PluginSettings manager={plugins} initial={pluginId} /> :
@@ -174,9 +216,10 @@ export function SettingsPanel({ plugins, pluginId, fleet, close, primaryMachine,
           : section === "providers"
             ? <ProviderCatalog key={machine.key} machine={machine} client={client} />
             : <ProviderAccountsPanel key={machine.key} machine={machine} client={client} />}
-      </ScrollView>
+        </ScrollView>}
+      </View>
     </View>
-  </Dialog>;
+  </View>;
 }
 
 function ChatSettingsRow({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
@@ -534,12 +577,19 @@ function UpdateSettings({ updates }: { updates: ReturnType<typeof useReleaseUpda
 }
 
 const styles = StyleSheet.create({
-  layout: { flexDirection: "row", gap: 14, height: 650, maxHeight: "87%", minHeight: 0 },
-  navigation: { width: 178, borderRightWidth: 1, borderColor: palette.edge, gap: 4, paddingRight: 9 },
-  mobileNavigation: { width: "100%", flexDirection: "row", flexWrap: "wrap", borderRightWidth: 0, borderBottomWidth: 1, paddingBottom: 7 },
-  navItem: { paddingHorizontal: 10, paddingVertical: 9, borderRadius: 7 },
-  navSelected: { backgroundColor: palette.accentSoft },
-  pageTitle: { fontSize: 18, fontWeight: "700", color: palette.ink, flex: 1 },
+  layout: { flex:1, flexDirection:"row", backgroundColor:palette.canvas },
+  navigation: { width:226, backgroundColor:palette.dark, padding:14 },
+  mobileNavigation: { backgroundColor:palette.dark, padding:8 },
+  brand: { flexDirection:"row", alignItems:"center", gap:10, padding:10, marginBottom:8 },
+  brandText: { color:palette.onDark, fontSize:19, fontWeight:"700", flex:1 },
+  group: { fontSize:12, color:"#abb4ce", paddingHorizontal:10, marginTop:20, marginBottom:8 },
+  navItem: { flexDirection:"row", alignItems:"center", gap:10, paddingHorizontal:12, minHeight:40, borderRadius:8 },
+  navText: { color:palette.onDark, fontSize:14, fontWeight:"600" },
+  navSelected: { backgroundColor:palette.dark2 },
+  topbar: { flexDirection:"row", alignItems:"center", justifyContent:"space-between", paddingHorizontal:22,
+    minHeight:58, backgroundColor:palette.paper, borderBottomWidth:1, borderColor:palette.edge },
+  content: { width:"100%", maxWidth:1020, alignSelf:"center", padding:26, gap:18, flex:1 },
+  pageTitle: { fontSize: 24, fontWeight: "700", color: palette.ink, flex: 1 },
   accountContent: { padding: 10, borderTopWidth: 1, borderColor: palette.edge, gap: 7 },
   row: { flexDirection: "row", alignItems: "center", gap: 7 },
   actions: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 7 },

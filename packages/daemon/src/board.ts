@@ -2455,9 +2455,9 @@ export class Board {
     const { task } = this.entry(taskId);
     if (task.kind === "chat") throw new Error("此操作仅支持看板任务");
     if (this.taskWorking(task)) throw new Error("请先结束当前执行");
-    if (title === "" && task.stage !== "todo") throw new Error("请输入任务标记");
+    if (title === "" && task.stage !== "todo") throw new Error("请输入任务标题");
     if (task.roleLabel && (projectId !== undefined && projectId !== task.projectId || cwd ||
-        execution !== undefined && execution?.providerId !== task.providerId)) throw new Error("角色任务已锁定工程和执行器");
+        execution !== undefined && execution?.providerId !== task.providerId)) throw new Error("角色任务已锁定项目和执行器");
     const moving = projectId !== undefined || cwd !== undefined;
     if (task.stage !== "todo" && attachments) throw new Error("仅待办任务可修改附件");
     if (task.stage !== "todo" && (moving || execution !== undefined)) throw new Error("仅待办任务可修改执行设置");

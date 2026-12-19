@@ -1,8 +1,8 @@
-import {displayDefinition,organizationVersions} from "@agentboard2/protocol";
+import { Definitions, ModeTabs, TaskPreview, resolveMembers, type Mode } from "./TaskPreview";
+import {organizationVersions} from "@agentboard2/protocol";
 import { canManageTeams, TeamNavigation } from "./teamNavigation";
-import { SettingMenu } from "./ProviderSettings";
 import { useContext, useEffect, useRef, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { useWindowDimensions, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { effortChoice, internalTaskProjectId, type ChatAttachment, type Params, type Project, type Results, type Task } from "@agentboard2/protocol";
 import { TaskAttachments, TaskInput, useTaskAttachments } from "./TaskAttachments";
 import type { Machine } from "./useFleet";
@@ -162,18 +162,25 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
   const [projectId, setProjectId] = useState(draft?.projectId ?? project?.id ?? "");
   const navigate = useContext(TeamNavigation);
   const [catalog, setCatalog] = useState<import("@agentboard2/protocol").Catalog>();
-  const [mode, setMode] = useState("agent");
+  const [mode, setMode] = useState<Mode>("agent");
+  const [libraryError, setLibraryError] = useState("");
+  const [reload, retry] = useState(0);
+  const {width,height} = useWindowDimensions();
   const [choice, chooseMode] = useState("");
   const generation=JSON.stringify(fleet.account.directory?.organizations.map(o=>[o.id,o.revision]));
   const availableTeams = !draft && kind==="task" && canManageTeams(machine) && !!navigate;
   const custom = mode!=="agent";
+  const roster = mode==="team" ? catalog?.rosters.find(r=>r.id===choice) : undefined;
   const libraryClient = availableTeams ? fleet.connectedClient(key) : undefined;
   useEffect(()=>{
     let live=true;
     setCatalog(undefined);
-    if (libraryClient) void libraryClient.call("team.library",{}).then(data=>{if(live)setCatalog(data);}).catch(()=>{});
+    setLibraryError("");
+    if (libraryClient) void libraryClient.call("team.library",{}).then(data=>{
+      if(live) setCatalog(data);
+    }).catch(e=>{if(live)setLibraryError(String(e));});
     return ()=>{live=false;};
-  },[libraryClient,generation]);
+  },[libraryClient,generation,reload]);
   const [picking, setPicking] = useState(false);
   const projects = machine?.snapshot?.projects ?? [];
   const supportsWorkspace = machine?.snapshot?.capabilities?.taskWorkspace;
@@ -252,7 +259,19 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
   async function save(start: boolean) {
     if (!machine || !canSave || (start && !execution && !custom)) return;
     if (custom && !availableTeams) throw new Error("团队管理权限已关闭，请重新选择执行方式");
-    if (custom && (!selectedProject || path.trim() || files.items.length)) throw new Error("角色和团队任务请选择工程机上的项目，使用项目目录和纯文本描述");
+    if (custom && (!selectedProject || path.trim() || files.items.length)) throw new Error("角色和团队任务请选择主机上的项目，使用项目目录和纯文本描述");
+    if (custom && (!catalog || (mode==="role" ? !catalog.roles.some(r=>r.id===choice) : choice && !roster)))
+      throw new Error("配置不可用，请重新选择");
+    if (mode==="team" && start && roster && catalog) {
+      const team=await fleet.clientFor(key).call("team.start",{
+        projectId:selectedProject!.id,goal:body.trim(),taskTitle:title.trim()||undefined,
+        rosterId:roster.id, name:roster.name, executionPrompt:roster.executionPrompt,
+        captain:roster.captain, members:resolveMembers(catalog,roster),maxParallel:roster.maxParallel,
+        maxRepairs:roster.maxRepairs, orgVersions:organizationVersions(catalog),
+      });
+      navigate?.({machineKey:key,projectId:selectedProject!.id,id:team.id});
+      return;
+    }
     if (custom && mode==="team") {
       navigate?.({machineKey:key,projectId:selectedProject!.id,goal:body.trim(),taskTitle:title.trim(),rosterId:choice||undefined});
       return;
@@ -279,6 +298,20 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
     }
   }
 
+  useEffect(() => {
+    if (Platform.OS !== "web" || kind !== "task" || picking || confirmExit) return;
+    const submit = (event: KeyboardEvent) => {
+      if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.repeat || event.isComposing || event.defaultPrevented) return;
+      if (document.querySelectorAll('[role="dialog"]').length !== 1 || document.querySelector('[role="menu"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!canSave || (mode === "role" && !choice) || (expanded && !custom && !execution)) return;
+      void run(() => save(expanded && mode !== "team"));
+    };
+    window.addEventListener("keydown", submit, true);
+    return () => window.removeEventListener("keydown", submit, true);
+  });
+
   if (picking && machine) return <ProjectPicker machine={machine} client={fleet.connectedClient(key)}
     selected={selectedProject?.id} close={() => setPicking(false)} choose={(next) => {
       if (selectedProject?.id !== next.id) { markEdited(); setPath(""); }
@@ -286,48 +319,57 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
       setPicking(false);
     }} />;
 
-  return <Dialog title={labels[kind]} close={requestClose}>
-    <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 470, flexGrow: 0, flexShrink: 1 }} contentContainerStyle={{ gap: 12 }}>
+  const previewing=kind==="task" && expanded && availableTeams;
+  const split=previewing && width>=940;
+  const preview=previewing && <TaskPreview db={catalog} mode={mode} value={choice}
+    agent={[execution?.providerId??"自动",execution?.options?.model||"默认模型",execution?.options?.effort].filter(Boolean).join(" · ")}
+    project={path||selectedProject?.path||""}/>;
+  const invalidChoice = custom && (!catalog || (mode==="role" ? !catalog.roles.some(r=>r.id===choice) : !!choice && !roster));
+  return <Dialog title={previewing?"执行设置":labels[kind]} close={requestClose}
+    keyboardClose={kind === "task" && !draft ? () => { if (!busy && !reading) setConfirmExit(true); } : undefined}
+    maxWidth={split ? 1100 : kind === "task" ? expanded ? 720 : 600 : undefined}>
+    <View style={{flexDirection:"row",gap:18,flexShrink:1,minHeight:0}}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: previewing ? Math.max(180,height-208) : 470, flexGrow: 1, flexShrink: 1, width:split?"52%":"100%" }} contentContainerStyle={{ gap: 12 }}>
       {kind === "project" && machines}
       {kind === "task" && <>
         <View style={style.section}>
-          <Text style={style.heading}>点子</Text>
+          {!expanded && <Text style={style.heading}>记录想法</Text>}
           <TaskInput add={addFiles} disabled={busy || reading || files.pending} remaining={3 - files.items.length}
             error={unsupported ? "请更新主机 Daemon 后再保存带附件的任务" : fileError}>
             <Field label={draft ? "任务描述" : "任务详情"} value={body} onChange={(value) => { markEdited(); setBody(value); }} multiline autoFocus={!expanded} placeholder="想做什么？希望得到什么结果？" />
           </TaskInput>
           <TaskAttachments files={files} edit={editFiles} disabled={busy || reading} />
-          <Field label="任务标记（可选）" value={title} onChange={(value) => { markEdited(); setTitle(value); }} placeholder="留空将在执行时根据详情生成" />
+          <Field label="任务标题（可选）" value={title} onChange={(value) => { markEdited(); setTitle(value); }} placeholder="留空将在执行时根据详情生成" />
         </View>
         <View style={style.section}>
           <Pressable accessibilityRole="button" accessibilityLabel="执行设置" accessibilityState={{ expanded }}
             style={style.row} onPress={() => { setConfigured(true); setExpanded(!expanded); }}>
-            <Text style={style.heading}>执行设置</Text>
-            <Text numberOfLines={1} style={[style.hint, { flexShrink: 1 }]}>{expanded ? "收起 ⌃" : `${selectedProject?.name ?? "选择工程"}  ﹀`}</Text>
+            <Text style={style.heading}>{expanded?"项目与执行方式":"执行设置"}</Text>
+            <Text numberOfLines={1} style={[style.hint, { flexShrink: 1 }]}>{expanded ? "收起 ⌃" : `${selectedProject?.name ?? "选择项目"}  ﹀`}</Text>
           </Pressable>
           {expanded && <>
             <Text style={style.choiceLabel}>机器</Text>
             {draft ? <Text style={style.hint}>{machine?.name}</Text> : machines}
-            <Text style={style.choiceLabel}>工程</Text>
+            <Text style={style.choiceLabel}>项目</Text>
             {machine && <ProjectRow label="选择项目" project={selectedProject} onPress={() => setPicking(true)} />}
             {supportsWorkspace && selectedProject && <Button onPress={() => { markEdited(); setProjectId(""); setPath(""); }}>取消关联项目</Button>}
             {custom && !availableTeams && <Button onPress={()=>{setMode("agent");chooseMode("");}}>团队权限已关闭，切回单个 Agent</Button>}
-            {availableTeams && catalog && <>
+            {availableTeams && <>
               <Text style={style.choiceLabel}>执行方式</Text>
-              <ChoiceList selected={mode} options={[{id:"agent",label:"单个 Agent"},{id:"role",label:"使用角色"},{id:"team",label:"团队协作"}]}
-                onChange={id=>{setMode(id);chooseMode("");markEdited();}}/>
-              {mode==="team" && <SettingMenu label="选择团队" value={catalog.rosters.filter(r=>r.id===choice).map(r=>displayDefinition(catalog,r))[0]||"临时组队"}
-                options={[{id:"",label:"临时组队"},...catalog.rosters.map(r=>({id:r.id,label:displayDefinition(catalog,r)}))]} onSelect={chooseMode}/>}
-              {mode==="role" && <SettingMenu label="选择角色" value={catalog.roles.filter(r=>r.id===choice).map(r=>displayDefinition(catalog,r))[0]||"选择角色"}
-                disabled={!catalog.roles.length} options={catalog.roles.map(r=>({id:r.id,label:displayDefinition(catalog,r)}))} onSelect={chooseMode}/>}
-              {mode==="role"&&catalog.references?.[choice]&&catalog.roles.filter(r=>r.id===choice).map(r=><Text key={r.id} style={style.hint}>{catalog.references![choice].name} · {catalog.references![choice].commit?.slice(0,8)} · {r.providerId} · {r.manual?"手动审批":"沿用主机审批"}{"\n"}{r.persona}{"\n"}Skills：{r.skills.map(s=>s.invocation==="verify"?s.name+"（验收命令 "+s.check+"）":s.name).join("、")||"无"}　MCP：{r.mode==="inherit"?"继承执行器":r.servers.map(s=>s.alias+" ("+(s.tools.join("、")||"已授权工具")+")").join("、")||"无"}</Text>)}
-              {mode==="role" && !catalog.roles.length && <Text style={style.hint}>请先在「角色管理」新建角色。</Text>}
+              <ModeTabs mode={mode} change={id=>{
+                if (id===mode) return;
+                setMode(id); chooseMode(""); setError(undefined); markEdited();
+              }}/>
+              {!!libraryError && <><ErrorText error={libraryError}/><Button onPress={()=>retry(n=>n+1)}>重新加载能力库</Button></>}
+              {custom && !catalog && !libraryError && <Text style={style.hint}>正在读取能力库…</Text>}
+              {custom && catalog && <Definitions key={mode} db={catalog} mode={mode} value={choice}
+                choose={id=>{chooseMode(id);setError(undefined);markEdited();}}/>}
             </>}
             {machine && !custom && fields}
             {selectedProject && (!custom || !!path) && <Field label="已有 Git worktree（可选）" value={path} onChange={(value) => { markEdited(); setPath(value); }} placeholder="默认使用项目目录" />}
           </>}
         </View>
-        {!selectedProject && <Text style={style.hint}>{unassigned ? "未关联项目，启动后使用主机的默认任务目录。" : "请在执行设置中选择或新建项目。"}</Text>}
+        {!selectedProject && <Text style={style.hint}>{custom ? "角色和团队任务需要关联项目。" : unassigned ? "未关联项目，启动后使用主机的默认任务目录。" : "请在执行设置中选择或新建项目。"}</Text>}
       </>}
       {kind === "project" && machine && <>
         <Field label="项目目录" value={path} onChange={setPath} placeholder="输入所选机器上的目录路径" />
@@ -336,17 +378,23 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: draf
         <Button kind="primary" disabled={busy || !path.trim()} onPress={() => void run(() =>
           fleet.clientFor(key).call("project.add", { path, name: title.trim() || undefined }))}>添加项目</Button>
       </>}
-      <ErrorText error={error} />
+      {!split && preview}
     </ScrollView>
+    {split && <ScrollView key={mode+choice} style={{width:"46%",maxHeight:Math.max(180,height-208),backgroundColor:palette.canvas,borderRadius:12}}>
+      {preview}
+    </ScrollView>}
+    </View>
+    <ErrorText error={error} />
     {kind === "task" && <View style={style.actions}>
-      <Button kind={expanded ? "secondary" : "primary"} disabled={!canSave || custom && mode==="role" && !choice} onPress={() => void run(() => save(false))}>{custom && mode==="team" ? "配置团队计划" : draft ? "保存修改" : "加入待办"}</Button>
-      {expanded && (!custom || mode==="role") && <Button kind="primary" disabled={!canSave || (custom ? !choice : !execution)} onPress={() => void run(() => save(true))}>启动任务</Button>}
+      <Button kind={expanded ? "secondary" : "primary"} disabled={!canSave || invalidChoice || busy} onPress={() => void run(() => save(false))}>{custom && mode==="team" ? roster ? "调整计划" : "配置团队计划" : draft ? "保存修改" : "加入待办"}</Button>
+      {expanded && (mode!=="team" || roster) && <Button kind="primary" disabled={!canSave || invalidChoice || (!custom && !execution)}
+        onPress={() => void run(() => save(true))}>{roster?"批准并运行":"启动任务"}</Button>}
     </View>}
-    {confirmExit && <Dialog confirmation title="放弃新建任务？" close={() => setConfirmExit(false)}>
+    {confirmExit && <Dialog confirmation title="关闭新建任务窗口？" close={() => setConfirmExit(false)}>
       <Text style={style.confirmText}>退出后，已填写的任务内容和执行设置将丢失。</Text>
       <View style={style.actions}>
         <Button kind="primary" onPress={() => setConfirmExit(false)}>继续编辑</Button>
-        <Button onPress={close}>放弃并退出</Button>
+        <Button onPress={close}>放弃并关闭</Button>
       </View>
     </Dialog>}
   </Dialog>;

@@ -573,7 +573,7 @@ export class LibraryService {
       const deps = db.releases.filter((p) => Object.hasOwn(p.dependencies, c.name));
       if (deps.length) throw new Error("请先处理依赖此包的技能：" + deps.map((p) => p.name).join("、"));
       if ((users.length || bindings.length) && !c.force && !c.replacement)
-        throw new Error("仍有角色或工程引用：" + users.map((r) => r.name).join("、"));
+        throw new Error("仍有角色或项目引用：" + users.map((r) => r.name).join("、"));
       if (c.replacement) {
         const pkg = db.releases.find((p) => p.name === c.replacement);
         if (
@@ -738,8 +738,8 @@ export class LibraryService {
               db.bindings.some((b) => b.projectId === projectId && b.alias === s.alias && b.name === name),
           )
         )
-          throw Error("请在能力管理中批准对应组织来源的 " + name);
-        if (owner?.kind === "project" && owner.projectId !== projectId) throw new Error("仅限所属工程 " + name);
+          throw Error("请在能力库中批准对应组织来源的 " + name);
+        if (owner?.kind === "project" && owner.projectId !== projectId) throw new Error("仅限所属项目 " + name);
         const prev = lock.packages.find((p) => p.name === name);
         if (prev && prev.digest !== pkg.digest) throw new Error("版本冲突 " + name);
         if (!prev) {
@@ -775,7 +775,7 @@ export class LibraryService {
           ref.name === "$project"
             ? db.bindings.find((b) => b.projectId === projectId && b.alias === ref.alias)?.name
             : ref.name;
-        if (!name) throw new Error("工程未绑定 MCP " + ref.alias);
+        if (!name) throw new Error("项目未绑定 MCP " + ref.alias);
         const pkg = resolve(name, "latest", false, "mcp")!;
         if (pkg.native && pkg.native !== ref.alias) throw new Error("原生连接需保留原名 " + pkg.native);
         if (pkg.mcp?.enabled_tools && ref.tools.some((t) => !pkg.mcp!.enabled_tools!.includes(t)))

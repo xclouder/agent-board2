@@ -30,7 +30,7 @@ const profile = "--user-data-dir=" + join(home, "profile");
 const launch = () => _electron.launch({
   executablePath,
   args: process.env.AGENTBOARD2_TEST_DESKTOP ? [profile] : [desktop, profile],
-  env: { ...process.env, AGENTBOARD2_HOME: localHome },
+  env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, AGENTBOARD2_HOME: localHome },
   timeout: 20_000,
 });
 const wait = (locator) => locator.waitFor({ state: "visible", timeout: 12_000 });
@@ -131,16 +131,17 @@ try {
   await client.call("provider.set", {
     providerId: "cursor", config: { command: process.execPath, args: [resolve("tests/fixtures/agent.mjs"), "cursor"] },
   });
-  await wait(page.getByText("1 台在线", { exact: true }));
+  await wait(page.getByTestId("online-machine").first());
+  assert.equal(await page.getByText(/台在线$/u).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "账号与设备", exact: true }).count(), 0);
   await page.getByRole("button", { name: /全局看板/u }).click();
   const [taskFilterBox, createTaskBox] = await Promise.all([
     page.getByRole("textbox", { name: "筛选任务", exact: true }).boundingBox(),
     page.getByRole("button", { name: "新建任务", exact: true }).boundingBox(),
   ]);
   assert.ok(taskFilterBox && createTaskBox);
-  assert.equal(taskFilterBox.y, createTaskBox.y);
-  assert.equal(taskFilterBox.height, createTaskBox.height);
-  assert.ok(Math.abs(taskFilterBox.y + taskFilterBox.height / 2 - createTaskBox.y - createTaskBox.height / 2) <= 1);
+  assert.ok(createTaskBox.y + createTaskBox.height < taskFilterBox.y, "creation stays in the top bar above the board filter");
+  assert.ok(createTaskBox.height >= 32 && taskFilterBox.height >= 32);
   const addProject = page.getByRole("button", { name: "添加项目", exact: true });
   const connectMachine = page.getByRole("button", { name: "管理账号主机", exact: true });
   const settings = page.getByRole("button", { name: "设置", exact: true });
@@ -168,6 +169,13 @@ try {
   assert.ok(!(await client.call("board.get", {})).projects.some(({ id }) => id === removable.id));
   await page.getByRole("button", { name: /全局看板/u }).click();
   await settings.click();
+  assert.equal(await page.getByRole("dialog").count(),0);
+  for (const name of ["Agents","AI Provider 账号","项目","能力库","插件管理","聊天","快速问答","语音输入","账号与设备","应用更新"]) {
+    await wait(page.getByRole("button",{ name, exact:true }));
+  }
+  await page.getByRole("button",{ name:"新建任务",exact:true }).click();
+  await wait(page.getByLabel("任务详情", {exact:true}));
+  await page.getByRole("button",{ name:"关闭弹窗",exact:true }).click();
   await page.getByRole("button", { name: "项目", exact: true }).click();
   await page.getByLabel("默认项目父目录", { exact: true }).fill(home);
   await page.getByRole("button", { name: "保存目录", exact: true }).click();
@@ -180,7 +188,7 @@ try {
   ]);
   assert.equal(scrollSwitch?.x, previewSwitch?.x);
   assert.ok(previewSwitch.y > scrollSwitch.y + scrollSwitch.height);
-  await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+  await page.getByRole("button", { name: "返回工作台", exact: true }).click();
   await addProject.click();
   await page.getByLabel("项目目录", { exact: true }).fill(projectPath);
   await page.getByLabel("显示名称（可选）", { exact: true }).fill("UI Checkout");
@@ -198,10 +206,10 @@ try {
       `$keys = New-Object -ComObject WScript.Shell; if (-not $keys.AppActivate(${mainPid})) { exit 1 }; Start-Sleep -Milliseconds 220; $keys.SendKeys('^+i')`],
     { windowsHide: true });
   } else await page.getByRole("button", { name: "新建任务", exact: true }).click();
-  await wait(page.getByLabel("任务标记（可选）", { exact: true }));
+  await wait(page.getByLabel("任务标题（可选）", { exact: true }));
   const draft = page.getByLabel("任务详情", { exact: true });
   const closeDraft = page.getByRole("button", { name: "关闭弹窗", exact: true });
-  const discard = page.getByRole("button", { name: "放弃并退出", exact: true });
+  const discard = page.getByRole("button", { name: "放弃并关闭", exact: true });
   const newTask = page.getByRole("button", { name: "新建任务", exact: true });
   await closeDraft.click();
   await draft.waitFor({ state: "hidden" });
@@ -219,7 +227,7 @@ try {
   await newTask.click();
   await wait(draft);
   assert.equal(await draft.inputValue(), "");
-  await page.getByLabel("任务标记（可选）", { exact: true }).fill("Desktop workflow");
+  await page.getByLabel("任务标题（可选）", { exact: true }).fill("Desktop workflow");
   await page.getByLabel("任务详情", { exact: true }).fill("Submit the first result");
   await draft.evaluate(input => {
     const clipboardData = new DataTransfer();
@@ -579,7 +587,7 @@ try {
     await page.getByRole("button", { name: "检查更新", exact: true }).click();
     await wait(page.getByText("当前已是最新版本", { exact: true }));
   }
-  await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+  await page.getByRole("button", { name: "返回工作台", exact: true }).click();
   await page.getByRole("button", { name: /全局看板/u }).click();
 
   await closeApp(app);

@@ -43,8 +43,7 @@ export function AccountPanel({
   const [status, setStatus] = useState<RegistrationStatus>();
   const [note, setNote] = useState("");
   const [instructions, expand] = useState(false);
-  const [rejecting, reject] = useState("");
-  const [reason, setReason] = useState("");
+
   const [info, found] = useState<AccountInfo>();
   const [register, signup] = useState(false);
   const [name, setName] = useState("");
@@ -151,8 +150,6 @@ export function AccountPanel({
   }
   function reset() {
     setNote("");
-    reject("");
-    setReason("");
     setPass("");
     confirm("");
     setProof("");
@@ -262,9 +259,7 @@ export function AccountPanel({
         contentContainerStyle={[s.page, !session && { maxWidth: 660 }]}
         keyboardShouldPersistTaps="handled"
       >
-        <Text accessibilityRole="header" style={s.heading}>
-          {title}
-        </Text>
+        {title !== "多设备互联" && <Text accessibilityRole="header" style={s.heading}>{title}</Text>}
         {!session ? (
           application && !showLogin ? (
             <>
@@ -303,7 +298,7 @@ export function AccountPanel({
               <View style={s.box}>
                 <Text style={s.title}>本机使用无需登录</Text>
                 <Text style={s.note}>
-                  在「能力管理」添加本地目录或 Git 仓库即可。需要从其他设备访问本机时，再连接账号服务器。
+                  在「能力库」添加本地目录或 Git 仓库即可。需要从其他设备访问本机时，再连接账号服务器。
                 </Text>
               </View>
               <Field label="账号服务器地址" value={server} onChange={address} placeholder="https://ab.example.com" />
@@ -454,11 +449,6 @@ export function AccountPanel({
                     ["configs", "个人配置"],
                     ["organizations", "组织空间"],
                     ["devices", "登录设备"],
-                    ...(user.admin &&
-                    user.registrations &&
-                    (user.registration === "approval" || user.registrations.length)
-                      ? [["reviews", "注册审批 (" + user.registrations.length + ")"]]
-                      : []),
                   ].map(([key, label]) => (
                     <Button
                       key={key}
@@ -474,53 +464,6 @@ export function AccountPanel({
                     </Button>
                   ))}
                 </View>
-                {tab === "reviews" && user.admin && (
-                  <>
-                    <Text style={s.note}>
-                      {user.registrations?.length
-                        ? "邮箱由申请人填写，请核实身份后审批。通过后仅创建个人空间，可在 Web 后台安排加入组织。"
-                        : "暂无待审批申请"}
-                    </Text>
-                    {user.registrations?.map((r) => (
-                      <View style={s.box} key={r.id}>
-                        <Text selectable style={s.title}>
-                          {r.name} · {r.email}
-                        </Text>
-                        <Text style={s.note}>
-                          {new Date(r.created).toLocaleString()}　{r.note}
-                        </Text>
-                        {rejecting === r.id ? (
-                          <>
-                            <Field label="拒绝原因（申请人可见）" value={reason} onChange={setReason} />
-                            {action("确认拒绝", async () => {
-                              await mutate("review-registration", {
-                                id: r.id,
-                                decision: "rejected",
-                                reason: reason.trim(),
-                              });
-                              reject("");
-                            })}
-                            <Button onPress={() => reject("")}>取消</Button>
-                          </>
-                        ) : (
-                          <View style={s.row}>
-                            {sensitive("通过", "确认通过 " + r.email + " 的注册申请？", () =>
-                              mutate("review-registration", { id: r.id, decision: "approved" }),
-                            )}
-                            <Button
-                              onPress={() => {
-                                reject(r.id);
-                                setReason("");
-                              }}
-                            >
-                              拒绝
-                            </Button>
-                          </View>
-                        )}
-                      </View>
-                    ))}
-                  </>
-                )}
                 {tab === "organizations" && <OrganizationPanel key={user.workspace.id} fleet={fleet} />}
                 {tab === "hosts" && (
                   <>
@@ -585,7 +528,7 @@ export function AccountPanel({
                             <Field label="主机名称" value={hostName} onChange={rename} />
                             <Text style={s.note}>
                               绑定给 {user.email}
-                              。仅本人已验证的客户端可访问此个人空间的工程、管理团队并运行命令。绑定前自动备份。
+                              。仅本人已验证的客户端可访问此个人空间的项目、管理团队并运行命令。绑定前自动备份。
                             </Text>
                             {action("确认开启", bind, true)}
                             <Button onPress={() => configure(false)}>取消</Button>
@@ -593,7 +536,7 @@ export function AccountPanel({
                         ) : (
                           <>
                             <Text style={s.note}>
-                              开启后，你可以在其他设备上访问本机工程、查看会话和执行任务。仅限同一账号，组织成员和管理员无法访问。关闭远程访问不影响角色和团队同步。
+                              开启后，你可以在其他设备上访问本机项目、查看会话和执行任务。仅限同一账号，组织成员和管理员无法访问。关闭远程访问不影响角色和团队同步。
                             </Text>
                             <View style={s.row}>
                               <Button onPress={close}>暂不开启</Button>
@@ -620,7 +563,7 @@ export function AccountPanel({
                             )}
                             {sensitive(
                               "解绑",
-                              "解绑 " + h.name + " 后需在主机上重新注册。工程和任务会保留。",
+                              "解绑 " + h.name + " 后需在主机上重新注册。项目和任务会保留。",
                               async () => {
                                 await mutate("remove", { id: h.id });
                               },
@@ -722,7 +665,7 @@ export function AccountPanel({
   );
 }
 const s = StyleSheet.create({
-  page: { width: "100%", maxWidth: 960, alignSelf: "center", padding: 24, gap: 16 },
+  page: { width: "100%", maxWidth: 960, alignSelf: "center", padding: 2, gap: 16 },
   heading: { fontWeight: "700", fontSize: 24, color: p.ink },
   feedback: { width: "100%", maxWidth: 960, alignSelf: "center", paddingHorizontal: 24, paddingVertical: 12, gap: 8 },
   row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },

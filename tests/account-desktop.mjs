@@ -39,13 +39,14 @@ try {
   const shot = async (name) => {
     if (process.env.AB2_PREVIEW) await page.screenshot({ path: join(process.env.AB2_PREVIEW, name + ".png") });
   };
-  await button("团队协作").waitFor();
-  await button("多设备互联").click();
+  await page.getByTestId("online-machine").first().waitFor();
+  await button("设置").click();
+  await button("账号与设备").click();
   await button("连接服务器").waitFor();
-  if (await button("多设备互联").getAttribute("aria-current") !== "page" ||
-      await button("关闭弹窗").count() || await page.getByText("全局看板",{exact:true}).count() > 1)
+  if (!(await page.getByRole("heading",{name:"账号与设备",exact:true}).isVisible()) ||
+      await button("关闭弹窗").count() || await button("全局看板").count())
     throw Error("Account navigation did not replace the board");
-  await button("全局看板").click();
+  await button("返回工作台").click();
   await button("连接服务器").waitFor({state:"detached"});
   await button("管理账号主机").click();
   await fill("账号服务器地址", "http://127.0.0.1:" + server.address().port);
@@ -61,12 +62,12 @@ try {
   await fill("管理员初始化凭证", bootstrap);
   await button("授权并创建管理员").click();
   await button("组织空间").click();
-  await fill("新组织名称","客户端研发");
-  await button("创建组织").click();
-  await button("生成组织邀请码").waitFor();
+  if(await button("创建组织").count() || await button("生成组织邀请码").count())throw Error("Administration exposed in client");
   {
   const address="http://127.0.0.1:"+server.address().port;
   const {token}=await accountRequest(address,"login",{email:"damon@example.com",password,device:"fixture"});
+  await accountRequest(address,"org-create",{name:"客户端研发"},token);
+  await button("刷新").first().click();
   const initial=await accountRequest(address,"directory",{},token);
   const [org]=initial.organizations;
   await button("我的主机").click();
@@ -86,11 +87,11 @@ try {
   await button("停止同步").click();
   await button("确认").click();
   await button("同步到账号").waitFor({timeout:30000});
-  await button("能力管理").click();
+  await button("能力库").click();
   await button("取消订阅").click();
   await button("确认取消订阅").click();
   await button("确认取消订阅").waitFor({state:"detached"});
-  await button("多设备互联").click();
+  await button("账号与设备").click();
   await button("组织空间").click();
   await accountRequest(address,"org-source",{id:org.id,revision:org.revision,source:fixture.source},token);
   await button("刷新").first().click();
@@ -103,7 +104,7 @@ try {
   }
   if(await button("导入个人空间").count())throw Error("Unexpected import action");
   if(await button("关闭弹窗").count())throw Error("Account page should not be a modal");
-  await button("能力管理").click();
+  await button("能力库").click();
   await button("1 Team").click();
   await page.getByText("客户端交付组",{exact:true}).waitFor();
   await shot("source-teams");
@@ -113,14 +114,15 @@ try {
   await shot("source-roles");
   await button("1 Role").click();
   await page.getByText("客户端开发",{exact:true}).waitFor({state:"detached"});
-  await button("角色管理").click();
+  await button("角色").click();
   await button("另存为个人角色").waitFor();
   await shot("referenced-roles");
-  await button("团队管理").click();
+  await button("团队").click();
   await page.getByText("客户端交付组",{exact:true}).waitFor();
   if(await button("管理配置").count())throw Error("Organization team is editable in personal space");
-  await page.getByRole("button",{name:/全局看板/}).click();
-  await button("多设备互联").click();
+  await button("返回工作台").click();
+  await button("设置").click();
+  await button("账号与设备").click();
   await button("我的主机").click();
   await button("开启个人远程访问").waitFor();
   await shot("personal-space");
@@ -135,8 +137,9 @@ try {
   await page.getByText(/远程访问在线/).waitFor();
   await shot("host-bound");
   await page.reload();
-  await button("团队协作").waitFor();
-  await button("多设备互联").click();
+  await page.getByTestId("online-machine").first().waitFor();
+  await button("设置").click();
+  await button("账号与设备").click();
   await button("停用").waitFor();
   await button("解除本机绑定").click();
   await button("确认").click();
@@ -175,19 +178,18 @@ try {
   await button("刷新").click();
   await button("暂不开启").click();
   await page.getByText("远端工程", { exact: true }).first().waitFor();
-  await button("多设备互联").click();
+  await button("设置").click();
+  await button("账号与设备").click();
   console.log("Headless host registration and account discovery passed");
   const url = "http://127.0.0.1:" + server.address().port;
   const applicant = {email:"denied@example.com",name:"Test",device:"test",password};
   const {receipt} = await accountRequest(url,"apply",applicant);
   await button("刷新").click();
-  await button("注册审批 (1)").click();
-  await button("拒绝").click();
-  await fill("拒绝原因（申请人可见）","请补充说明");
-  await button("确认拒绝").click();
-  await button("注册审批 (0)").waitFor();
-  if ((await accountRequest(url,"registration-status",{receipt})).reason !== "请补充说明") throw Error("Missing reason");
   const {token} = await accountRequest(url,"login",{email:"damon@example.com",password,device:"review"});
+  if(await page.getByRole("button",{name:/注册审批/}).count())throw Error("Registration review exposed in client");
+  const pending=await accountRequest(url,"directory",{},token);
+  await accountRequest(url,"review-registration",{id:pending.registrations[0].id,decision:"rejected",reason:"请补充说明"},token);
+  if ((await accountRequest(url,"registration-status",{receipt})).reason !== "请补充说明") throw Error("Missing reason");
   await button("切换账号").click();
   await button("连接服务器").click();
   await button("注册新账号").click();
@@ -199,8 +201,9 @@ try {
   await button("检查审批状态").click();
   await page.getByText("申请仍在等待管理员处理").waitFor();
   await page.reload();
-  await button("团队协作").waitFor();
-  await button("多设备互联").click();
+  await page.getByTestId("online-machine").first().waitFor();
+  await button("设置").click();
+  await button("账号与设备").click();
   await button("检查审批状态").waitFor();
   const {registrations} = await accountRequest(url,"directory",{},token);
   await accountRequest(url,"review-registration",{id:registrations[0].id,decision:"approved"},token);

@@ -517,7 +517,7 @@ export function registry(home: string, input: SourceConfig, project?: string): R
   const source = { ...input, id: input.id ?? randomUUID() };
   if (source.kind === "git") return new GitRegistry(source, join(home, "repositories", source.id));
   if (source.kind === "local") return new DirectoryRegistry(source, source.location);
-  if (source.kind === "project" && !project) throw new Error("请选择工程");
+  if (source.kind === "project" && !project) throw new Error("请选择项目");
   const base = project || homedir();
 
   const codex = project ? join(project, ".codex") : resolve(process.env.CODEX_HOME || join(base, ".codex"));
@@ -530,7 +530,7 @@ export function registry(home: string, input: SourceConfig, project?: string): R
         const config = existsSync(path) ? parse(String(await readFile(path))) : {};
         if (Object.hasOwn(config, "namespace") || Object.hasOwn(config, "scope")) {
           const scope = declaredScope(config.namespace ?? config.scope, "agentboard.yaml");
-          if (source.scope && source.scope !== scope) throw Error("工程命名空间已变化，请检查原订阅");
+          if (source.scope && source.scope !== scope) throw Error("项目命名空间已变化，请检查原订阅");
           source.scope = scope;
           scopeOrigin = "manifest";
         } else if (!source.scope)

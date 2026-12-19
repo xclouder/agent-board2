@@ -18,14 +18,14 @@ const size = (n: number) =>
   n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(2) + " MiB";
 const invocationLabels = { auto: "按需使用", first: "默认调用", verify: "强制验收" };
 const subscriptionKinds = ["local", "git"] as const;
-const kinds = { local: "本地目录", git: "Git 仓库", codex: "Codex 全局", project: "当前工程" };
+const kinds = { local: "本地目录", git: "Git 仓库", codex: "Codex 全局", project: "当前项目" };
 const modes = { inherit: "继承执行器", only: "仅指定服务", extend: "继承并添加" };
 const owners = (db: Catalog, name: string) =>
   db.roles.filter((r) => [...r.skills, ...r.servers].some((v) => v.name === name));
 const identity = (pkg: Artifact) => pkg.version + " · " + pkg.digest.slice(0, 8);
 
-export function LibraryPanel(props: Props) {
-  const { client, snapshot, section } = props;
+export function LibraryPanel(props: Omit<Props, "section">) {
+  const { client, snapshot } = props;
   const [db, set] = useState<Catalog>();
   const [busy, wait] = useState(false);
   const [error, fail] = useState("");
@@ -62,20 +62,32 @@ export function LibraryPanel(props: Props) {
     // Keep the original revision while editing so a concurrent save cannot be overwritten.
     if (!role) void run();
   }, [client, generation, !!role]);
-  const args = { ...props, db: db!, busy, projectId, save: run };
-  const title = section === "roles" ? "角色管理" : section === "rosters" ? "团队管理" : "能力管理";
+  const section = tab === "roles" || tab === "rosters" ? tab : "library";
+  const args = { ...props, section, db: db!, busy, projectId, save: run };
   return (
     <ScrollView style={{ flex: 1, backgroundColor: p.canvas }} contentContainerStyle={s.page}>
+      <Text style={s.hint}>从 Git 或本地目录获取团队、角色、技能和 MCP。工具授权保留在所选主机。</Text>
+      {db && <View style={s.row}>
+        {([
+          ["sources", "能力源", db.sources.length],
+          ["rosters", "团队", db.rosters.length],
+          ["roles", "角色", db.roles.length],
+          ["skill", "Skills", db.releases.filter(p=>p.kind==="skill").length],
+          ["mcp", "MCP 服务", db.releases.filter(p=>p.kind==="mcp").length],
+        ] as const).map(([id,label,count]) =>
+          <Button key={id} label={label} disabled={busy || !!role} kind={tab===id?"primary":"secondary"}
+            onPress={()=>{select(id);fail("");search("");filter("all");}}>{label}　{count}</Button>)}
+      </View>}
       {section !== "library" && props.hostKey === "local" && props.fleet.account.session &&
         <Text style={s.hint}>个人角色和常驻团队保存后会同步至同一账号的其他桌面端。请勿在配置中填写密钥。</Text>}
       {props.fleet.syncIssue && <ErrorText error={"个人配置同步失败 · " + props.fleet.syncIssue} />}
       <View style={s.row}>
-        <Text style={[s.heading, s.flex]}>{title}</Text>
+        <Button kind="ghost" onPress={() => navigate?.({machineKey:props.hostKey, projectId})}>团队协作</Button>
         <SettingMenu
-          label="当前工程"
+          label="当前项目"
           options={snapshot.projects.map((v) => ({ id: v.id, label: v.name }))}
           disabled={!snapshot.projects.length}
-          value={snapshot.projects.find((v) => v.id === projectId)?.name || "未选择工程"}
+          value={snapshot.projects.find((v) => v.id === projectId)?.name || "未选择项目"}
           onSelect={project}
         />
         <Button disabled={busy} onPress={() => run()}>
@@ -103,7 +115,7 @@ export function LibraryPanel(props: Props) {
           </Button>
         )}
         {section === "rosters" && (
-          <Button kind="primary" onPress={() => navigate?.({ projectId, manage: true })}>
+          <Button kind="primary" onPress={() => navigate?.({ machineKey: props.hostKey, projectId, manage: true })}>
             ＋ 新建常驻团队
           </Button>
         )}
@@ -188,7 +200,7 @@ export function LibraryPanel(props: Props) {
                     {db.rosters.filter((t) => t.members.some((m) => m.roleId === r.id)).length} 个常驻团队
                   </Text>
                   {!snapshot.providers.some((provider) => provider.enabled && provider.id === r.providerId) && (
-                    <ErrorText error={"工程机未启用执行器 " + r.providerId} />
+                    <ErrorText error={"主机未启用执行器 " + r.providerId} />
                   )}
                   <Health client={client} role={r} projectId={projectId} revision={db.revision} />
                 </View>
@@ -222,10 +234,10 @@ export function LibraryPanel(props: Props) {
                       >
                         {t.shared ? "取消共享" : "设为共享"}
                       </Button>
-                      <Button onPress={() => navigate?.({ projectId, manage: true, rosterId: t.id })}>管理配置</Button>
+                      <Button onPress={() => navigate?.({ machineKey: props.hostKey, projectId, manage: true, rosterId: t.id })}>管理配置</Button>
                     </>
                   )}
-                  <Button kind="primary" onPress={() => navigate?.({ projectId, rosterId: t.id })}>
+                  <Button kind="primary" onPress={() => navigate?.({ machineKey: props.hostKey, projectId, rosterId: t.id })}>
                     创建任务
                   </Button>
                 </View>
@@ -250,25 +262,6 @@ export function LibraryPanel(props: Props) {
           </>
         ) : (
           <>
-            <View style={s.row}>
-              {[
-                ["sources", "能力源", db.sources.length],
-                ["skill", "Skills", db.releases.filter((p) => p.kind === "skill").length],
-                ["mcp", "MCP 服务", db.releases.filter((p) => p.kind === "mcp").length],
-              ].map(([id, label, count]) => (
-                <Button
-                  key={id}
-                  label={String(label)}
-                  kind={tab === id ? "primary" : "secondary"}
-                  onPress={() => {
-                    select(String(id));
-                    fail("");
-                  }}
-                >
-                  {label}　{count}
-                </Button>
-              ))}
-            </View>
             {tab === "sources" ? (
               <Sources {...args} select={select} />
             ) : (
@@ -364,8 +357,8 @@ function Sources({ hostKey, fleet, db, busy, save, select }: Editor & { select(v
           </Text>
           <Text style={s.hint}>
             {kind === "git"
-              ? "支持 SSH、HTTPS 和工程机 Git。角色和团队从 roles/*.json、teams/*.json 读取。登录后远程仓库地址和分支会同步到个人账号。使用工程机的 Git 凭据，地址中请勿包含令牌。"
-              : "请填写工程机路径。递归发现 SKILL.md、mcp.yaml 和 mcp.json，不修改原目录。"}
+              ? "支持 SSH、HTTPS 和主机 Git。角色和团队从 roles/*.json、teams/*.json 读取。登录后远程仓库地址和分支会同步到个人账号。使用主机的 Git 凭据，地址中请勿包含令牌。"
+              : "请填写主机路径。递归发现 SKILL.md、mcp.yaml 和 mcp.json，不修改原目录。"}
           </Text>
           <View style={s.row}>
             {hostKey === "local" && desktopBridge && kind === "local" && (
@@ -635,8 +628,8 @@ function Bindings({ db, projectId, save }: Editor) {
   const choices = db.releases.filter((r) => r.kind === "mcp" && !r.deprecated);
   return (
     <View style={s.card}>
-      <Text style={s.title}>工程连接映射</Text>
-      <Text style={s.hint}>角色可以按别名匹配当前工程的连接。原生 MCP 需要使用原服务名。</Text>
+      <Text style={s.title}>项目连接映射</Text>
+      <Text style={s.hint}>角色可以按别名匹配当前项目的连接。原生 MCP 需要使用原服务名。</Text>
       {db.bindings
         .filter((b) => b.projectId === projectId)
         .map((b) => (
@@ -833,7 +826,7 @@ function RoleEditor({
                     onChange={(check) => patch({ check })}
                   />
                   <Text style={s.hint}>
-                    每次提交单独批准后在主机工程目录执行，限时 10 分钟。退出码须为 0。不要在共享配置中填写密钥。
+                    每次提交单独批准后在主机项目目录执行，限时 10 分钟。退出码须为 0。不要在共享配置中填写密钥。
                   </Text>
                 </>
               )}
@@ -931,7 +924,7 @@ function RoleEditor({
 }
 
 const s = StyleSheet.create({
-  page: { width: "100%", maxWidth: 960, alignSelf: "center", padding: 24, gap: 16 },
+  page: { width: "100%", maxWidth: 960, alignSelf: "center", padding: 2, gap: 16 },
   row: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 },
   flex: { flex: 1, minWidth: 120 },
   heading: { fontWeight: "700", fontSize: 24, color: p.ink },

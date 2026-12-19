@@ -161,7 +161,8 @@ try {
   await adb(["reverse", "--no-rebind", "tcp:" + fixture.port, "tcp:" + fixture.port]);
   forwarded = true;
   await openApp();
-  await tap("多设备互联");
+  await openProjects();
+  await tap("管理账号主机");
   await fill("账号服务器地址",fixture.server);
   await tap("连接服务器");
   await fill("邮箱",fixture.email);
@@ -206,7 +207,7 @@ try {
 
   await tap("会话与任务");
   await tap("新建任务");
-  await fill("任务标记（可选）", taskTitle);
+  await fill("任务标题（可选）", taskTitle);
   await fill("任务详情", `Run only this PowerShell command and submit for review: Set-Content android-relay-check.txt ${marker}`);
   await tap("加入待办");
   const queued = await until(async () =>

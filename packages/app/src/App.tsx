@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { BackHandler, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions, type PressableProps } from "react-native";
+import { BackHandler, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View, useWindowDimensions, type PressableProps } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { internalTaskProjectId, type Project, type Task } from "@agentboard2/protocol";
 import { ChatWorkspace } from "./ChatWorkspace";
@@ -9,13 +9,11 @@ import { BackgroundDictationStatus } from "./DesktopDictation";
 import { BoardForm, useTaskExecution, type FormName } from "./forms";
 import { TaskAttachments, useTaskAttachments } from "./TaskAttachments";
 import { PluginPanel, usePanelPlugins } from "./PanelPlugins";
-import { AccountPanel } from "./AccountPanel";
 import { TeamHostBar } from "./TeamSharing";
 import { canManageTeams, TeamNavigation, type TeamTarget } from "./teamNavigation";
-import { LibraryPanel } from "./LibraryPanel";
 import { TeamPanel } from "./TeamPanel";
 import { ProjectDrawer } from "./ProjectDrawer";
-import { SettingsPanel, useReleaseUpdates } from "./SettingsPanel";
+import { SettingsPanel, type SettingsPage, useReleaseUpdates } from "./SettingsPanel";
 import { useAndroidAsk } from "./QuickAskTriggers";
 import { QuickAskDialog, QuickAskSettings } from "./QuickAsk";
 import { SidebarAction } from "./SidebarAction";
@@ -96,7 +94,6 @@ function Workspace(){
 function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
   fleet:Fleet; accountServer?:string; setAccountServer(server?:string):void;
 }){
-  const showAccount = accountServer !== undefined;
   const plugins=usePanelPlugins(fleet);
   const [teamTarget, setTeamTarget] = useState<TeamTarget>();
   const [panelKey, setPanelKey] = useState<string>();
@@ -104,7 +101,6 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
   const [teamKey, setTeamKey] = useState("local");
   const teamHost = fleet.machines.find(m => m.key === teamKey);
   const teamClient = teamHost?.status === "online" && canManageTeams(teamHost) ? fleet.connectedClient(teamKey) : undefined;
-  const library = ["library","roles","rosters"].includes(panelKey ?? "");
   const showTeams = panelKey === "teams";
   const teamUI = Platform.OS === "web" && fleet.machines.some(m => m.status === "online");
   const { width } = useWindowDimensions();
@@ -114,7 +110,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
   const [historyBrowserOpen, setHistoryBrowserOpen] = useState(false);
   const [column, setColumn] = useState<TaskDisplayStage>("todo");
   const [scope, setScope] = useState<Scope>();
-  const [startupProject, setStartupProject] = useState(() => showAccount ? undefined : readStartupProject());
+  const [startupProject, setStartupProject] = useState(() => accountServer !== undefined ? undefined : readStartupProject());
   const startupRestoreCancelled = useRef(false);
   const cancelStartupRestore = useCallback(() => {
     startupRestoreCancelled.current = true;
@@ -138,7 +134,11 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
   const [form, setForm] = useState<FormName>();
 
   const [asking, setAsking] = useState(false);
-  const [settings, setSettings] = useState<"providers" | "updates" | "ask" | "plugins">();
+  const [settings, setSettings] = useState<SettingsPage | undefined>(accountServer !== undefined ? "devices" : undefined);
+  function closeSettings() {
+    setSettings(undefined);
+    setAccountServer(undefined);
+  }
   const [filter, setFilter] = useState("");
   const updates = useReleaseUpdates();
   const openAsk = useCallback(() => {
@@ -157,20 +157,20 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
   }, [startupProject, cancelStartupRestore]);
   useEffect(() => desktopBridge?.onNewTask(() => {
     cancelStartupRestore();
-    setSettings(undefined);
     setShowProjects(false);
     setForm("task");
   }), [cancelStartupRestore]);
   useEffect(() => {
-    if (Platform.OS !== "android" || (!scope && !showAccount) || form || settings || showProjects) return;
+    if (Platform.OS !== "android" || (!scope && !settings) || form || showProjects) return;
     const back = BackHandler.addEventListener("hardwareBackPress", () => {
       if (Keyboard.isVisible()) Keyboard.dismiss();
+      else if (settings) closeSettings();
       else if (selection) setSelection(undefined);
       else changeScope();
       return true;
     });
     return () => back.remove();
-  }, [scope, showAccount, selection, form, settings, showProjects]);
+  }, [scope, selection, form, settings, showProjects]);
   const startupSnapshot = fleet.machines.find(({ key }) => key === startupProject?.machine)?.snapshot;
   useEffect(() => {
     if (!startupProject || !startupSnapshot || startupRestoreCancelled.current) return;
@@ -196,12 +196,16 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
       const key = `${machine.key}/${project.id}`;
       return key === currentProjectKey || retainedProjects.has(key) ? [{ key, machine, project }] : [];
     })) : scopedMachine && scopedProject && currentProjectKey ? [{ key: currentProjectKey, machine: scopedMachine, project: scopedProject }] : [];
-  const connectedCount = fleet.machines.filter(({ status }) => status === "online").length;
-  const cards = useMemo(() => fleet.machines.flatMap((machine) => {
-    if (scope && scope.machine !== machine.key) return [];
+  const taskIndex = useMemo(() => fleet.machines.map(machine => {
     const all = machine.snapshot?.tasks ?? [];
     const main = teamUI && canManageTeams(machine) && machine.snapshot?.teamTasks;
     const visible = main ? [...main,...all.filter(t=>!t.teamNode && !main.some(m=>m.teamId===t.teamId))] : all;
+    const counts = new Map<string, number>();
+    for (const task of visible) counts.set(task.projectId, (counts.get(task.projectId) ?? 0) + 1);
+    return { machine, visible, counts };
+  }), [fleet.machines, teamUI]);
+  const cards = useMemo(() => taskIndex.flatMap(({machine, visible}) => {
+    if (scope && scope.machine !== machine.key) return [];
     return visible.flatMap((task) => {
       if (scope?.project && scope.project !== task.projectId) return [];
       const project = machine.snapshot?.projects.find((item) => item.id === task.projectId);
@@ -209,7 +213,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
         .filter(Boolean).join(" ").toLowerCase();
       return searchable.includes(filter.trim().toLowerCase()) ? [{ task, machine, project }] : [];
     });
-  }).sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt)), [fleet.machines, scope, filter, teamUI]);
+  }).sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt)), [taskIndex, scope, filter]);
   const cardsByColumn = useMemo(() => {
     const columns: Record<TaskDisplayStage, Card[]> = { todo: [], running: [], waiting: [], review: [], done: [] };
     for (const card of cards) columns[taskDisplayStage(card.task)].push(card);
@@ -218,7 +222,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
 
   function changeScope(next?: Scope, taskId?: string) {
     cancelStartupRestore();
-    setAccountServer(undefined);
+    closeSettings();
     setPanelKey(undefined);
     saveStartupProject(next);
     setScope(next);
@@ -229,10 +233,8 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
   }
 
   function openAccount() {
-    if (!showAccount) {
-      changeScope();
-      setAccountServer(fleet.account.session?.server ?? "");
-    }
+    setAccountServer(fleet.account.session?.server ?? "");
+    setSettings("devices");
     setShowProjects(false);
   }
 
@@ -257,25 +259,10 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
         <Text style={styles.brandName}>AgentBoard2</Text>
         {compact && <SidebarAction icon="close" label="关闭侧边栏" onPress={() => setShowProjects(false)} />}
       </View>
-      <Pressable accessibilityRole="button" accessibilityLabel="多设备互联" accessibilityState={{selected:showAccount}}
-        {...(Platform.OS === "web" && showAccount ? { "aria-current": "page" } : {})}
-        style={[styles.navItem, showAccount && styles.navCurrent]} onPress={openAccount}>
-        <ComposerIcon name="user" color="#b7b2ff"/><Text numberOfLines={1} style={styles.navText}>{fleet.account.directory ? fleet.account.directory.name+" · 个人空间" : "多设备互联"}</Text>
-      </Pressable>
       <Pressable accessibilityRole="button" onPress={() => changeScope()}
-        style={[styles.navItem, !showAccount && !scope && !selectedPanel && !library && !showTeams && styles.navCurrent]}>
+        style={[styles.navItem, !scope && !selectedPanel && !showTeams && styles.navCurrent]}>
         <ComposerIcon name="board" color="#b7b2ff" /><Text style={styles.navText}>全局看板</Text>
       </Pressable>
-      {teamUI && <Pressable accessibilityRole="button" accessibilityState={{ selected: showTeams }}
-        style={[styles.navItem, showTeams && styles.navCurrent]}
-        onPress={() => { if(scope) setTeamKey(scope.machine); changeScope(); setTeamTarget(undefined); setPanelKey("teams"); }}>
-        <ComposerIcon name="board" color="#b7b2ff" /><Text style={styles.navText}>团队协作</Text>
-      </Pressable>}
-      {teamUI && ([["rosters","团队管理","fork"],["roles","角色管理","user"],["library","能力管理","tool"]] as const).map(([key,label,icon]) =>
-        <Pressable key={key} accessibilityRole="button" accessibilityState={{selected:panelKey===key}}
-          onPress={()=>{if(scope) setTeamKey(scope.machine);changeScope();setPanelKey(key);}} style={[styles.navItem,panelKey===key&&styles.navCurrent]}>
-          <ComposerIcon name={icon} color="#b7b2ff"/><Text style={styles.navText}>{label}</Text>
-        </Pressable>)}
       {!!plugins.panels.length && <ScrollView style={{ maxHeight: "25%", flexGrow: 0 }}>
         {plugins.panels.map(panel => <Pressable key={panel.key} accessibilityRole="button"
           accessibilityState={{ selected: selectedPanel?.key === panel.key }}
@@ -293,22 +280,23 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
         </View>
       </View>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 6, paddingBottom: 12 }}>
-        {fleet.machines.map((machine) => <View key={machine.key}>
+        {taskIndex.map(({machine, counts}) => <View key={machine.key}>
           <Pressable accessibilityRole="button" accessibilityLabel={`机器 ${machine.name}`}
             style={[styles.navItem, scope?.machine === machine.key && !scope.project && styles.navCurrent]}
             onPress={() => changeScope({ machine: machine.key })}>
-            <View style={[styles.dot, { backgroundColor: machine.status === "online" ? "#6dd9a8" : "#7d879e" }]} />
+            <View testID={machine.status === "online" ? "online-machine" : undefined}
+              style={[styles.dot, { backgroundColor: machine.status === "online" ? "#6dd9a8" : "#7d879e" }]} />
             <Text numberOfLines={1} style={[styles.navText, { flex: 1 }]}>{machine.name}</Text>
             {machine.status !== "online" && <Text style={styles.offline}>{machine.status === "connecting" ? "连接中" : "离线"}</Text>}
           </Pressable>
           {machine.error && <Text numberOfLines={2} style={styles.machineError}>{machine.error}</Text>}
-          {machine.updateRequired === "client" && <Button onPress={() => setSettings("updates")}>检查客户端更新</Button>}
+          {machine.updateRequired === "client" && <Button onPress={() => {setShowProjects(false);setSettings("updates");}}>检查客户端更新</Button>}
           {machine.snapshot?.chats?.some((chat) => chat.kind === "chat" && chat.projectId === internalTaskProjectId) &&
             <Pressable accessibilityRole="button" style={styles.navItem}
               onPress={() => changeScope({ machine: machine.key, project: internalTaskProjectId })}>
               <Text style={styles.navText}>未关联项目的会话</Text>
             </Pressable>}
-          {machine.snapshot?.projects.map((project) => <SidebarProject key={project.id} project={project}
+          {machine.snapshot?.projects.map((project) => <SidebarProject key={project.id} project={project} count={counts.get(project.id) ?? 0}
             selected={scope?.machine === machine.key && scope.project === project.id}
             open={() => changeScope({ machine: machine.key, project: project.id })}
             remove={machine.status === "online" && machine.snapshot?.capabilities?.projectRemoval ? () => {
@@ -334,8 +322,8 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
   } : undefined}>
     <SafeAreaView style={[styles.shell, phoneProject && { backgroundColor: palette.paper }]}>
     <StatusBar barStyle="dark-content" />
-    {!compact && navigation}
-    <View style={styles.main}>
+    {!settings && !compact && navigation}
+    <View style={[styles.main, !!settings && {display:"none"}]}>
       {!phoneProject && !desktopProject && <View style={[styles.topbar, compact && styles.compactTopbar]}>
         {compact && <Pressable accessibilityRole="button" accessibilityLabel="机器与项目" accessibilityState={{ expanded: showProjects }}
           onPress={openProjects} style={({ pressed }) => [styles.drawerToggle, pressed && styles.drawerTogglePressed]}>
@@ -348,11 +336,8 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
           onPress={openAsk} style={styles.drawerToggle}>
           <ComposerIcon name="question" size={22} color={palette.ink} />
         </Pressable>}
-        <View style={styles.connected}>
-          <View style={[styles.dot, { backgroundColor: connectedCount ? "#37a477" : "#8891a5" }]} />
-          <Text style={styles.connectedText}>{connectedCount} 台在线</Text>
-        </View>
-        {scopedProject && <Button label="新建任务" onPress={() => openForm("task")}>{compact ? "＋ 任务" : "＋ 新建任务"}</Button>}
+        {(!compact || scopedProject || selectedPanel || showTeams) &&
+          <Button kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>}
       </View>}
       {updates.show && <View style={styles.updateNotice}>
         <Text style={styles.summary}>AgentBoard2 {updates.state.version} 已下载</Text>
@@ -361,7 +346,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
       </View>}
       {Platform.OS === "web" && <BackgroundDictationStatus />}
       {projectViews.map(({ key, machine, project }) => {
-        const visible = key === currentProjectKey;
+        const visible = !settings && key === currentProjectKey;
         return <ChatWorkspace key={key} project={project} machine={machine} fleet={fleet} focus={visible ? focus : undefined}
           visible={visible} retainProject={retainProject} compact={compact}
           historyBrowserOpen={visible && historyBrowserOpen} setHistoryBrowserOpen={setHistoryBrowserOpen}
@@ -375,15 +360,12 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
         client={plugins.client} panel={selectedPanel} machine={plugins.machine}
         configure={() => setSettings("plugins")} open={task => task.stage === "todo"
           ? setSelection({ machine: "local", task: task.id }) : openChat("local", task)} />}
-      {(library || showTeams) && <TeamHostBar fleet={fleet} hostKey={teamKey}
+      {showTeams && <TeamHostBar fleet={fleet} hostKey={teamKey}
         select={key=>{setTeamTarget(undefined);setTeamKey(key);}} />}
-      {teamClient && teamHost?.snapshot && library && <LibraryPanel key={teamKey+panelKey} section={panelKey!}
-        fleet={fleet} hostKey={teamKey} snapshot={teamHost.snapshot} client={teamClient}/>}
       {teamClient && teamHost?.snapshot && showTeams && <TeamPanel key={JSON.stringify([teamKey,teamTarget])}
         generation={JSON.stringify(fleet.account.directory?.organizations.map(o=>[o.id,o.revision]))} target={teamTarget} client={teamClient} snapshot={teamHost.snapshot}
         open={task => task.stage === "todo" ? setSelection({ machine: teamKey, task: task.id }) : openChat(teamKey, task)} />}
-      {showAccount && <AccountPanel fleet={fleet} server={accountServer} address={setAccountServer} close={() => changeScope()} />}
-      {!showAccount && !currentProjectKey && !selectedPanel && !library && !showTeams && <>
+      {!currentProjectKey && !selectedPanel && !showTeams && <>
       <View style={[styles.boardHeader, compact && styles.compactBoardHeader]}>
         <View style={{ flex: 1 }}>
           <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, compact && styles.compactTitle]}>
@@ -395,8 +377,16 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
           fleet.machines.length === 0
             ? <Button kind="primary" onPress={openAccount}>多设备互联</Button>
             : <Button kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>
-        ) : <Field label="筛选任务" value={filter} onChange={setFilter} placeholder="标题或项目" inputStyle={[styles.search, styles.toolbarControl]}
-          trailing={<Button style={styles.toolbarControl} kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>} />}
+        ) : <View style={styles.searchRow}>
+          <Text style={styles.searchLabel}>筛选任务</Text>
+          <View style={styles.searchBox}>
+            <TextInput accessibilityLabel="筛选任务" value={filter} onChangeText={setFilter} placeholder="标题或项目"
+              autoCapitalize="none" placeholderTextColor={palette.muted} style={styles.searchInput} />
+            <View pointerEvents="none" style={styles.searchIcon}>
+              <ComposerIcon name="search" color={palette.muted} size={17} />
+            </View>
+          </View>
+        </View>}
       </View>
       {compact && <View style={styles.tabs}>
         {boardColumns.map((stage) => <Pressable key={stage} accessibilityRole="button" accessibilityLabel={stageStyle[stage].title}
@@ -433,7 +423,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
       </View>
       </>}
     </View>
-    {compact && <ProjectDrawer open={showProjects} width={Math.min(336, width - 48)} close={() => setShowProjects(false)}>
+    {compact && !settings && <ProjectDrawer open={showProjects} width={Math.min(336, width - 48)} close={() => setShowProjects(false)}>
       {navigation}
     </ProjectDrawer>}
     {removeProject && <RemoveProjectDialog project={removeProject.project} close={() => setRemoveProject(undefined)}
@@ -455,20 +445,21 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
       close={() => setForm(undefined)} />}
     {asking && <QuickAskDialog fleet={fleet} close={() => setAsking(false)}
       configure={() => { setAsking(false); setSettings("ask"); }} />}
-    {settings && <SettingsPanel key={settings} plugins={plugins} pluginId={selectedPanel?.plugin.id} fleet={fleet} close={() => setSettings(undefined)}
+    {settings && <SettingsPanel key={settings} server={accountServer} address={setAccountServer} newTask={()=>openForm("task")} plugins={plugins} pluginId={selectedPanel?.plugin.id} fleet={fleet} close={closeSettings}
       primaryMachine={scopedMachine?.key} project={scopedProject} updates={updates} initial={settings} />}
   </SafeAreaView></TeamNavigation.Provider>;
 }
 
-function SidebarProject({ project, selected, open, remove }: {
-  project: Project; selected: boolean; open(): void; remove?(): void;
+function SidebarProject({ project, count, selected, open, remove }: {
+  project: Project; count: number; selected: boolean; open(): void; remove?(): void;
 }) {
   return <ContextMenuButton accessibilityLabel={project.name} accessibilityState={{ selected }}
     {...(Platform.OS === "web" && selected ? { "aria-current": "page" } : {})}
     options={remove ? [{ label: "删除项目", run: remove, destructive: true }] : undefined}
     onPress={open} style={[styles.navProject, selected && styles.navCurrent]}>
     <ComposerIcon name="folder" size={15} color="#aea8fb" />
-    <Text numberOfLines={1} style={styles.projectText}>{project.name}</Text>
+    <Text numberOfLines={2} style={styles.projectText}>{project.name}</Text>
+    <Text style={styles.offline}>{count}</Text>
   </ContextMenuButton>;
 }
 
@@ -553,7 +544,7 @@ function TaskActionDialog({ action, fleet, close }: {
   return <Dialog title={editing ? "编辑任务" : "删除任务"} close={() => { if (!busy) close(); }} confirmation={!editing}>
     {editing ? <>
       <Field label="任务描述" value={description} onChange={setDescription} multiline />
-      <Field label={task.stage === "todo" ? "任务标记（可选）" : "任务标记"} value={title} onChange={setTitle} />
+      <Field label={task.stage === "todo" ? "任务标题（可选）" : "任务标题"} value={title} onChange={setTitle} />
     </> : <>
       <Text style={styles.cardTitle}>{task.title || "未标记任务"}</Text>
       <Text style={styles.cardDescription}>将删除此任务及其在看板中的对话记录。</Text>
@@ -680,14 +671,14 @@ const styles = StyleSheet.create({
   dot: { width: 8, height: 8, borderRadius: 4, flexShrink: 0 },
   offline: { color: palette.darkMuted, fontSize: 10 },
   machineError: { color: palette.darkMuted, paddingLeft: 14, fontSize: 11 },
-  navProject: { flexDirection: "row", paddingHorizontal: 10, alignItems: "center", marginLeft: 9, borderRadius: 8, minHeight: 34, gap: 8 },
+  navProject: { flexDirection: "row", paddingHorizontal: 10, alignItems: "center", marginLeft: 6, borderRadius: 8, minHeight: 34, gap: 8 },
   contextMenu: { position: "absolute", width: 136, padding: 4, borderRadius: 8, backgroundColor: palette.paper,
     borderWidth: 1, borderColor: palette.edge, elevation: 6, shadowColor: "#000", shadowOpacity: 0.15, shadowRadius: 8,
     shadowOffset: { width: 0, height: 3 } },
   contextMenuItem: { borderRadius: 5, paddingHorizontal: 10, paddingVertical: 8 },
   contextMenuLabel: { color: palette.ink, fontSize: 14 },
   removeActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
-  projectText: { color: "#d6daf0", fontSize: 13, flex: 1 },
+  projectText: { textAlign: "left", color: "#d6daf0", fontSize: 13, flex: 1 },
   railFooter: { flexDirection: "row", alignItems: "center", paddingTop: 6, borderTopWidth: 1, borderTopColor: "#333a58" },
   askButton: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, padding: 9, borderRadius: 7 },
   main: { flex: 1, minWidth: 0 },
@@ -696,15 +687,17 @@ const styles = StyleSheet.create({
   drawerToggle: { width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: 10 },
   drawerTogglePressed: { backgroundColor: palette.accentSoft },
   breadcrumb: { color: palette.secondary, fontWeight: "600", fontSize: 13, flex: 1, paddingRight: 12 },
-  connected: { flexDirection: "row", alignItems: "center", gap: 7 },
-  connectedText: { color: palette.secondary, fontSize: 13 },
   boardHeader: { flexDirection: "row", alignItems: "flex-end", gap: 16, padding: 24, paddingBottom: 20 },
   compactBoardHeader: { padding: 14, paddingTop: 17, paddingBottom: 12, gap: 9 },
   title: { fontSize: 34, color: palette.ink, fontWeight: "700", letterSpacing: -1.2 },
   compactTitle: { fontSize: 26, letterSpacing: -0.5 },
   summary: { fontSize: 13, marginTop: 4, color: palette.secondary },
-  search: { width: 190 },
-  toolbarControl: { height: 42 },
+  searchRow: { flexDirection: "row", alignItems: "center", gap: 10, alignSelf: "center" },
+  searchLabel: { color: palette.secondary, fontWeight: "600", fontSize: 13 },
+  searchBox: { justifyContent: "center" },
+  searchIcon: { position: "absolute", left: 11 },
+  searchInput: { width: 210, height: 40, paddingLeft: 36, paddingRight: 10, borderRadius: 8, borderWidth: 1,
+    borderColor: palette.edge, backgroundColor: palette.paper, color: palette.ink, fontSize: 14 },
   columns: { flex: 1, flexDirection: "row", minHeight: 0, gap: 12, paddingHorizontal: 24, paddingBottom: 22 },
   denseColumns: { gap: 6, paddingHorizontal: 12, paddingBottom: 12 },
   compactColumns: { paddingHorizontal: 13, paddingBottom: 13 },
