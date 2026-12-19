@@ -932,7 +932,7 @@ export interface AccountHostStatus {
   bound:boolean; name:string; server?:string; email?:string; code?:string; expires?:number; backup?:string;
   online?:boolean; sync?:boolean; issue?:string; id?:string; fingerprint?:string; synced?:number;
 }
-export interface AccountInfo { bootstrapExpiresAt?:number; service:"agentboard2"; relay:string; registration:"bootstrap"|"open"|"invite"|"closed" }
+export interface AccountInfo { bootstrapExpiresAt?:number; service:"agentboard2"; relay:string; registration:"approval"|"bootstrap"|"open"|"invite"|"closed" }
 export const personalWorkspace=z.object({id:z.string().uuid(),email:z.string().email(),kind:z.literal("personal")});
 export type PersonalWorkspace=z.infer<typeof personalWorkspace>;
 export const orgSource=sourceConfig.pick({scope:true,location:true,ref:true}).extend({
@@ -956,7 +956,10 @@ export function organizationVersions(catalog?:Catalog){
  return Object.fromEntries(Object.values(catalog?.references??{}).map(r=>[r.id,r.revision]));
 }
 const orgVersions=z.record(z.string(),z.number().int().nonnegative()).optional();
+export interface RegistrationRequest { id:string; name:string; email:string; note:string; created:number }
+export interface RegistrationStatus { state:"pending"|"approved"|"rejected"; reason?:string }
 export interface AccountDirectory {
+  registrations?:RegistrationRequest[]; registration?:AccountInfo["registration"];
   relay?:string;workspace:PersonalWorkspace;organizations:Organization[];
   email:string; name:string; admin:boolean; revision:number; catalog:SharedCatalog;
   hosts:{id:string;name:string;publicKey:string;online:boolean;enabled:boolean;lastSeen:number;owner:true}[];

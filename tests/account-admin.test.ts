@@ -61,7 +61,7 @@ test("bootstrap expiry, rotation, restart, policy changes and admin recovery pre
     await expect(register(initial.credential)).rejects.toThrow("初始化");
     await expect(cli("bootstrap", "--output", output)).rejects.toThrow();
     const owner = await register(proof);
-    expect((await info()).registration).toBe("invite");
+    expect((await info()).registration).toBe("approval");
     await expect(cli("bootstrap", "--output", reset)).rejects.toThrow("已创建");
     const directory = (token: string) => accountRequest<AccountDirectory>(url, "directory", {}, token);
     const original = await directory(owner.token);
@@ -78,7 +78,7 @@ test("bootstrap expiry, rotation, restart, policy changes and admin recovery pre
     expect((await info()).registration).toBe("closed");
     await expect(register("", "third@example.com")).rejects.toThrow("未开放");
     await cli("registration", "default");
-    expect((await info()).registration).toBe("invite");
+    expect((await info()).registration).toBe("approval");
     const code = (await accountRequest<{ code: string }>(url, "login-code", {}, owner.token)).code;
     await expect(cli("reset-admin", request.email, "--output", reset)).rejects.toThrow("confirm");
     await expect(cli("reset-admin", "other@example.com", "--confirm", "--output", reset)).rejects.toThrow("管理员");
@@ -101,3 +101,72 @@ test("bootstrap expiry, rotation, restart, policy changes and admin recovery pre
     rmSync(root, { recursive: true, force: true, maxRetries: 4 });
   }
 });
+
+test("registration approval requires admin, a live application and an atomic decision", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ab2-approval-"));
+  const file = join(root, "accounts.db");
+  const bootstrap = randomUUID();
+  const service = accountServer({ file, relay: "wss://relay.example.com", bootstrap });
+  service.listen(0, "127.0.0.1");
+  await once(service, "listening");
+  const address = service.address();
+  if (!address || typeof address === "string") throw Error();
+  const url = "http://127.0.0.1:" + address.port;
+  const data = { email: "member@example.com", name: "Member", password: randomUUID(), device: "PC" };
+  try {
+    const apply = () => accountRequest<{ receipt: string; recovery: string }>(url, "apply", data);
+    await expect(apply()).rejects.toThrow();
+    const admin = await accountRequest<AccountLogin>(url, "register", {
+      ...data,
+      email: "root@example.com",
+      proof: bootstrap,
+    });
+    const queue = async () =>
+      (await accountRequest<AccountDirectory>(url, "directory", {}, admin.token)).registrations!;
+    const review = (id: string, decision: string, token = admin.token, org = "") =>
+      accountRequest(url, "review-registration", { id, decision, org }, token);
+    const check = (receipt: string) => accountRequest(url, "registration-status", { receipt });
+    const one = await apply();
+    expect(one).not.toHaveProperty("token");
+    await expect(apply()).rejects.toThrow("审批");
+    await expect(accountRequest(url, "register", data)).rejects.toThrow("审批");
+    const login = (proof: string) => accountRequest<AccountLogin>(url, "login", { ...data, proof });
+    await expect(login(one.recovery)).rejects.toThrow();
+    const [r] = await queue();
+    expect(Object.keys(r).sort()).toEqual(["created", "email", "id", "name", "note"]);
+    await expect(check(r.id)).rejects.toThrow();
+    await expect(review(r.id, "approved", "")).rejects.toThrow();
+    await expect(review(r.id, "approved", admin.token, "missing")).rejects.toThrow("组织");
+    expect(await check(one.receipt)).toMatchObject({ state: "pending" });
+    await review(r.id, "rejected");
+    expect(await check(one.receipt)).toMatchObject({ state: "rejected" });
+    await expect(login(one.recovery)).rejects.toThrow();
+    const second = await apply();
+    const [s] = await queue();
+    const db = new DatabaseSync(file);
+    try {
+      db.prepare("UPDATE registrations SET expires=0 WHERE id=?").run(s.id);
+    } finally {
+      db.close();
+    }
+    await expect(check(second.receipt)).rejects.toThrow();
+    await expect(review(s.id, "approved")).rejects.toThrow();
+    const third = await apply();
+    const [{ id }] = await queue();
+    const results = await Promise.allSettled([review(id, "approved"), review(id, "approved")]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(await check(third.receipt)).toMatchObject({ state: "approved" });
+    await expect(login(third.receipt)).rejects.toThrow();
+    const member = await login(third.recovery);
+    const dir = await accountRequest<AccountDirectory>(url, "directory", {}, member.token);
+    expect(dir).toMatchObject({ admin: false, hosts: [], organizations: [] });
+    expect(dir.registrations).toBeUndefined();
+    await expect(review(id, "approved", member.token)).rejects.toThrow("权限");
+    expect(await queue()).toEqual([]);
+  } finally {
+    service.closeAllConnections();
+    service.close();
+    await once(service, "close");
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);

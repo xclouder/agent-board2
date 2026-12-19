@@ -21,7 +21,7 @@ test("self-hosted account, device proofs, explicit enrollment, encrypted access,
   const root = mkdtempSync(join(tmpdir(), "ab2-accounts-"));
   const relay = await teamRelay();
   const bootstrap = randomUUID();
-  const service = accountServer({ file: join(root, "accounts.db"), bootstrap, relay: relay.url });
+  const service = accountServer({ registration: "invite", file: join(root, "accounts.db"), bootstrap, relay: relay.url });
   service.listen(0, "127.0.0.1");
   await once(service, "listening");
   const address = service.address();

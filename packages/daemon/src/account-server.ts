@@ -50,7 +50,7 @@ type Options = {
 export function accountServer(options: Options) {
   if (!accountOrigin.safeParse(options.relay.replace(/^ws(s?):/, "http$1:")).success || !/^wss?:/.test(options.relay))
     throw Error("请配置安全的 AB2_RELAY_URL");
-  if (options.registration && !["open", "invite", "closed"].includes(options.registration))
+  if (options.registration && !["approval", "open", "invite", "closed"].includes(options.registration))
     throw Error("无效的注册策略");
   mkdirSync(dirname(options.file), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(options.file);
@@ -96,7 +96,7 @@ export function accountServer(options: Options) {
   const web = webAdmin(db, options.relay, throttle);
   const clean = setInterval(() => {
     attempts.clear();
-    for (const table of ["tickets", "sessions", "codes", "hosts"])
+    for (const table of ["tickets", "sessions", "codes", "hosts", "registrations"])
       run("DELETE FROM " + table + " WHERE expires < ?", Date.now());
   }, minute).unref();
   async function api(action: string, input: Record<string, unknown>, token: string, adminWeb = false) {
@@ -114,7 +114,11 @@ export function accountServer(options: Options) {
       run("DELETE FROM codes WHERE digest=? AND purpose=? AND expires>?", hash(value), purpose, Date.now()).changes ===
       1;
     if (action === "info") return info();
-    if (action === "register" || action === "login") {
+    if (action === "registration-status") {
+      throttle("status", 600);
+      return web.status(field("receipt"));
+    }
+    if (action === "register" || action === "apply" || action === "login") {
       const email = emailField(),
         device = field("device", 100);
       throttle("auth:" + email, 10);
@@ -130,6 +134,11 @@ export function accountServer(options: Options) {
       return transaction(db, () => {
         let recovery;
         const proof = String(input.proof ?? "").trim();
+        if (action === "apply") {
+          if (adminWeb || info().registration !== "approval") deny("注册方式已变更，请重新连接");
+          throttle("apply", 20);
+          return web.apply(email, field("name", 80), input.note ? field("note") : "", salt, result.toString("hex"));
+        }
         if (action === "register") {
           const name = field("name", 80);
           const mode = info().registration;
@@ -144,6 +153,8 @@ export function accountServer(options: Options) {
             )
               deny("管理员初始化凭证无效或已过期，请向部署者获取最新凭证");
           }
+          if (mode === "approval") deny("需要提交注册申请，等待管理员审批");
+          if (web.pending(email)) deny("该邮箱已有待审批申请");
           if (mode === "open" && proof) deny("注册方式已变更，请重新检测服务器");
           if (mode === "closed" || (mode === "invite" && !consume("invite", proof))) deny("未开放注册或邀请码无效");
           if (one("SELECT email FROM users WHERE email=?", email)) deny("该邮箱已注册");
@@ -299,6 +310,10 @@ export function accountServer(options: Options) {
       id: String(one("SELECT id FROM personal WHERE email=?", email)!.id),
     };
     const me = workspace.id;
+    if (action === "review-registration") {
+      if (!user.admin) deny("需要系统管理员权限");
+      return transaction(db, () => web.review(email, input));
+    }
     if (action === "workspace") return workspace;
     if (action === "org-create") {
       if (!user.admin) deny("请联系系统管理员创建组织");
@@ -434,6 +449,7 @@ export function accountServer(options: Options) {
         }));
       return {
         workspace,
+        ...(user.admin ? { registrations: web.registrations(), registration: info().registration } : {}),
         relay: web.prefs().relay,
         organizations: all(
           "SELECT * FROM organizations WHERE owner=? OR id IN (SELECT org FROM memberships WHERE member=?)",
@@ -471,7 +487,7 @@ export function accountServer(options: Options) {
       } satisfies AccountDirectory;
     }
     if (action === "login-code" || action === "invite") {
-      if (action === "invite" && !user.admin) deny();
+      if (action === "invite" && (!user.admin || info().registration !== "invite")) deny();
       const value = code();
       run(
         "INSERT INTO codes VALUES(?,?,?)",
@@ -596,7 +612,7 @@ export function accountServer(options: Options) {
       );
     } catch (e) {
       res.statusCode = e instanceof Failure ? e.status : 400;
-      res.end(JSON.stringify({ error: e instanceof Failure ? e.message : "请求失败" }));
+      res.end(JSON.stringify({ error: e instanceof Failure || e instanceof AdminError ? e.message : "请求失败" }));
     }
   });
   server.once("listening", () => {

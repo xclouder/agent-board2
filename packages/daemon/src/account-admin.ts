@@ -12,8 +12,8 @@ export function key(password: string, salt: string) {
     ),
   );
 }
-export type Policy = "invite" | "open" | "closed";
-const policies = ["invite", "open", "closed"];
+export type Policy = "approval" | "invite" | "open" | "closed";
+const policies = ["approval", "invite", "open", "closed"];
 const lifetime = 30 * 60_000;
 export function transaction<T>(db: DatabaseSync, fn: () => T) {
   db.exec("BEGIN IMMEDIATE");
@@ -39,7 +39,7 @@ function issue(db: DatabaseSync, credential = secret()) {
   db.prepare("UPDATE account_settings SET digest=?,expires=? WHERE id=1").run(hash(credential), expires);
   return { credential, expires };
 }
-export function initialize(db: DatabaseSync, fallback: Policy = "invite", bootstrap?: string) {
+export function initialize(db: DatabaseSync, fallback: Policy = "approval", bootstrap?: string) {
   return transaction(db, () => {
     db.exec(
       "CREATE TABLE IF NOT EXISTS account_settings(id INTEGER PRIMARY KEY CHECK(id=1),fallback TEXT NOT NULL,policy TEXT,digest TEXT,expires INTEGER)",
@@ -55,14 +55,14 @@ export function bootstrapMessage(value: { credential: string; expires: number })
     value.credential +
     "\n有效期 30 分钟，截止 " +
     new Date(value.expires).toISOString() +
-    "。仅显示一次。\n打开账号服务 /admin，使用 root 和初始化凭证创建管理员，也可在 AgentBoard2「账号与主机」初始化。"
+    "。仅显示一次。\n打开账号服务 /admin，使用 root 和初始化凭证创建管理员，也可在 AgentBoard2「多设备互联」初始化。"
   );
 }
 export const usage = `node account-server.mjs [serve]
 node account-server.mjs admin status
 node account-server.mjs admin bootstrap [--output <新文件>]
 node account-server.mjs admin reset-admin <邮箱> --confirm [--output <新文件>]
-node account-server.mjs admin registration [invite|open|closed|default]
+node account-server.mjs admin registration [approval|invite|open|closed|default]
 通过 AB2_ACCOUNT_DB 指定已初始化的账号数据库。default 取消策略覆盖，恢复服务启动配置。
 bootstrap 立即替换旧凭证。reset-admin 重置密码及恢复密钥，注销该账号所有会话。`;
 
@@ -104,7 +104,7 @@ export async function administer(file: string, args: string[]) {
     if (op === "registration") {
       if (value !== undefined) {
         if (value !== "default" && !policies.includes(value))
-          throw Error("注册策略仅支持 invite、open、closed、default");
+          throw Error("注册策略仅支持 approval、invite、open、closed、default");
         db.prepare("UPDATE account_settings SET policy=? WHERE id=1").run(value === "default" ? null : value);
       }
       return "注册策略：" + settings(db).policy;

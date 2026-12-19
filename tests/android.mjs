@@ -161,9 +161,9 @@ try {
   await adb(["reverse", "--no-rebind", "tcp:" + fixture.port, "tcp:" + fixture.port]);
   forwarded = true;
   await openApp();
-  await tap("账号与主机");
+  await tap("多设备互联");
   await fill("账号服务器地址",fixture.server);
-  await tap("检测并继续");
+  await tap("连接服务器");
   await fill("邮箱",fixture.email);
   await fill("密码",fixture.password);
   await fill("设备验证码或恢复密钥",await fixture.loginCode());

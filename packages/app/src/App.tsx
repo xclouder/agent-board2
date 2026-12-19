@@ -246,8 +246,8 @@ function WorkspaceBoard({fleet,setShowAccount}:{fleet:Fleet;setShowAccount(show:
         <Text style={styles.brandName}>AgentBoard2</Text>
         {compact && <SidebarAction icon="close" label="关闭侧边栏" onPress={() => setShowProjects(false)} />}
       </View>
-      <Pressable accessibilityRole="button" accessibilityLabel="账号与主机" style={styles.navItem} onPress={()=>{setShowProjects(false);setShowAccount(true)}}>
-        <ComposerIcon name="user" color="#b7b2ff"/><Text numberOfLines={1} style={styles.navText}>{fleet.account.directory ? fleet.account.directory.name+" · 个人空间" : "账号与主机"}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel="多设备互联" style={styles.navItem} onPress={()=>{setShowProjects(false);setShowAccount(true)}}>
+        <ComposerIcon name="user" color="#b7b2ff"/><Text numberOfLines={1} style={styles.navText}>{fleet.account.directory ? fleet.account.directory.name+" · 个人空间" : "多设备互联"}</Text>
       </Pressable>
       <Pressable accessibilityRole="button" onPress={() => changeScope()}
         style={[styles.navItem, !scope && !selectedPanel && !library && !showTeams && styles.navCurrent]}>
@@ -379,7 +379,7 @@ function WorkspaceBoard({fleet,setShowAccount}:{fleet:Fleet;setShowAccount(show:
         </View>
         {compact ? (
           fleet.machines.length === 0
-            ? <Button kind="primary" onPress={() => setShowAccount(true)}>账号与主机</Button>
+            ? <Button kind="primary" onPress={() => setShowAccount(true)}>多设备互联</Button>
             : <Button kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>
         ) : <Field label="筛选任务" value={filter} onChange={setFilter} placeholder="标题或项目" inputStyle={[styles.search, styles.toolbarControl]}
           trailing={<Button style={styles.toolbarControl} kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>} />}

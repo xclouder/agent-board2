@@ -3,6 +3,7 @@ import { View, Text, ScrollView, StyleSheet, Platform } from "react-native";
 import {
   accountRequest,
   type AccountInfo,
+  type RegistrationStatus,
   type AccountHostStatus,
   type AccountLogin,
   type SharedCatalog,
@@ -11,16 +12,29 @@ import {
 import { Button, Dialog, Field, ErrorText, palette as p } from "./ui";
 import { desktopBridge } from "./connectionStorage";
 import { OrganizationPanel } from "./OrganizationPanel";
+import { copyChatText } from "./chatWorkspaceClipboard";
 import { discover } from "./useAccount";
 import type { useFleet } from "./useFleet";
 type Fleet = ReturnType<typeof useFleet>;
 type Pending = { name: string; id: string; fingerprint: string; sync: boolean };
 const problem = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+const deployment = `请帮我部署 AgentBoard2 多设备互联服务。先询问服务器 SSH 地址、端口、用户名、可用的密钥或 SSH Agent、域名、DNS 和权限。需要输入密码时让我在本机终端操作，不要在聊天中索取私钥或密码。
+使用与客户端匹配的 https://github.com/xclouder/agent-board2 版本，核对 ACCOUNTS.md 和 relay/README.md。先检查已有服务、端口和数据，说明计划并备份后再变更，保留已有账号库和主机数据。
+部署账号服务和 Relay，配置 HTTPS、WSS、反向代理、独立持久化目录、开机启动和备份。新部署启用 approval 注册审批。验证 POST /api/v1/info（JSON 空对象）、/admin 和 WebSocket 连接。
+返回客户端要填的 HTTPS 地址、管理入口、验证结果与回滚步骤。若尚未初始化，请告诉我如何在安全终端查看一次性初始化凭证。不要代建管理员或把凭证写入聊天及日志。`;
+
 export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) {
   const { account } = fleet;
   const { session, directory: user } = account;
   const local = fleet.connectedClient("local");
+  const { application } = account;
+  const [showLogin, setShowLogin] = useState(false);
+  const [status, setStatus] = useState<RegistrationStatus>();
+  const [note, setNote] = useState("");
+  const [instructions, expand] = useState(false);
+  const [rejecting, reject] = useState("");
+  const [reason, setReason] = useState("");
   const [server, address] = useState("");
   const [info, found] = useState<AccountInfo>();
   const [register, signup] = useState(false);
@@ -108,6 +122,9 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
     await account.refresh();
   }
   function reset() {
+    setNote("");
+    reject("");
+    setReason("");
     setPass("");
     confirm("");
     setProof("");
@@ -136,9 +153,43 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
     found(data);
     signup(data.registration === "bootstrap");
   }
+  async function check() {
+    if (!application) return;
+    const result = await accountRequest<RegistrationStatus>(application.server, "registration-status", {
+      receipt: application.receipt,
+    });
+    setStatus(result);
+    if (result.state === "pending") show("申请仍在等待管理员处理");
+  }
+  async function backToLogin() {
+    if (!application) return;
+    const data = await discover(application.server);
+    reset();
+    address(application.server);
+    setEmail(application.email);
+    found(data);
+    signup(data.registration === "bootstrap");
+    setShowLogin(true);
+  }
   async function login() {
     if (!info) return;
     if (register && password !== repeat) throw Error("两次输入的密码不一致");
+    if (register && info.registration === "approval") {
+      const result = await accountRequest<{ receipt: string; recovery: string }>(server, "apply", {
+        email,
+        name,
+        password,
+        device,
+        note: note.trim(),
+      });
+      reset();
+      setShowLogin(false);
+      setStatus({ state: "pending" });
+      setRecovery(result.recovery);
+      if (!(await account.remember({ server, email, receipt: result.receipt })))
+        show("无法安全保存申请进度，请保存恢复密钥，获批后直接登录。");
+      return;
+    }
     const result = await accountRequest<AccountLogin>(server, register ? "register" : "login", {
       name,
       email,
@@ -147,6 +198,8 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
       device,
     });
     reset();
+    setShowLogin(false);
+    setStatus(undefined);
     setRecovery(result.recovery ?? "");
     if (!(await account.login(server, info.relay, result))) show("系统安全存储不可用，本次登录仅在当前窗口有效");
   }
@@ -167,42 +220,120 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
       throw Error("主机信息不一致");
     await approve(b.code, check.id, true);
   }
-  const title = !session ? (!info ? "连接账号服务器" : register ? "创建账号" : "登录账号") : "账号与主机";
+  const title = session
+    ? "多设备互联"
+    : application
+      ? "注册申请"
+      : !info
+        ? "多设备互联"
+        : info.registration === "bootstrap"
+          ? "初始化服务器"
+          : register
+            ? "注册新账号"
+            : "登录账号";
   return (
     <Dialog
       title={title}
       close={() => {
         if (!busy && !recovery) close();
       }}
-      maxWidth={tab==="organizations"?880:630}
+      maxWidth={tab === "organizations" ? 880 : 630}
     >
       <ScrollView
         style={{ flexShrink: 1 }}
         contentContainerStyle={{ gap: 14, paddingBottom: 12 }}
         keyboardShouldPersistTaps="handled"
       >
+        {!!recovery && (
+          <View style={s.box}>
+            <Text style={s.title}>保存恢复密钥</Text>
+            <Text style={s.note}>
+              仅显示一次，请保存在密码管理器中。{application && !showLogin ? "获批后首次登录" : "换设备登录"}
+              时需要使用。
+            </Text>
+            <Text selectable style={s.step}>
+              {recovery}
+            </Text>
+            <Button onPress={() => setRecovery("")}>已保存</Button>
+          </View>
+        )}
         {!session ? (
-          !info ? (
+          application && !showLogin ? (
             <>
-              <Text style={s.step}>账号模式　·　1 / 2</Text>
+              <View style={s.box}>
+                <Text style={s.title}>
+                  {status?.state === "approved"
+                    ? "申请已通过"
+                    : status?.state === "rejected"
+                      ? "申请已拒绝"
+                      : status
+                        ? "等待管理员审批"
+                        : "已提交注册申请"}
+                </Text>
+                <Text selectable style={s.note}>
+                  {application.email}　{application.server}
+                </Text>
+                {!!status?.reason && <Text style={s.note}>拒绝原因　{status.reason}</Text>}
+                <Text style={s.note}>申请及审批结果各保留 7 天。等待期间可继续使用本地工作台。</Text>
+              </View>
+              {!recovery && (
+                <>
+                  {(!status || status.state === "pending") && action("检查审批状态", check, true)}
+                  {action(
+                    status?.state === "approved" ? "前往登录" : "返回登录",
+                    backToLogin,
+                    status?.state === "approved",
+                  )}
+                  <Button onPress={close}>继续本地使用</Button>
+                  {sensitive("清除本机申请记录", "清除后无法再查询审批进度，服务器上的申请仍然有效。", async () => {
+                    await account.remember();
+                    reset();
+                    found(undefined);
+                    setStatus(undefined);
+                  })}
+                </>
+              )}
+            </>
+          ) : !info ? (
+            <>
+              <View style={s.box}>
+                <Text style={s.title}>本机使用无需登录</Text>
+                <Text style={s.note}>
+                  在「能力管理」添加本地目录或 Git 仓库即可。需要从其他设备访问本机时，再连接账号服务器。
+                </Text>
+              </View>
               <Field label="账号服务器地址" value={server} onChange={address} placeholder="https://ab.example.com" />
-              <Text style={s.note}>
-                支持自建部署。请填写可信的账号服务地址。登录后使用独立的个人空间，本地空间保留在原处。
-              </Text>
-              {action("检测并继续", connect, true)}
+              <Text style={s.note}>请连接可信的服务器。登录后使用独立个人空间，原本地数据保留。</Text>
+              {action("连接服务器", connect, true)}
+              <View style={s.box}>
+                <Text style={s.title}>还没有服务器？</Text>
+                <Text style={s.note}>把部署提示词交给你的 Agent，它会询问 SSH 连接信息并协助部署。</Text>
+                {action("复制部署提示词", async () => {
+                  try {
+                    if (await copyChatText(deployment)) show("已复制，请粘贴给你的 Agent");
+                  } catch {
+                    expand(true);
+                    show("请选中提示词手动复制");
+                  }
+                })}
+                <Button kind="ghost" onPress={() => expand(!instructions)}>
+                  {instructions ? "收起提示词" : "查看提示词"}
+                </Button>
+                {instructions && (
+                  <Text selectable style={s.note}>
+                    {deployment}
+                  </Text>
+                )}
+              </View>
               <Button kind="ghost" onPress={close}>
-                继续使用本地模式
+                继续本地使用
               </Button>
             </>
           ) : (
             <>
-              <Text style={s.step}>账号模式　·　2 / 2</Text>
               <View style={s.box}>
                 <Text selectable style={s.title}>
                   {server}
-                </Text>
-                <Text selectable style={s.note}>
-                  远程连接服务　{info.relay}
                 </Text>
                 <Button
                   kind="ghost"
@@ -214,16 +345,42 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                   更换服务器
                 </Button>
               </View>
-              {info.registration==="bootstrap"&&<View style={s.box}>
-                <Text style={s.title}>首次部署 · 创建管理员</Text>
-                <Text style={s.note}>请使用部署者提供的管理员初始化凭证。{info.bootstrapExpiresAt?"有效至 "+new Date(info.bootstrapExpiresAt).toLocaleString()+"。":""}凭证遗失或过期时，请部署者在服务器上执行 admin bootstrap 重新签发。</Text>
-              </View>}
+              {application && (
+                <Button
+                  kind="ghost"
+                  onPress={() => {
+                    reset();
+                    setShowLogin(false);
+                  }}
+                >
+                  查看已有申请
+                </Button>
+              )}
+              {info.registration === "bootstrap" && (
+                <View style={s.box}>
+                  <Text style={s.title}>首次部署 · 创建管理员</Text>
+                  <Text style={s.note}>
+                    请使用部署者提供的管理员初始化凭证。
+                    {info.bootstrapExpiresAt
+                      ? "有效至 " + new Date(info.bootstrapExpiresAt).toLocaleString() + "。"
+                      : ""}
+                    凭证遗失或过期时，请部署者在服务器上执行 admin bootstrap 重新签发。
+                  </Text>
+                </View>
+              )}
               {register && <Field label="用户名" value={name} onChange={setName} />}
               <Field label="邮箱" value={email} onChange={setEmail} />
               <Field label="密码" value={password} onChange={setPass} secret placeholder="至少 12 位" />
               {register && <Field label="确认密码" value={repeat} onChange={confirm} secret />}
-              <Field label="登录设备名称" value={device} onChange={setDevice} />
-              {(!register || info.registration !== "open") && (
+              {register && info.registration === "approval" ? (
+                <>
+                  <Field label="申请说明（选填）" value={note} onChange={setNote} />
+                  <Text style={s.note}>管理员通过后才能登录。请保存提交后显示的恢复密钥。</Text>
+                </>
+              ) : (
+                <Field label="登录设备名称" value={device} onChange={setDevice} />
+              )}
+              {(!register || ["invite", "bootstrap"].includes(info.registration)) && (
                 <Field
                   secret
                   label={
@@ -240,7 +397,18 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
               {!register && (
                 <Text style={s.note}>在已登录设备的「登录设备」中生成一次性验证码，或使用注册时保存的恢复密钥。</Text>
               )}
-              {action(register ? "创建账号" : "登录", login, true)}
+              {action(
+                !register
+                  ? "登录"
+                  : info.registration === "approval"
+                    ? "提交注册申请"
+                    : info.registration === "bootstrap"
+                      ? "授权并创建管理员"
+                      : "创建账号",
+                login,
+                true,
+              )}
+              {info.registration === "closed" && <Text style={s.note}>服务器已关闭注册，请联系管理员。</Text>}
               {!["closed", "bootstrap"].includes(info.registration) && (
                 <Button
                   kind="ghost"
@@ -256,16 +424,6 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
           )
         ) : (
           <>
-            {!!recovery && (
-              <View style={s.box}>
-                <Text style={s.title}>保存恢复密钥</Text>
-                <Text style={s.note}>换设备登录时可使用。仅显示一次，请保存在密码管理器中。</Text>
-                <Text selectable style={s.step}>
-                  {recovery}
-                </Text>
-                <Button onPress={() => setRecovery("")}>已保存</Button>
-              </View>
-            )}
             <View style={s.row}>
               <View style={{ flex: 1 }}>
                 <Text style={s.title}>{user?.name} · 个人空间</Text>
@@ -301,6 +459,11 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                     ["configs", "个人配置"],
                     ["organizations", "组织空间"],
                     ["devices", "登录设备"],
+                    ...(user.admin &&
+                    user.registrations &&
+                    (user.registration === "approval" || user.registrations.length)
+                      ? [["reviews", "注册审批 (" + user.registrations.length + ")"]]
+                      : []),
                   ].map(([key, label]) => (
                     <Button
                       key={key}
@@ -316,6 +479,53 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                     </Button>
                   ))}
                 </View>
+                {tab === "reviews" && user.admin && (
+                  <>
+                    <Text style={s.note}>
+                      {user.registrations?.length
+                        ? "邮箱由申请人填写，请核实身份后审批。通过后仅创建个人空间，可在 Web 后台安排加入组织。"
+                        : "暂无待审批申请"}
+                    </Text>
+                    {user.registrations?.map((r) => (
+                      <View style={s.box} key={r.id}>
+                        <Text selectable style={s.title}>
+                          {r.name} · {r.email}
+                        </Text>
+                        <Text style={s.note}>
+                          {new Date(r.created).toLocaleString()}　{r.note}
+                        </Text>
+                        {rejecting === r.id ? (
+                          <>
+                            <Field label="拒绝原因（申请人可见）" value={reason} onChange={setReason} />
+                            {action("确认拒绝", async () => {
+                              await mutate("review-registration", {
+                                id: r.id,
+                                decision: "rejected",
+                                reason: reason.trim(),
+                              });
+                              reject("");
+                            })}
+                            <Button onPress={() => reject("")}>取消</Button>
+                          </>
+                        ) : (
+                          <View style={s.row}>
+                            {sensitive("通过", "确认通过 " + r.email + " 的注册申请？", () =>
+                              mutate("review-registration", { id: r.id, decision: "approved" }),
+                            )}
+                            <Button
+                              onPress={() => {
+                                reject(r.id);
+                                setReason("");
+                              }}
+                            >
+                              拒绝
+                            </Button>
+                          </View>
+                        )}
+                      </View>
+                    ))}
+                  </>
+                )}
                 {tab === "organizations" && <OrganizationPanel key={user.workspace.id} fleet={fleet} />}
                 {tab === "hosts" && (
                   <>
@@ -326,11 +536,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                             setStartup(await desktopBridge!.loginStart!(!startup));
                           })}
                         <Text style={s.title}>
-                          {host.bound
-                            ? "本机已绑定 · " + host.name
-                            : host.code
-                              ? "等待主机授权"
-                              : "本机仅作为账号客户端"}
+                          {host.bound ? "本机已绑定 · " + host.name : host.code ? "等待主机授权" : "本机未开启远程访问"}
                         </Text>
                         {host.bound || host.code ? (
                           <>
@@ -381,18 +587,18 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                                 信任此服务器后开启。导入提示词与执行配置，保留本地同名项，不会自动运行任务。
                               </Text>
                             )}
-                            {action("确认注册主机", bind, true)}
+                            {action("确认开启", bind, true)}
                             <Button onPress={() => configure(false)}>取消</Button>
                           </>
                         ) : (
                           <>
                             <Text style={s.note}>
-                              个人空间独立保存工程、会话和角色。退出登录可返回原本地空间。主机仅本人可用。
+                              个人空间独立保存工程、会话和角色。退出登录可返回原本地空间。只有登录同一账号的设备可以远程访问，组织管理员和成员均无权访问。
                             </Text>
                             <View style={s.row}>
-                              <Button onPress={close}>仅作为客户端</Button>
+                              <Button onPress={close}>暂不开启</Button>
                               <Button kind="primary" onPress={() => configure(true)}>
-                                设置主机
+                                开启个人远程访问
                               </Button>
                             </View>
                           </>
@@ -451,6 +657,7 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                       show("设备验证码　" + (await account.request<{ code: string }>("login-code")).code),
                     )}
                     {user.admin &&
+                      (!user.registration || user.registration === "invite") &&
                       action("生成邀请码", async () =>
                         show("邀请码　" + (await account.request<{ code: string }>("invite")).code),
                       )}
@@ -499,7 +706,10 @@ export function AccountPanel({ fleet, close }: { fleet: Fleet; close(): void }) 
                     {local &&
                       action("预览上传当前个人空间配置", async () => {
                         const { roles, rosters, references } = await local.call("team.library", {});
-                        preview({ roles:roles.filter(r=>!references?.[r.id]), rosters:rosters.filter(t=>!references?.[t.id]) });
+                        preview({
+                          roles: roles.filter((r) => !references?.[r.id]),
+                          rosters: rosters.filter((t) => !references?.[t.id]),
+                        });
                       })}
                     {publish && (
                       <>

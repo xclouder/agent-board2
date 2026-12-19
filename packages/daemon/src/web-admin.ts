@@ -28,6 +28,10 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
  CREATE TABLE IF NOT EXISTS web_preferences(id INTEGER PRIMARY KEY CHECK(id=1),relay TEXT,days INTEGER DEFAULT 30);
  INSERT OR IGNORE INTO web_preferences(id) VALUES(1);
  CREATE TABLE IF NOT EXISTS admin_audit(id INTEGER PRIMARY KEY,at INTEGER,actor TEXT,event TEXT,target TEXT);
+ CREATE TABLE IF NOT EXISTS registrations(
+   id TEXT PRIMARY KEY,email TEXT NOT NULL,name TEXT,note TEXT,created INTEGER,expires INTEGER,
+   receipt TEXT UNIQUE,salt TEXT,password TEXT,recovery TEXT,state TEXT DEFAULT 'pending',reason TEXT DEFAULT '');
+ CREATE UNIQUE INDEX IF NOT EXISTS pending_email ON registrations(email) WHERE state='pending';
  CREATE TRIGGER IF NOT EXISTS admin_credentials_changed AFTER UPDATE OF password ON users
  BEGIN DELETE FROM web_sessions WHERE email=NEW.email; END;
  `);
@@ -59,10 +63,92 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
     run("INSERT OR IGNORE INTO personal VALUES(?,?)", email, randomUUID());
     return String(queryUser(email)!.id);
   };
+  const week = 7 * 1440 * minute;
+  const pending = (email: string) =>
+    !!one("SELECT 1 FROM registrations WHERE state='pending' AND email=? AND expires>?", email, Date.now());
+  const registrations = () =>
+    all(
+      "SELECT id,email,name,note,created FROM registrations WHERE state='pending' AND expires>? ORDER BY created",
+      Date.now(),
+    ).map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      email: String(r.email),
+      note: String(r.note),
+      created: Number(r.created),
+    }));
+  function apply(email: string, name: string, note: string, salt: string, password: string) {
+    run("DELETE FROM registrations WHERE expires<=?", Date.now());
+    if (pending(email) || queryUser(email)) throw new AdminError("邮箱已注册或正在审批中");
+    if (Number(one("SELECT COUNT(*) n FROM registrations WHERE state='pending'")?.n) >= 500)
+      throw new AdminError("待审批申请过多，请联系管理员");
+    const receipt = secret(),
+      recovery = secret(),
+      now = Date.now();
+    run(
+      "INSERT INTO registrations(id,email,name,note,created,expires,receipt,salt,password,recovery) VALUES(?,?,?,?,?,?,?,?,?,?)",
+      randomUUID(),
+      email,
+      name,
+      note,
+      now,
+      now + week,
+      hash(receipt),
+      salt,
+      password,
+      hash(recovery),
+    );
+    return { receipt, recovery };
+  }
+  function status(receipt: string) {
+    const row = one("SELECT state,reason FROM registrations WHERE receipt=? AND expires>?", hash(receipt), Date.now());
+    if (!row) throw new AdminError("申请记录已过期或无效，请登录或重新申请");
+    return row;
+  }
+  // Both the admin cookie and the desktop session routes wrap decisions in a transaction.
+  function review(actor: string, input: Input) {
+    const id = field(input, "id"),
+      decision = field(input, "decision");
+    const row = one("SELECT * FROM registrations WHERE id=? AND state='pending' AND expires>?", id, Date.now());
+    if (!row) throw new AdminError("申请已处理或过期");
+    const email = String(row.email);
+    let reason = "";
+    if (decision === "approved") {
+      if (queryUser(email)) throw new AdminError("邮箱已存在");
+      const member = randomUUID();
+      run(
+        "INSERT INTO users(email,name,salt,password,recovery,admin) VALUES(?,?,?,?,?,0)",
+        email,
+        String(row.name),
+        String(row.salt),
+        String(row.password),
+        String(row.recovery),
+      );
+      run("INSERT INTO personal(email,id) VALUES(?,?)", email, member);
+      if (input.org) {
+        const org = field(input, "org");
+        if (!one("SELECT 1 FROM organizations WHERE id=?", org)) throw new AdminError("组织不存在");
+        run("INSERT INTO memberships(org,member) VALUES(?,?)", org, member);
+        audit(actor, "添加成员", org + " · " + email);
+      }
+    } else if (decision === "rejected") {
+      reason = input.reason ? field(input, "reason") : "";
+    } else throw new AdminError("无效审批操作");
+    run(
+      "UPDATE registrations SET state=?,reason=?,expires=?,salt=NULL,password=NULL,recovery=NULL,note=NULL WHERE id=?",
+      decision,
+      reason,
+      Date.now() + week,
+      id,
+    );
+    audit(actor, decision === "approved" ? "通过注册" : "拒绝注册", email);
+    return {};
+  }
   function dashboard(actor: string) {
     return {
       actor,
       ...prefs(),
+      registrations: registrations(),
       registration: settings(db).policy,
       users: all(
         `SELECT u.email,u.name,u.admin,p.id,COALESCE(s.pending,0) pending,COALESCE(s.disabled,0) disabled,
@@ -83,11 +169,12 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
     };
   }
   function change(actor: string, op: string, input: Input) {
+    if (op === "review-registration") return review(actor, input);
     if (op === "settings") {
       const mode = field(input, "registration"),
         relay = field(input, "relay", 512),
         days = Number(input.days);
-      if (!["closed", "invite", "open"].includes(mode) || !Number.isInteger(days) || days < 1 || days > 90)
+      if (!["approval", "closed", "invite", "open"].includes(mode) || !Number.isInteger(days) || days < 1 || days > 90)
         throw new AdminError("请检查注册策略与登录有效期");
       if (!/^wss?:/.test(relay) || !accountOrigin.safeParse(relay.replace(/^ws(s?):/, "http$1:")).success)
         throw new AdminError("请填写 WSS 地址，不含路径。明文连接仅允许本机调试");
@@ -100,6 +187,7 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
       const email = field(input, "email").toLowerCase();
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new AdminError("邮箱格式不正确");
       if (op === "create-user") {
+        if (pending(email)) throw new AdminError("请先处理该邮箱的注册申请");
         if (queryUser(email)) throw new AdminError("邮箱已存在");
         run(
           "INSERT INTO users(email,name,salt,password,recovery,admin) VALUES(?,?,?,?,?,0)",
@@ -325,5 +413,5 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
     if (op === "state") return json(dashboard(actor));
     return json(transaction(db, () => change(actor, op, body)));
   }
-  return { handle, prefs, issue, audit, unavailable };
+  return { handle, prefs, issue, audit, unavailable, apply, registrations, pending, status, review };
 }

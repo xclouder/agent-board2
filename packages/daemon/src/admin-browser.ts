@@ -12,6 +12,7 @@ export function adminBrowser() {
   type Org = { id: string; name: string; owner: string };
   type Log = { at: number; actor: string; event: string; target: string };
   type State = {
+    registrations: import("@agentboard2/protocol").RegistrationRequest[];
     actor: string;
     users: User[];
     orgs: Org[];
@@ -50,7 +51,7 @@ export function adminBrowser() {
     rootProof = "",
     activation = "",
     query = "";
-  const policies: Record<string, string> = { invite: "邀请注册", closed: "关闭注册", open: "开放注册" };
+  const policies: Record<string, string> = { approval: "管理员审批", invite: "邀请注册", closed: "关闭注册", open: "开放注册" };
   const btn = (title: string, action: string, id = "", kind = "") =>
     `<button type="button" class="${kind}" data-act="${action}" data-id="${h(id)}">${title}</button>`;
   const field = (label: string, name: string, type = "text", value = "", attrs = "required") =>
@@ -145,6 +146,10 @@ export function adminBrowser() {
     return logs(state.events.filter((v) => matches(v.event, v.actor, v.target)));
   }
   function body() {
+    const queue = state.registrations.length ? `<section class="reviews"><header><h2>注册审批 · ${state.registrations.length}</h2><p>邮箱由申请人填写，请核实身份后再通过。</p></header>
+      ${state.registrations.map(r => `<div class="row"><div><b>${h(r.name)}</b> · ${h(r.email)}
+        <p>${h(new Date(r.created).toLocaleString())}　${h(r.note)}</p></div>
+        ${btn("通过","approve-request",r.id,"primary")}${btn("拒绝","reject-request",r.id)}</div>`).join("")}</section>` : "";
     const createUser = btn("＋ 创建用户", "create-user", "", "primary"),
       createOrg = btn("＋ 创建组织", "create-org");
     if (page === 0) {
@@ -157,7 +162,7 @@ export function adminBrowser() {
       return (
         title(pages[0], "管理账号、组织和服务访问策略", createOrg + createUser) +
         `<div class="cards">${cards.map(([k, v, d, i]) => `<section><div class="row">${icon(Number(i))}${k}</div><b>${v}</b><small>${d}</small></section>`).join("")}</div>
-    <section><header><h2>最近操作</h2>${btn("全部记录 →", "page", "4", "link")}</header>${logs(state.events.slice(0, 7))}</section>`
+    ${queue}<section><header><h2>最近操作</h2>${btn("全部记录 →", "page", "4", "link")}</header>${logs(state.events.slice(0, 7))}</section>`
       );
     }
     if (page === 3) {
@@ -183,7 +188,7 @@ export function adminBrowser() {
             ? "维护组织归属和成员，主机与任务仅本人可用"
             : "最近 200 条管理操作",
         page === 1 ? createUser : page === 2 ? createOrg : "",
-      ) + `<section><header>${search()}</header><div id="rows">${rows()}</div></section>`
+      ) + (page === 1 ? queue : "") + `<section><header>${search()}</header><div id="rows">${rows()}</div></section>`
     );
   }
   function render() {
@@ -259,6 +264,16 @@ export function adminBrowser() {
       page = Number(id);
       query = "";
       render();
+    }
+    if (action === "approve-request" || action === "reject-request") {
+      const request = state.registrations.find(r => r.id === id)!;
+      const approve = action === "approve-request";
+      dialog(approve ? "通过注册申请" : "拒绝注册申请", "review-registration",
+        `<p>${h(request.name)} · ${h(request.email)}</p><input type="hidden" name="decision" value="${approve ? "approved" : "rejected"}">` +
+        (approve ? `<label>同时加入组织（可选）<select name="org"><option value="">仅个人空间</option>
+        ${state.orgs.map(o => `<option value="${h(o.id)}">${h(o.name)}</option>`).join("")}</select></label>`
+        : field("拒绝原因（申请人可见）","reason","text","","maxlength=200")),
+        approve ? "确认通过" : "确认拒绝", id, !approve);
     }
     if (action === "create-user")
       dialog(

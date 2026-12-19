@@ -1,3 +1,4 @@
+import { accountRequest } from "@agentboard2/protocol";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -71,6 +72,21 @@ try {
   await createOrg("客户端研发", "chen@example.com");
   await createOrg("质量工程", "zhou@example.com");
   await shot("overview");
+  const origin = new URL(url).origin;
+  const applicant = { name:"陈阳", email:"yang@example.com", password, device:"test", note:"<b>申请加入</b>" };
+  const {receipt,recovery:proof} = await accountRequest(origin,"apply",applicant);
+  await page.reload();
+  await page.getByText(/<b>申请加入<\/b>/).waitFor();
+  await shot("review");
+  await btn("通过").click();
+  await page.locator("select[name=org]").selectOption({label:"质量工程"});
+  await btn("确认通过").click();
+  await btn("通过").waitFor({state:"detached"});
+  assert.equal((await accountRequest(origin,"registration-status",{receipt})).state,"approved");
+  const {token} = await accountRequest(origin,"login",{...applicant,proof});
+  const member = await accountRequest(origin,"directory",{},token);
+  assert.deepEqual(member.organizations.map(o=>o.name),["质量工程"]);
+  assert.equal(member.registrations,undefined);
   await btn("组织管理").click();
   await page.getByRole("row").filter({ hasText: "客户端研发" }).getByText("管理成员").click();
   await page.locator("select[name=email]").selectOption("zhou@example.com");

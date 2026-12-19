@@ -10,10 +10,11 @@ import {
 } from "@agentboard2/protocol";
 import { accountStorage } from "./connectionStorage";
 
+type Application = { server: string; email: string; receipt: string };
 type Session = { server: string; token: string; relay: string };
 export async function discover(server: string) {
   const info = await accountRequest<AccountInfo>(server, "info");
-  if (info.service !== "agentboard2" || !["open", "closed", "invite", "bootstrap"].includes(info.registration))
+  if (info.service !== "agentboard2" || !["approval", "open", "closed", "invite", "bootstrap"].includes(info.registration))
     throw Error("该地址未提供 AgentBoard2 账号服务");
   relayEndpointSchema.parse(info.relay);
   if (!info.relay.startsWith("wss://") && !/^ws:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(info.relay))
@@ -21,6 +22,12 @@ export async function discover(server: string) {
   return info;
 }
 export function useAccount() {
+  const [application, setApplication] = useState<Application>();
+  async function remember(value?: Application) {
+    if (active.current) return false;
+    setApplication(value);
+    return !!(await accountStorage(value ? JSON.stringify(value) : null).catch(() => null));
+  }
   const [ready, setReady] = useState(false);
   const [session, setSession] = useState<Session>();
   const [directory, setDirectory] = useState<AccountDirectory>();
@@ -65,7 +72,8 @@ export function useAccount() {
     void accountStorage()
       .then((value) => {
         if (!live || !value || active.current) return;
-        const saved: Session = JSON.parse(value);
+        const saved: Session | Application = JSON.parse(value);
+        if ("receipt" in saved) return setApplication(saved);
         active.current = saved;
         setSession(saved);
         void refresh(saved);
@@ -87,6 +95,7 @@ export function useAccount() {
   }, []);
   async function login(server: string, relay: string, result: AccountLogin) {
     const s = { server, relay, token: result.token };
+    setApplication(undefined);
     active.current = s;
     setSession(s);
     setDirectory(undefined);
@@ -104,5 +113,5 @@ export function useAccount() {
     fail("");
     await pending.catch(() => fail("本机已退出，服务器暂不可用，请从其他登录设备撤销该会话"));
   }
-  return { ready, session, directory, error, login, logout, request, refresh };
+  return { application, remember, ready, session, directory, error, login, logout, request, refresh };
 }
