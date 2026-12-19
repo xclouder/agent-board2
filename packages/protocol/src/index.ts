@@ -979,6 +979,23 @@ export interface AccountDirectory {
   sessions:{id:string;name:string;current:boolean;created:number}[];
 }
 export interface AccountLogin { token:string }
+export interface AccountLoginQr { code:string; expires:number }
+export const accountLoginQrPrefix = "agentboard2://login#";
+export function createAccountLoginQr(server:string,code:string):string{
+  const origin=accountOrigin.parse(server.trim().replace(/\/+$/,""));
+  const value=code.trim();
+  if(value.length<24||value.length>128||/\s/u.test(value))throw new Error("无效的登录二维码凭据");
+  return accountLoginQrPrefix+new URLSearchParams({server:origin,code:value}).toString();
+}
+export function parseAccountLoginQr(raw:string):{server:string;code:string}{
+  const text=raw.trim();
+  if(!text.startsWith(accountLoginQrPrefix))throw new Error("无效的 AgentBoard2 登录二维码");
+  const params=new URLSearchParams(text.slice(accountLoginQrPrefix.length));
+  const server=accountOrigin.safeParse(params.get("server")??"");
+  const code=(params.get("code")??"").trim();
+  if(!server.success||code.length<24||code.length>128||/\s/u.test(code))throw new Error("无效的 AgentBoard2 登录二维码");
+  return {server:server.data,code};
+}
 export class AccountError extends Error {constructor(message:string,readonly status:number){super(message)}}
 export async function accountRequest<T>(server:string,action:string,body:unknown={},token?:string):Promise<T>{
   if(!accountOrigin.safeParse(server).success)throw new Error("请输入 HTTPS 服务器地址，不含路径");

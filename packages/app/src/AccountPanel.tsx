@@ -6,9 +6,11 @@ import {
   type RegistrationStatus,
   type AccountHostStatus,
   type AccountLogin,
+  type AccountLoginQr,
   type Params,
 } from "@agentboard2/protocol";
 import { Button, Field, ErrorText, palette as p } from "./ui";
+import { AccountLoginQrCard, AccountQrScanner } from "./AccountQrLogin";
 import { desktopBridge } from "./connectionStorage";
 import { PersonalConfigs } from "./PersonalConfigs";
 import { OrganizationPanel } from "./OrganizationPanel";
@@ -73,6 +75,7 @@ export function AccountPanel({
   const [refreshId, reloadConfigs] = useState(0);
   const [danger, ask] = useState<{ label: string; run: () => Promise<void> }>();
   const [tab, choose] = useState("hosts");
+  const [scanningQr, setScanningQr] = useState(false);
   async function run(action: () => Promise<void>) {
     if (busy) return;
     wait(true);
@@ -160,6 +163,20 @@ export function AccountPanel({
     enter("");
     choose("hosts");
     configure(false);
+    setScanningQr(false);
+  }
+  async function redeemQrLogin(payload: { server: string; code: string }) {
+    const discovered = await discover(payload.server);
+    const result = await accountRequest<AccountLogin>(payload.server, "login-qr-redeem", {
+      code: payload.code,
+      device: device.trim() || (Platform.OS === "android" ? "Android" : "桌面客户端"),
+    });
+    address(payload.server);
+    reset();
+    setShowLogin(false);
+    setStatus(undefined);
+    if (!(await account.login(payload.server, discovered.relay, result)))
+      show("系统安全存储不可用，本次登录仅在当前窗口有效");
   }
   async function connect() {
     let normalized = server.trim().replace(/\/+$/, "");
@@ -261,7 +278,23 @@ export function AccountPanel({
       >
         {title !== "多设备互联" && <Text accessibilityRole="header" style={s.heading}>{title}</Text>}
         {!session ? (
-          application && !showLogin ? (
+          scanningQr ? (
+            <AccountQrScanner
+              busy={busy}
+              onScan={async (payload) => {
+                if (busy) return;
+                wait(true);
+                fail("");
+                show("");
+                try {
+                  await redeemQrLogin(payload);
+                } finally {
+                  wait(false);
+                }
+              }}
+              onCancel={() => setScanningQr(false)}
+            />
+          ) : application && !showLogin ? (
             <>
               <View style={s.box}>
                 <Text style={s.title}>
@@ -303,7 +336,14 @@ export function AccountPanel({
               </View>
               <Field label="账号服务器地址" value={server} onChange={address} placeholder="https://ab.example.com" />
               <Text style={s.note}>请连接可信的服务器。切换账号保留本机项目、任务和会话，远程访问需单独授权。</Text>
-              {action("连接服务器", connect, true)}
+              <View style={s.row}>
+                {action("连接服务器", connect, true)}
+                {Platform.OS === "android" && (
+                  <Button disabled={busy} onPress={() => { fail(""); show(""); setScanningQr(true); }}>
+                    扫码直接登录
+                  </Button>
+                )}
+              </View>
               <View style={s.box}>
                 <Text style={s.title}>还没有服务器？</Text>
                 <Text style={s.note}>把部署提示词交给你的 Agent，它会询问 SSH 连接信息并协助部署。</Text>
@@ -409,6 +449,11 @@ export function AccountPanel({
                   }}
                 >
                   {register ? "使用已有账号" : "注册新账号"}
+                </Button>
+              )}
+              {!register && Platform.OS === "android" && (
+                <Button kind="ghost" disabled={busy} onPress={() => { fail(""); show(""); setScanningQr(true); }}>
+                  扫码直接登录
                 </Button>
               )}
             </>
@@ -584,6 +629,17 @@ export function AccountPanel({
                           </View>
                         </View>
                       ))}
+                    {Platform.OS !== "android" && (
+                      <AccountLoginQrCard
+                        server={session.server}
+                        sessionCount={user.sessions.length}
+                        disabled={busy}
+                        requestQr={() => account.request<AccountLoginQr>("login-qr")}
+                        cancelQr={() => account.request("login-qr-cancel").then(() => undefined)}
+                        refreshAccount={() => account.refresh()}
+                        onLoggedIn={show}
+                      />
+                    )}
                     {local && (
                       <View style={s.box}>
                         <Text style={s.title}>本机数据备份</Text>

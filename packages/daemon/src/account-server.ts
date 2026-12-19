@@ -117,6 +117,33 @@ export function accountServer(options: Options) {
       throttle("status", 600);
       return web.status(field("receipt"));
     }
+    if (action === "login-qr-redeem") {
+      const value = field("code", 128),
+        device = field("device", 100);
+      throttle("auth", 120);
+      throttle("login-qr-redeem", 30);
+      if (value.length < 24 || /\s/u.test(value)) deny("登录二维码无效或已过期");
+      return transaction(db, () => {
+        const now = Date.now();
+        const row = one("SELECT purpose FROM codes WHERE digest=? AND expires>?", hash(value), now);
+        const purpose = typeof row?.purpose === "string" ? row.purpose : "";
+        if (!purpose.startsWith("login:") || !consume(purpose, value)) deny("登录二维码无效或已过期");
+        const email = purpose.slice(6);
+        const user = one("SELECT email FROM users WHERE email=?", email);
+        if (!user || web.unavailable(email)) deny("账号不可用");
+        const session = secret();
+        run(
+          "INSERT INTO sessions VALUES(?,?,?,?,?,?)",
+          randomUUID(),
+          email,
+          hash(session),
+          device,
+          now,
+          now + web.prefs().days * 1440 * minute,
+        );
+        return { token: session };
+      });
+    }
     if (action === "register" || action === "apply" || action === "login") {
       const email = emailField(),
         device = field("device", 100);
@@ -427,7 +454,23 @@ export function accountServer(options: Options) {
       run("INSERT INTO codes VALUES(?,?,?)", hash(value), "invite", Date.now() + 10 * minute);
       return { code: value };
     }
+    if (action === "login-qr") {
+      if (web.unavailable(email)) deny("账号不可用", 401);
+      throttle("login-qr:" + email, 20);
+      const value = secret(),
+        expires = Date.now() + 3 * minute;
+      return transaction(db, () => {
+        run("DELETE FROM codes WHERE purpose=?", "login:" + email);
+        run("INSERT INTO codes VALUES(?,?,?)", hash(value), "login:" + email, expires);
+        return { code: value, expires };
+      });
+    }
+    if (action === "login-qr-cancel") {
+      run("DELETE FROM codes WHERE purpose=?", "login:" + email);
+      return {};
+    }
     if (action === "logout" || action === "revoke") {
+      if (action === "logout") run("DELETE FROM codes WHERE purpose=?", "login:" + email);
       run("DELETE FROM sessions WHERE id=? AND email=?", action === "logout" ? String(session.id) : field("id"), email);
       return {};
     }
