@@ -235,18 +235,19 @@ export function webAdmin(db: DatabaseSync, defaultRelay: string, throttle: (k: s
     if (!org) throw new AdminError("组织不存在");
     const name = String(org.name);
     if (op === "git-source" || op === "git-drop") {
-      const scope = field(input, "scope", 64);
+      const parsed = orgSource.safeParse({ kind:"git", location:field(input,"location",2048), ref:input.ref||undefined });
+      if (!parsed.success) throw new AdminError("请检查分支及不含凭据的 HTTPS 或 SSH 仓库地址");
+      const {location,ref} = parsed.data;
       const sources: OrgSource[] = JSON.parse(String(org.sources));
-      const next = sources.filter(s => s.scope !== scope);
+      const next = sources.filter(s => s.location !== location || s.ref !== ref);
       if (op === "git-source") {
-        const parsed = orgSource.safeParse({ kind:"git", scope, location:field(input,"location",2048), ref:input.ref||undefined });
-        if (!parsed.success) throw new AdminError("请检查命名空间、分支及不含凭据的 HTTPS 或 SSH 仓库地址");
+        if(next.length !== sources.length) throw new AdminError("该仓库和版本已添加");
         next.push(parsed.data);
         if(next.length>128) throw new AdminError("组织来源过多");
       } else if(next.length===sources.length) throw new AdminError("来源不存在");
       if(String(input.revision)!==String(org.revision)) throw new AdminError("组织来源已更新，请刷新",409);
       run("UPDATE organizations SET sources=?,revision=revision+1 WHERE id=?",JSON.stringify(next),id);
-      audit(actor,op==="git-drop"?"撤下 Git 来源":"设置 Git 来源",name+" · @"+scope);
+      audit(actor,op==="git-drop"?"撤下 Git 来源":"设置 Git 来源",name+" · "+location+" · "+(ref||"HEAD"));
       return {};
     }
     if (op === "dissolve") {

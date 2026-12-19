@@ -935,12 +935,18 @@ export interface AccountHostStatus {
 export interface AccountInfo { bootstrapExpiresAt?:number; service:"agentboard2"; relay:string; registration:"approval"|"bootstrap"|"open"|"invite"|"closed" }
 export const personalWorkspace=z.object({id:z.string().uuid(),email:z.string().email(),kind:z.literal("personal")});
 export type PersonalWorkspace=z.infer<typeof personalWorkspace>;
-export const orgSource=sourceConfig.pick({scope:true,location:true,ref:true}).extend({
+export const orgSource=sourceConfig.pick({location:true,ref:true}).extend({
+ // Older subscriptions may already pin a discovered namespace.
+ scope:sourceConfig.shape.scope.optional(),
  kind:z.literal("git"),
  location:z.string().max(2048).regex(/^https:\/\/[a-zA-Z0-9.-]+(?::\d+)?\/[\w./-]+$|^git@[\w.-]+:[\w./-]+$|^ssh:\/\/git@[\w.-]+(?::\d+)?\/[\w./-]+$/),
  ref:z.string().max(200).regex(/^[a-zA-Z0-9_][\w./-]*$/).optional()
 }).strict();
 export type OrgSource=z.infer<typeof orgSource>;
+export function matchesGitSource(repo:OrgSource, source:{kind:string;location:string;ref?:string;scope?:string}) {
+  return source.kind==="git" && source.location===repo.location && source.ref===repo.ref &&
+    (!repo.scope || repo.scope===source.scope);
+}
 export interface Organization {id:string;name:string;owner:boolean;revision:number;sources:OrgSource[];members:{id:string;name:string}[]}
 export function displayDefinition(catalog:Catalog|undefined,item:{id:string;name:string}){
  const ref=catalog?.references?.[item.id];

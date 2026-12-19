@@ -14,7 +14,7 @@ export function gitConfig(root) {
       { cwd: dir, windowsHide: true, stdio: "pipe" },
     );
   git("init", "-b", "main");
-  const source = { kind: "git", scope: "team", location: "https://example.invalid/dev/tools.git", ref: "main" };
+  const source = { kind: "git", location: "https://example.invalid/dev/tools.git", ref: "main" };
   const env = {
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "url." + pathToFileURL(dir).href + ".insteadOf",

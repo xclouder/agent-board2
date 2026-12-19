@@ -87,14 +87,14 @@ try {
   assert.equal(member.registrations,undefined);
   await btn("组织管理").click();
   await page.getByRole("row").filter({hasText:"质量工程"}).getByText("Git 来源").click();
-  await fill("scope","team");
+  assert.equal(await page.locator("input[name=scope]").count(),0);
   await fill("location","https://example.com/team.git");
   await fill("ref","main");
   await btn("保存来源").click();
   await btn("撤下").waitFor();
   await shot("git-sources");
   const refreshed=await accountRequest(origin,"directory",{},token);
-  assert.deepEqual(refreshed.organizations[0].sources,[{kind:"git",scope:"team",location:"https://example.com/team.git",ref:"main"}]);
+  assert.deepEqual(refreshed.organizations[0].sources,[{kind:"git",location:"https://example.com/team.git",ref:"main"}]);
   page.once("dialog",d=>d.accept());
   await btn("撤下").click();
   await btn("撤下").waitFor({state:"detached"});

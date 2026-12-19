@@ -494,7 +494,10 @@ export class LibraryService {
       const existing = db.sources.find((s) => s.id === c.source.id);
       if (!existing && c.source.kind !== "local" && c.source.kind !== "git")
         throw new Error("新增能力源仅支持本地目录和 Git 仓库");
-      const input = { ...c.source, scope: c.source.scope ?? existing?.scope ?? "" };
+      const declared = c.source.organizationId
+        ? this.refs?.sources.find(s=>s.organization.id===c.source.organizationId && s.location===c.source.location && s.ref===c.source.ref)?.scope
+        : c.source.scope;
+      const input = { ...c.source, scope: declared ?? existing?.scope ?? "" };
       if (!authorizedSource(this.refs, input)) throw Error("组织来源已失效，请刷新");
       if (c.source.id && !existing) throw new Error("来源不存在");
       if (
@@ -700,7 +703,7 @@ export class LibraryService {
             (owner.id === from || this.refs?.sources.some(
               (v) =>
                 v.organization.id === from &&
-                v.scope === owner.scope &&
+                (!v.scope || v.scope === owner.scope) &&
                 v.location === owner.location &&
                 v.ref === owner.ref,
             ))

@@ -351,10 +351,17 @@ export function accountServer(options: Options) {
       if (action === "org-config") deny("请在 Git 仓库中维护组织角色和团队", 400);
       if (action !== "org-source" && action !== "org-drop") deny();
       const parsed = orgSource.safeParse(input.source);
-      if (action === "org-source" && !parsed.success) deny("只允许不含凭据的 Git 仓库、命名空间和分支或标签");
-      const scope = parsed.data?.scope ?? field("scope");
-      const sources: OrgSource[] = JSON.parse(String(org.sources)).filter((s: OrgSource) => s.scope !== scope);
-      if (action === "org-source" && parsed.data) sources.push(parsed.data);
+      const current: OrgSource[] = JSON.parse(String(org.sources));
+      let sources: OrgSource[];
+      if (parsed.success) {
+        const { kind, location, ref } = parsed.data;
+        sources = current.filter(s => s.location !== location || s.ref !== ref);
+        if (action === "org-source") sources.push({ kind, location, ref });
+      } else if (action === "org-drop" && !input.source) {
+        const scope = field("scope");
+        sources = current.filter(s => s.scope !== scope);
+      } else return deny("只允许不含凭据的 Git 仓库和分支或标签");
+      if (action === "org-drop" && sources.length === current.length) deny("来源不存在");
       if (sources.length > 128) deny("组织能力源过多");
       if (
         typeof input.revision !== "number" ||

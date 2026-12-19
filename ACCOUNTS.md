@@ -110,9 +110,9 @@ node --input-type=module -e "import {teamRelay} from './tests/fixtures/team-rela
 
 ### 组织角色与常驻团队
 
-组织空间只分发 Git 来源。管理员在 Web 后台「组织管理 → Git 来源」填写命名空间、HTTPS 或 SSH 地址和分支或标签（默认 HEAD）。组织所有者也可在桌面端发布已订阅的远程 Git 来源。账号服务不拉取仓库、不接收组织角色和团队正文。凭据由各执行主机的 Git 管理。
+组织空间只分发 Git 来源。管理员在 Web 后台「组织管理 → Git 来源」只需填写 HTTPS 或 SSH 仓库地址，可选填分支或标签（默认 HEAD）。组织所有者也可在桌面端发布已订阅的远程 Git 来源。账号服务不拉取仓库、不接收组织角色和团队正文。凭据由各执行主机的 Git 管理。
 
-1. 在仓库根目录的 `agentboard.yaml` 声明 `namespace`，与后台保持一致。在 `roles/*.json` 和 `teams/*.json` 分别存放角色和团队，每个文件一个对象。字段对应协议中的 `roleConfig` 和 `rosterConfig`，必须提供组织内唯一且稳定的 UUID。每类最多 256 个文件，清单和定义合计不超过 4 MiB。
+1. 在仓库根目录的 `agentboard.yaml` 声明 `namespace`。执行主机首次扫描时自动识别命名空间，后续同步会检查它是否发生变化。若其他仓库已占用同一命名空间，扫描将停止且不会覆盖已有订阅。在 `roles/*.json` 和 `teams/*.json` 分别存放角色和团队，每个文件一个对象。字段对应协议中的 `roleConfig` 和 `rosterConfig`，必须提供组织内唯一且稳定的 UUID。每类最多 256 个文件，清单和定义合计不超过 4 MiB。
 2. 团队成员的 `roleId` 使用同仓库的角色 UUID，并指定相同的 `providerId`。`needs` 为从零开始的前置成员下标。修改后提交并推送。不要在仓库中填写私密路径、口令或令牌。
 3. 成员在执行主机「组织空间 → 扫描并审查版本」确认来源，再在能力管理中批准需要的 Skill 和 MCP。单机也可以通过「能力管理 → Git 仓库」订阅本机 Git 路径。只有提交后的内容生效。
 

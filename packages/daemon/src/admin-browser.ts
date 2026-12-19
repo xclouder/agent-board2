@@ -9,7 +9,7 @@ export function adminBrowser() {
     disabled: number;
     devices: number;
   };
-  type Org = { revision:number; sources:{scope:string;location:string;ref?:string}[]; id: string; name: string; owner: string };
+  type Org = { revision:number; sources:{scope?:string;location:string;ref?:string}[]; id: string; name: string; owner: string };
   type Log = { at: number; actor: string; event: string; target: string };
   type State = {
     registrations: import("@agentboard2/protocol").RegistrationRequest[];
@@ -228,9 +228,8 @@ export function adminBrowser() {
     const o=group(id);
     dialog(h(o.name)+" · Git 来源","git-source",
       '<input type="hidden" name="revision" value="'+o.revision+'">'+
-      '<p>客户端确认来源后，从仓库读取 roles/*.json 和 teams/*.json。凭据仅在执行主机配置。</p>'+
-      o.sources.map(s=>`<div class="member"><div><b>@${h(s.scope)} · ${h(s.ref || "HEAD")}</b><p>${h(s.location)}</p></div>${btn("撤下","git-drop",id+":"+s.scope,"link danger")}</div>`).join("")+
-      field("命名空间（与 agentboard.yaml 一致）","scope")+
+      '<p>执行主机扫描仓库时自动识别命名空间，读取角色和团队。Git 凭据仅在执行主机配置。</p>'+
+      o.sources.map((s,i)=>`<div class="member"><div><b>${h(s.ref || "HEAD")}</b><p>${h(s.location)}</p></div>${btn("撤下","git-drop",id+":"+i,"link danger")}</div>`).join("")+
       field("Git 仓库地址","location")+field("分支或标签（默认 HEAD）","ref","text","","maxlength=200"),
       "保存来源",id);
   }
@@ -288,9 +287,10 @@ export function adminBrowser() {
       dialog("创建组织", action, field("组织名称", "name") + picker("组织所有者", active), "创建组织");
     if(action==="git") repositories(id);
     if(action==="git-drop"){
-      const [org,scope]=id.split(":");
-      if(confirm("确认撤下 @"+scope+"？新任务将无法使用该来源。")){
-        await api(action,{id:org,scope,revision:String(group(org).revision)});
+      const [org,index]=id.split(":");
+      const {location,ref}=group(org).sources[Number(index)];
+      if(confirm("确认撤下 "+location+" · "+(ref||"HEAD")+"？新任务将无法使用该来源。")){
+        await api(action,{id:org,location,ref:ref||"",revision:String(group(org).revision)});
         await refresh();
         repositories(org);
       }
@@ -390,7 +390,6 @@ export function adminBrowser() {
     if (op === "activate") data.link = activation;
     if (op === "bootstrap") data.proof = rootProof;
     if (op === "settings" && !confirm("确认更新全局注册策略、会话有效期和 Relay 地址？")) return;
-    if(op==="git-source" && group(id).sources.some(s=>s.scope===data.scope.trim()) && !confirm("确认替换同名 Git 来源？"))return;
     const result = await api(op, { ...data, id });
     rootProof = "";
     if (op === "activate") {

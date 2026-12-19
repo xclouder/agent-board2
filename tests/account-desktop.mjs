@@ -74,7 +74,7 @@ try {
   await shot("workspace-organizations");
   await button("扫描并审查版本").click();
   await button("确认").click();
-  await page.getByText(/扫描完成/).waitFor();
+  await page.getByText(/扫描完成 · @team/).waitFor();
   if(await button("新建组织角色").count())throw Error("Unexpected org editor");
   }
   if(await button("导入个人空间").count())throw Error("Unexpected import action");

@@ -182,7 +182,9 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     expect(refs.revision).toBe(1);
     expect(refs.roles[0].id).toBe(reference);
     expect(refs.rosters[0].members[0].roleId).toBe(reference);
-    expect(refs.organizationSources?.[0].scope).toBe(source.scope);
+    expect(refs.organizationSources?.[0].scope).toBeUndefined();
+    expect(refs.sources[0]).toMatchObject({scope:"team", scopeOrigin:"manifest"});
+    expect(refs.references![reference].scope).toBe("team");
     expect((await a.call("team.library", {})).roles).toHaveLength(2);
     expect((await b.call("team.shared", {})).roles).toHaveLength(0);
     await expect(
@@ -239,7 +241,7 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     orgRoster.members[0].roleId = randomUUID();
     commit();
     expect(Object.values((await b.call("team.library", {})).gitIssues!)[0]).toContain("无效角色");
-    await call("org-drop", { id: org.id, scope: source.scope, revision: 1 }, owner.token);
+    await call("org-drop", { id: org.id, source, revision: 1 }, owner.token);
     const remaining = await b.call("team.library", {});
     expect(remaining.roles).toHaveLength(0);
     expect(remaining.rosters).toHaveLength(1);

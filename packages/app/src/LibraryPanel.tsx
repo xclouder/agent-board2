@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
-import { skillCommand } from "@agentboard2/protocol";
+import { matchesGitSource, skillCommand } from "@agentboard2/protocol";
 import type { Artifact, Catalog, Params, RoleConfig, Snapshot } from "@agentboard2/protocol";
 import { SharedPicker, type TeamHost } from "./TeamSharing";
 import { TeamNavigation } from "./teamNavigation";
@@ -387,14 +387,13 @@ function Sources({ hostKey, db, busy, save, select }: Editor & { select(v: strin
         </View>
       )}
       {db.organizationSources?.map(({ organization, ...repo }) => {
-        const existing = db.sources.find((v) => v.scope === repo.scope);
-        const matching =
-          existing && existing.kind === "git" && existing.location === repo.location && existing.ref === repo.ref;
+        const existing = db.sources.find(v=>matchesGitSource(repo,v)) ?? db.sources.find(v=>v.scope===repo.scope);
+        const matching = existing && matchesGitSource(repo,existing);
         return (
-          <View style={s.card} key={organization.id + repo.scope}>
+          <View style={s.card} key={organization.id + repo.location + "#" + (repo.ref || "")}>
             <View style={s.row}>
               <Text style={[s.flex, s.title]}>
-                @{repo.scope} · {organization.name}
+                {organization.name} · {matching ? "@" + existing.scope : "扫描后自动识别命名空间"}
               </Text>
               <Button
                 disabled={busy || (!!existing && !matching)}

@@ -3,6 +3,7 @@ import {
   type Source,
   orgRef,
   orgSource,
+  matchesGitSource,
   type Catalog,
   type OrgReference,
   type SourceConfig,
@@ -45,7 +46,7 @@ export async function organizationReferences(
     return (
       lookup.has(s.id) ||
       sources.some(
-        (v) => lookup.has(v.organization.id) && v.scope === s.scope && v.location === s.location && v.ref === s.ref,
+        (v) => lookup.has(v.organization.id) && matchesGitSource(v,s),
       )
     );
   });
@@ -83,9 +84,7 @@ export async function organizationReferences(
         available.find(
           (s) =>
             (!s.organizationId || s.organizationId === org.id) &&
-            s.scope === repo.scope &&
-            s.location === repo.location &&
-            s.ref === repo.ref,
+            matchesGitSource(repo,s),
         ),
       )
       .filter((s) => !!s);
@@ -157,10 +156,7 @@ export function authorizedSource(
     refs?.sources.some(
       (v) =>
         v.organization.id === s.organizationId &&
-        v.scope === s.scope &&
-        v.location === s.location &&
-        v.ref === s.ref &&
-        s.kind === "git",
+        matchesGitSource(v,s),
     )
   );
 }

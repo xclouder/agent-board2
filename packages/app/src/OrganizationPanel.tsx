@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
-import { orgSource, type Organization, type OrgSource, type AccountDirectory } from "@agentboard2/protocol";
+import { matchesGitSource, orgSource, type Organization, type OrgSource, type AccountDirectory } from "@agentboard2/protocol";
 import { Button, ErrorText, Field, palette as p } from "./ui";
 import { SettingMenu } from "./ProviderSettings";
 import type { useFleet } from "./useFleet";
@@ -107,7 +107,7 @@ function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
   useEffect(() => {
     ask(undefined);
   }, [org.revision]);
-  const label = (v: OrgSource) => "@" + v.scope + " · " + (v.ref || "HEAD") + "\n" + v.location;
+  const label = (v: OrgSource) => (v.scope ? "@" + v.scope + " · " : "") + (v.ref || "HEAD") + "\n" + v.location;
   async function subscribe(source: OrgSource) {
     if (!local) return;
     const directory = await account.request<AccountDirectory>("directory");
@@ -115,11 +115,11 @@ function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
     if (
       !current ||
       current.revision !== org.revision ||
-      !current.sources.some((s) => s.scope === source.scope && s.location === source.location && s.ref === source.ref)
+      !current.sources.some((s) => s.location === source.location && s.ref === source.ref)
     )
       throw Error("成员权限或来源已变更，请刷新");
     const db = await local.call("team.library", {});
-    const old = db.sources.find((item) => item.scope === source.scope);
+    const old = db.sources.find(item => matchesGitSource(source,item)) ?? db.sources.find(item => item.scope === source.scope);
     if (old && (old.kind !== "git" || old.location !== source.location || old.ref !== source.ref))
       throw Error("个人空间已有不同的同名来源，未覆盖");
     const scanned = await local.call("team.manage", {
@@ -129,13 +129,13 @@ function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
         source: { ...orgSource.parse(source), organizationId: old ? old.organizationId : org.id, id: old?.id },
       },
     });
-    const currentSource = scanned.sources.find(s=>s.scope===source.scope);
+    const currentSource = scanned.sources.find(s=>matchesGitSource(source,s));
     const issue = currentSource && scanned.gitIssues?.[currentSource.id];
     const count = (items: {id:string}[]) => items.filter(item => {
       const ref = scanned.references?.[item.id];
-      return ref?.id===org.id && ref.scope===source.scope;
+      return ref?.id===org.id && ref.scope===currentSource?.scope;
     }).length;
-    show(issue ? "Git 配置不可用 · " + issue : "扫描完成 · " + count(scanned.roles) + " 个角色 · " + count(scanned.rosters) + " 个团队。请在能力管理中批准需要的版本。");
+    show(issue ? "Git 配置不可用 · " + issue : "扫描完成 · @" + currentSource?.scope + " · " + count(scanned.roles) + " 个角色 · " + count(scanned.rosters) + " 个团队。请在能力管理中批准需要的版本。");
   }
   return (
     <View style={s.box}>
@@ -204,7 +204,7 @@ function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
                 disabled={busy}
                 onPress={() =>
                   ask({
-                    label: "将下列来源发布给组织成员并替换同名条目？\n" + label(v),
+                    label: "将下列来源发布给组织成员？命名空间由执行主机从仓库自动识别。\n" + label(v),
                     run: async () => {
                       await mutate("org-source", { source: v });
                       set([]);
@@ -228,7 +228,7 @@ function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
         </Button>
       )}
       {org.sources.map((v) => (
-        <View key={v.scope} style={s.row}>
+        <View key={v.location+"#"+(v.ref||"")} style={s.row}>
           <Text selectable style={[s.note, { flex: 1 }]}>
             {label(v)}
           </Text>
@@ -249,7 +249,7 @@ function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
             <Button
               disabled={busy}
               onPress={() =>
-                ask({ label: "停止向组织发布 @" + v.scope + "？", run: () => mutate("org-drop", { scope: v.scope }) })
+                ask({ label: "停止向组织发布以下来源？\n" + label(v), run: () => mutate("org-drop", { source: v }) })
               }
             >
               撤下
