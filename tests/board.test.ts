@@ -2724,10 +2724,8 @@ test("team library pins Git packages, migrates roles and keeps running objective
     db=await client.call("team.manage",{change,revision:db.revision});
   };
   await change({op:"sync",source:{kind:"git",scope:"test",location}});
-  expect(db.releases).toEqual([]);
   const name="@test/demo";
-  const select=()=>change({op:"select",sourceId:db.sources[0].id,name,digest:db.sources[0].packages[0].digest});
-  await select();
+  expect(db.releases[0]).toMatchObject({name,version:"1.0.0"});
   await change({op:"role",role:{name:"Developer",providerId,persona:"Be precise",manual:true,
     skills:[{name,range:"^1.0.0",optional:false}],mode:"inherit",servers:[]}});
   const role=db.roles[0];
@@ -2741,8 +2739,6 @@ test("team library pins Git packages, migrates roles and keeps running objective
   expect((await client.call("board.get",{})).teamTasks?.[0]).toMatchObject({teamId:id,title:"Login",teamMain:{label:"QA",total:2}});
   publish("2.0.0");
   await change({op:"sync",source:db.sources[0]});
-  expect(db.releases[0].version).toBe("1.0.0");
-  await select();
   expect(db.releases[0].version).toBe("2.0.0");
   expect((await client.call("team.previewRole",{role})).packages[0].version).toBe("1.0.0");
   await expect(change({op:"remove",name})).rejects.toThrow();
@@ -2779,8 +2775,7 @@ test("role skills are native on first turn and require independently approved ch
   await client.call("provider.set", {providerId, config:{command:process.execPath,args:[fixture,providerId],env:{FIXTURE_TASK_OPTIONS:"1"}}});
   writeFileSync(join(location,"SKILL.md"),"---\nname: native-demo\ndescription: Fixture\n---\n# Example");
   let db = await client.call("team.manage",{revision:0,change:{op:"sync",source:{scope:"test",kind:"local",location}}});
-  const src = db.sources[0], { name, digest } = src.packages[0];
-  db = await client.call("team.manage",{revision:db.revision,change:{op:"select",sourceId:src.id,name,digest}});
+  const { name, digest } = db.sources[0].packages[0];
   const check = JSON.stringify([process.execPath,"check.cjs"]);
   db = await client.call("team.manage",{revision:db.revision,change:{op:"role",role:{
     name:"Developer",providerId,persona:"Be precise",manual:true,mode:"inherit",servers:[],
@@ -2838,29 +2833,27 @@ test("portable capability sources resolve the same skill and MCP names across ho
     expect(source.packages.map(p=>p.name).sort()).toEqual(["@android/logs","@android/trace"]);
   }
   const {name,digest}=first.packages.find(p=>p.kind==="skill")!;
-  await a.call("team.manage",{revision:1,change:{op:"select",sourceId:first.id,name,digest}});
-  await b.call("team.manage",{revision:1,change:{op:"select",sourceId:repo.id,name,digest}});
   const role={name:"QA",providerId:"codex",persona:"",manual:true,mode:"inherit" as const,servers:[],
     skills:[{name,range:"latest",optional:false}]};
   const sourceLock=await a.call("team.previewRole",{role});
   expect((await b.call("team.previewRole",{role})).packages[0]).toMatchObject({name,digest,version:sourceLock.packages[0].version});
-  await expect(sync(a,2,{kind:"git",location})).rejects.toThrow("已被其他来源");
-  await expect(sync(a,2,{...local,scope:"other"})).rejects.toThrow("冲突");
+  await expect(sync(a,1,{kind:"git",location})).rejects.toThrow("已被其他来源");
+  await expect(sync(a,1,{...local,scope:"other"})).rejects.toThrow("冲突");
   writeFileSync(file,"namespace: changed\n");
-  await expect(sync(a,2,first)).rejects.toThrow("冲突");
+  await expect(sync(a,1,first)).rejects.toThrow("冲突");
   writeFileSync(file,"namespace: 'Bad Name'\n");
-  await expect(sync(a,2,first)).rejects.toThrow("无效");
+  await expect(sync(a,1,first)).rejects.toThrow("无效");
   writeFileSync(file,"{}");
-  await expect(sync(a,2,first)).rejects.toThrow("移除命名空间");
-  await expect(sync(a,2,local)).rejects.toThrow("未声明命名空间");
-  const legacy=(await sync(b,2,{...local,scope:"legacy"})).sources.find(s=>s.scope==="legacy")!;
+  await expect(sync(a,1,first)).rejects.toThrow("移除命名空间");
+  await expect(sync(a,1,local)).rejects.toThrow("未声明命名空间");
+  const legacy=(await sync(b,1,{...local,scope:"legacy"})).sources.find(s=>s.scope==="legacy")!;
   expect(legacy.scopeOrigin).toBe("legacy");
-  expect((await sync(b,3,legacy)).sources.find(s=>s.id===legacy.id)?.scope).toBe("legacy");
+  expect((await sync(b,2,legacy)).sources.find(s=>s.id===legacy.id)?.scope).toBe("legacy");
   const saved=await a.call("team.library",{});
-  expect(saved.revision).toBe(2);
-  expect(saved.releases[0]).toMatchObject({name,digest});
+  expect(saved.revision).toBe(1);
+  expect(saved.releases.find(r=>r.name===name)).toMatchObject({name,digest});
   writeFileSync(join(location,"skills","skill.json"),JSON.stringify({name:"@android/trace"}));
-  expect((await sync(a,2,first)).sources[0]).toMatchObject({scope:"android",scopeOrigin:"package"});
+  expect((await sync(a,1,first)).sources[0]).toMatchObject({scope:"android",scopeOrigin:"package"});
   writeFileSync(join(location,"mcp.yaml"),"name: '@other/logs'\ncommand: node\n");
-  await expect(sync(a,3,first)).rejects.toThrow("冲突");
+  await expect(sync(a,2,first)).rejects.toThrow("冲突");
 },30000);

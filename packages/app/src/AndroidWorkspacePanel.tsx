@@ -4,6 +4,7 @@ import { Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, Scro
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { BoardClient } from "@agentboard2/client";
 import type { ChatAttachment, Results, WorkspaceBranchChange, WorkspaceBranchComparison, WorkspaceChange, WorkspaceCommit, WorkspaceEntry, WorkspaceGitActions, WorkspaceLocalBranches, WorkspaceSearchHit, WorkspaceText } from "@agentboard2/protocol";
+import { AndroidChatImageViewer, type ChatImage } from "./AndroidChatImageViewer";
 import { AndroidChatSheet } from "./AndroidChatSheet";
 import { AndroidFileTransfer } from "./AndroidFileTransfer";
 import { AndroidBranchPicker } from "./AndroidBranchPicker";
@@ -487,8 +488,7 @@ export function AndroidWorkspacePanel({ kind, machineKey, projectId, projectName
             </View>)}
           </>}
           {page.kind === "preview" && content && "kind" in content && content.kind === "image" &&
-            <Image style={styles.image} resizeMode="contain" accessibilityLabel={content.name}
-              source={{ uri: `data:${content.mimeType};base64,${content.data}` }} />}
+            <WorkspaceImage image={content} />}
           {page.kind === "preview" && content && "text" in content && <>
             <ScrollView horizontal><Text selectable style={styles.code}>{"kind" in content ? content.text : content.text ?
               content.text.split("\n").map((line, lineNumber, lines) => <Text key={lineNumber}
@@ -586,6 +586,17 @@ function WorkspaceRow({ title, subtitle, folder, status, flat, plain, icon, disa
     {trailing}
     {!statusLeading && <View style={styles.forward}><ComposerIcon name="chevron" size={15} /></View>}
   </Pressable>;
+}
+
+function WorkspaceImage({ image }: { image: ChatImage }) {
+  const [expanded, setExpanded] = useState(false);
+  return <>
+    <Pressable accessibilityRole="imagebutton" accessibilityLabel={`全屏查看 ${image.name}`} onPress={() => setExpanded(true)}>
+      <Image style={styles.image} resizeMode="contain" source={{ uri: `data:${image.mimeType};base64,${image.data}` }} />
+      <Text style={styles.subtitle}>轻触图片全屏查看</Text>
+    </Pressable>
+    {expanded && <AndroidChatImageViewer image={image} close={() => setExpanded(false)} />}
+  </>;
 }
 
 const styles = StyleSheet.create({

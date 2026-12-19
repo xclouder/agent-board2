@@ -46,18 +46,16 @@ test("large tools stream, deduplicate, survive cleanup and detect changes", asyn
   const change = (change: LibraryChange) => svc.manage({ revision: state.library?.revision ?? 0, change });
   let db = await change({ op: "sync", source: { kind: "local", location } });
   const root = join(home, "capability-store");
-  expect(existsSync(root)).toBe(false);
+  expect(existsSync(root)).toBe(true);
   expect(db.sources[0].packages.map((p) => p.kind)).toEqual(["skill", "skill"]);
-  const approve = async (name: string) => {
+  expect(db.releases.map((p) => p.name).sort()).toEqual(["@test/a", "@test/b"]);
+  const snap = (name: string) => {
     const pkg = db.sources[0].packages.find((p) => p.name === name)!;
     expect(pkg.files).toContain(".client/mcp.json");
-    const before = db.storage.bytes;
-    db = await change({ op: "select", sourceId: db.sources[0].id, name, digest: pkg.digest });
-    expect(db.storage.bytes - before).toEqual(pkg.additionalBytes);
     return join(root, pkg.digest, "binary");
   };
-  const a = await approve("@test/a"),
-    b = await approve("@test/b");
+  const a = snap("@test/a"),
+    b = snap("@test/b");
   expect(statSync(a, { bigint: true }).ino).toBe(statSync(b, { bigint: true }).ino);
   expect(db.storage.bytes).toBeLessThan(34 * 1024 * 1024);
   db = await change({ op: "remove", name: "@test/a" });
@@ -79,6 +77,15 @@ test("large tools stream, deduplicate, survive cleanup and detect changes", asyn
   expect(roleSkills(home, lock)?.items[0].name).toBe("b");
   writeFileSync(b, "tampered");
   expect(() => roleSkills(home, lock)).toThrow("缓存已修改");
+  // Simulate upgrading from a legacy state where a source was synced before auto-activation.
+  state.library!.releases = [];
+  state.library!.removed = undefined;
+  await svc.ensureSynced();
+  expect(svc.list().releases.map((p) => p.name).sort()).toEqual(["@test/a", "@test/b"]);
+  // Unsubscribing a source with no role/binding references cleans up its auto-activated releases.
+  db = await change({ op: "forget", id: db.sources[0].id });
+  expect(db.sources).toEqual([]);
+  expect(db.releases).toEqual([]);
 }, 60000);
 
 test("Git and directory hashes agree above 512 files and 8 MiB including a standalone MCP", async () => {

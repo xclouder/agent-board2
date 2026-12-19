@@ -148,15 +148,17 @@ export function DesktopSingleChatImage({ entry, close }: { entry: ChatGalleryIma
   return <DesktopImageDialog images={[entry]} index={0} close={close} />;
 }
 
-type Drag = { id: number; start: ImagePoint; last: ImagePoint; pan: boolean; alt: boolean; moved: boolean };
+type Drag = { start: ImagePoint; last: ImagePoint; pan: boolean; alt: boolean; moved: boolean };
 const pointer = (event: { clientX: number; clientY: number }) => ({ x: event.clientX, y: event.clientY });
 
 function DesktopImageCanvas({ entry, index, count, step, close, copying }: {
   entry: ChatGalleryImage; index: number; count: number; step(by: number): void; close(): void; copying: { current: boolean };
 }) {
+  const stage = useRef<HTMLDivElement>(null);
+  const [fullscreen, setFullscreen] = useState(false);
   const canvas = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
-  const drag = useRef<Drag | undefined>(undefined);
+  const drags = useRef(new Map<number, Drag>());
   const [natural, setNatural] = useState<ImageSize>();
   const [viewport, setViewport] = useState<ImageSize>();
   const [view, setView] = useState(fitView);
@@ -164,10 +166,23 @@ function DesktopImageCanvas({ entry, index, count, step, close, copying }: {
   const [broken, setBroken] = useState(false);
   const [feedback, setFeedback] = useState<string>();
   const { src, failed } = useImageSource(entry, true);
-  const fit = natural && viewport ? fitAndroidImage(natural, viewport, 48) : undefined;
+  const fit = natural && viewport ? fitAndroidImage(natural, viewport, 12) : undefined;
   const box = fit && viewport ? containAndroidImage(view, fit, viewport) : undefined;
   const fitWidth = fit?.width;
   const fitHeight = fit?.height;
+
+  useEffect(() => {
+    const changed = () => setFullscreen(document.fullscreenElement === stage.current);
+    document.addEventListener("fullscreenchange", changed);
+    return () => document.removeEventListener("fullscreenchange", changed);
+  }, []);
+
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement === stage.current) await document.exitFullscreen();
+      else await stage.current?.requestFullscreen();
+    } catch { setFeedback("当前环境不支持全屏"); }
+  }
 
   useEffect(() => {
     if (!feedback) return;
@@ -195,10 +210,10 @@ function DesktopImageCanvas({ entry, index, count, step, close, copying }: {
       const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.height : 1;
       const dy = event.deltaY * scale;
       const dx = event.deltaX * scale;
-      if (event.ctrlKey) {
+      if (event.ctrlKey || (!event.shiftKey && !dx)) {
         const bounds = element.getBoundingClientRect();
         const anchor = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
-        setView((value) => zoomAndroidImage(containAndroidImage(value, geometry, viewport), value.zoom * Math.exp(-dy * .01),
+        setView((value) => zoomAndroidImage(containAndroidImage(value, geometry, viewport), value.zoom * Math.exp(-dy * (event.ctrlKey ? .01 : .002)),
           anchor, anchor, geometry, viewport));
       } else {
         setView((value) => {
@@ -220,20 +235,34 @@ function DesktopImageCanvas({ entry, index, count, step, close, copying }: {
   }
 
   function startDrag(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || drag.current) return;
+    if (event.button !== 0 || drags.current.size >= 2) return;
     const start = pointer(event);
     const pan = !!box && (box.zoom !== 1 || event.altKey || event.pointerType !== "mouse");
-    drag.current = { id: event.pointerId, start, last: start, alt: event.altKey, pan, moved: false };
+    const multi = drags.current.size > 0;
+    for (const other of drags.current.values()) other.moved = true;
+    drags.current.set(event.pointerId, { start, last: start, alt: event.altKey, pan, moved: multi });
     event.currentTarget.setPointerCapture(event.pointerId);
     setPanning(pan);
   }
 
   function moveDrag(event: PointerEvent<HTMLDivElement>) {
-    const current = drag.current;
-    if (!current || current.id !== event.pointerId) return;
+    const current = drags.current.get(event.pointerId);
+    if (!current) return;
     const next = pointer(event);
     if (!current.moved && Math.hypot(next.x - current.start.x, next.y - current.start.y) < 4) return;
     current.moved = true;
+    if (drags.current.size === 2 && fit && viewport) {
+      const other = Array.from(drags.current.values()).find((item) => item !== current)!.last;
+      const bounds = event.currentTarget.getBoundingClientRect();
+      const midpoint = (p: ImagePoint) => ({ x: (other.x + p.x) / 2 - bounds.left, y: (other.y + p.y) / 2 - bounds.top });
+      const distance = (p: ImagePoint) => Math.hypot(other.x - p.x, other.y - p.y);
+      const previous = current.last;
+      current.last = next;
+      const scale = distance(next) / Math.max(1, distance(previous));
+      setView((value) => zoomAndroidImage(containAndroidImage(value, fit, viewport), value.zoom * scale,
+        midpoint(previous), midpoint(next), fit, viewport));
+      return;
+    }
     const delta = { x: next.x - current.last.x, y: next.y - current.last.y };
     current.last = next;
     if (current.pan && fit && viewport) setView((value) => {
@@ -243,10 +272,10 @@ function DesktopImageCanvas({ entry, index, count, step, close, copying }: {
   }
 
   function endDrag(event: PointerEvent<HTMLDivElement>, activate: boolean) {
-    const current = drag.current;
-    if (!current || current.id !== event.pointerId) return;
-    drag.current = undefined;
-    setPanning(false);
+    const current = drags.current.get(event.pointerId);
+    if (!current) return;
+    drags.current.delete(event.pointerId);
+    if (!drags.current.size) setPanning(false);
     if (!activate || current.alt || current.moved || Math.hypot(event.clientX - current.start.x, event.clientY - current.start.y) >= 4) return;
     const bounds = event.currentTarget.getBoundingClientRect();
     const point = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
@@ -285,7 +314,7 @@ function DesktopImageCanvas({ entry, index, count, step, close, copying }: {
     return () => window.removeEventListener("keydown", key, true);
   }, [fitWidth, fitHeight, viewport]);
 
-  return <div style={styles.stage}>
+  return <div ref={stage} style={{ ...styles.stage, background: fullscreen ? "#171c2e" : styles.stage.background }}>
     <div ref={canvas} style={{ ...styles.canvas, cursor: panning ? "grabbing" : undefined }}
       onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={(event) => endDrag(event, true)}
       onPointerCancel={(event) => endDrag(event, false)} onLostPointerCapture={(event) => endDrag(event, false)}>
@@ -296,7 +325,7 @@ function DesktopImageCanvas({ entry, index, count, step, close, copying }: {
           : { visibility: "hidden", position: "absolute" }} />}
       {(!natural || broken) && <span role="status" style={styles.loading}>{failed || broken ? "图片无法预览" : "正在读取图片…"}</span>}
     </div>
-    <div style={styles.header}>
+    <div style={{ ...styles.header, paddingTop: fullscreen ? 12 : 46 }}>
       <span style={styles.title} title={entry.name}>{entry.name}</span>
       <div style={styles.toolbar} role="group" aria-label="图片操作">
         {count > 1 && <>
@@ -307,6 +336,10 @@ function DesktopImageCanvas({ entry, index, count, step, close, copying }: {
         <ImageButton icon="zoomOut" label="缩小" disabled={!box || box.zoom <= .25} action={() => zoom(1 / zoomStep)} />
         <ImageButton icon="zoomIn" label="放大" disabled={!box || box.zoom >= 8} action={() => zoom(zoomStep)} />
         <ImageButton icon="fitImage" label="适应窗口" disabled={!box || box.zoom === 1} action={() => setView(fitView)} />
+        {document.fullscreenEnabled && <button type="button" onClick={toggleFullscreen}
+          style={{ ...styles.control, width: "auto", padding: "0 6px", color: palette.ink, cursor: "pointer" }}>
+          {fullscreen ? "退出全屏" : "全屏"}
+        </button>}
         <ImageButton icon="copy" label="复制为 PNG" disabled={!natural || broken} action={() => void copy()} />
         <ImageButton icon="close" label="关闭图片" action={close} />
       </div>
@@ -355,16 +388,16 @@ const styles = {
   tileImage: { width: "100%", height: "100%", objectFit: "cover" },
   proseImage: { display: "block", maxWidth: "100%", maxHeight: "100%", objectFit: "contain" },
   tileLabel: { display: "inline-flex", maxWidth: "100%", alignItems: "center", gap: 5, padding: "4px 6px", color: palette.muted, fontSize: 12 },
-  dialog: { position: "fixed", inset: 0, margin: 0, width: "100vw", height: "100vh", maxWidth: "none", maxHeight: "none", padding: 0,
+  dialog: { position: "fixed", inset: 0, margin: 0, width: "100vw", height: "100dvh", maxWidth: "none", maxHeight: "none", padding: 0,
     border: 0, background: "transparent", outline: "none", overflow: "hidden" },
-  stage: { ...inset, background: "rgba(23,28,46,.78)", color: palette.ink },
-  canvas: { ...inset, overflow: "hidden", touchAction: "none", userSelect: "none", display: "grid", placeItems: "center" },
+  stage: { ...inset, display: "flex", flexDirection: "column", background: "rgba(23,28,46,.78)", color: palette.ink },
+  canvas: { position: "relative", flex: 1, minHeight: 0, overflow: "hidden", touchAction: "none", userSelect: "none", display: "grid", placeItems: "center" },
   loading: { color: palette.paper, pointerEvents: "none" },
-  header: { position: "absolute", top: 46, left: 12, right: 12, display: "flex", justifyContent: "space-between", alignItems: "flex-start",
+  header: { order: -1, padding: "46px 12px 0", display: "flex", justifyContent: "space-between", alignItems: "flex-start",
     gap: 10, flexWrap: "wrap", pointerEvents: "none" },
-  title: { ...ellipsis, pointerEvents: "auto", maxWidth: "100%", background: palette.paper, padding: "5px 9px", border: `1px solid ${palette.edge}`,
+  title: { ...ellipsis, boxSizing: "border-box", pointerEvents: "auto", maxWidth: "100%", background: palette.paper, padding: "5px 9px", border: `1px solid ${palette.edge}`,
     borderRadius: 8, fontSize: 13 },
-  toolbar: { display: "flex", pointerEvents: "auto", flexShrink: 0, marginLeft: "auto", alignItems: "center", gap: 2, padding: 3,
+  toolbar: { display: "flex", boxSizing: "border-box", pointerEvents: "auto", maxWidth: "100%", flexWrap: "wrap", marginLeft: "auto", alignItems: "center", gap: 2, padding: 3,
     border: `1px solid ${palette.edge}`, borderRadius: 8, background: palette.paper },
   control: { width: 30, height: 30, display: "grid", placeItems: "center", border: 0, borderRadius: 5, background: "transparent", padding: 0 },
   count: { minWidth: 37, textAlign: "center", color: palette.muted, fontSize: 12, fontVariantNumeric: "tabular-nums" },

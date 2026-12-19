@@ -2,7 +2,7 @@ import { Buffer } from "buffer";
 import { randomUUID } from "expo-crypto";
 import { Directory, File, Paths } from "expo-file-system";
 import { requireOptionalNativeModule } from "expo";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Image, Modal, PanResponder, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { ChatAttachment } from "@agentboard2/protocol";
@@ -80,7 +80,9 @@ function stageImage(image: ChatImage, operation: ImageAction) {
   }
 }
 
-export function AndroidChatImageViewer({ image, close }: { image: ChatImage; close(): void }) {
+type ViewerImage = ChatImage | { name: string; uri: string };
+
+export function AndroidChatImageViewer({ image, close, actions }: { image: ViewerImage; close(): void; actions?: ReactNode }) {
   const insets = useSafeAreaInsets();
   const [menu, setMenu] = useState(false);
   const [status, setStatus] = useState<string>();
@@ -100,7 +102,7 @@ export function AndroidChatImageViewer({ image, close }: { image: ChatImage; clo
     timer.current = setTimeout(() => setStatus(undefined), 2200);
   };
   const run = async (operation: ImageAction) => {
-    if (action.current) return;
+    if (action.current || "uri" in image) return;
     action.current = true;
     setMenu(false);
     try {
@@ -134,13 +136,13 @@ export function AndroidChatImageViewer({ image, close }: { image: ChatImage; clo
 
   return <Modal transparent animationType="fade" statusBarTranslucent navigationBarTranslucent
     onRequestClose={() => menu ? setMenu(false) : close()}>
-    <View accessibilityViewIsModal style={[styles.viewer, { paddingTop: insets.top + 60, paddingBottom: insets.bottom,
+    <View accessibilityViewIsModal style={[styles.viewer, { paddingTop: insets.top, paddingBottom: insets.bottom,
       paddingLeft: insets.left, paddingRight: insets.right }]}>
-      <ImageCanvas image={image} />
-      <View style={[styles.toolbar, { top: insets.top + 8, left: insets.left + 16, right: insets.right + 16 }]}>
-        <ViewerButton icon="shareImage" label="图片操作" onPress={() => setMenu(true)} />
+      <ImageCanvas image={image}>
+        {media && "data" in image && <ViewerButton icon="shareImage" label="图片操作" onPress={() => setMenu(true)} />}
         <ViewerButton icon="close" label="关闭图片" onPress={close} />
-      </View>
+      </ImageCanvas>
+      {actions && <View style={{ paddingHorizontal: 16 }}>{actions}</View>}
       {status && <Text accessibilityLiveRegion="polite" style={[styles.toast, { bottom: insets.bottom + 16 }]}>{status}</Text>}
       {menu && <View accessibilityViewIsModal style={styles.overlay}>
         <Pressable accessibilityRole="button" accessibilityLabel="关闭图片操作" style={StyleSheet.absoluteFill} onPress={() => setMenu(false)} />
@@ -158,7 +160,7 @@ export function AndroidChatImageViewer({ image, close }: { image: ChatImage; clo
 }
 
 function ViewerButton({ icon, label, onPress }: {
-  icon: "shareImage" | "close"; label: string; onPress(): void;
+  icon: "shareImage" | "close" | "zoomIn" | "zoomOut" | "fitImage"; label: string; onPress(): void;
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={styles.control}>
     <ComposerIcon name={icon} size={21} color="#171717" />
@@ -172,7 +174,7 @@ const touchPoints = (event: GestureResponderEvent) => event.nativeEvent.touches
 const distance = (a: ImagePoint, b: ImagePoint) => Math.hypot(a.x - b.x, a.y - b.y);
 const center = (a: ImagePoint, b: ImagePoint) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
-function ImageCanvas({ image }: { image: ChatImage }) {
+function ImageCanvas({ image, children }: { image: ViewerImage; children: ReactNode }) {
   const [viewport, setViewport] = useState<ImageSize>();
   const [natural, setNatural] = useState<ImageSize>();
   const [visible, setVisible] = useState(initialView);
@@ -183,7 +185,7 @@ function ImageCanvas({ image }: { image: ChatImage }) {
   const start = useRef<ImagePoint>(undefined);
   const moved = useRef(false);
   const lastTap = useRef<{ at: number; position: ImagePoint }>(undefined);
-  const source = useMemo(() => chatImageSource(image), [image]);
+  const source = useMemo(() => "uri" in image ? { uri: image.uri } : chatImageSource(image), [image]);
   const fit = useMemo(() => natural && viewport ? fitAndroidImage(natural, viewport) : undefined, [natural, viewport]);
 
   function update(next: ImageView) {
@@ -264,15 +266,34 @@ function ImageCanvas({ image }: { image: ChatImage }) {
     onPanResponderTerminationRequest: () => false,
   }), []);
 
-  return <View collapsable={false} style={styles.canvas} onLayout={({ nativeEvent: { layout: size } }) => {
-    setViewport((old) => old?.width === size.width && old.height === size.height ? old : { width: size.width, height: size.height });
-  }}>
-    {!failed && <Image accessibilityLabel={image.name} source={source} resizeMode="stretch"
-      onLoad={({ nativeEvent: { source } }) => { if (source.width > 0 && source.height > 0) setNatural({ width: source.width, height: source.height }); }}
-      onError={() => setFailed(true)} style={[styles.image, fit ? { left: visible.x, top: visible.y,
-        width: fit.width * visible.zoom, height: fit.height * visible.zoom } : styles.loading]} />}
-    {failed ? <Text accessibilityRole="alert" style={styles.error}>图片无法预览</Text> :
-      <View collapsable={false} style={StyleSheet.absoluteFill} {...pan.panHandlers} />}
+  function zoom(by?: number) {
+    if (!fit || !viewport) return;
+    const middle = { x: viewport.width / 2, y: viewport.height / 2 };
+    const current = view.current;
+    update(by === undefined ? containAndroidImage(initialView, fit, viewport)
+      : zoomAndroidImage(current, current.zoom * by, middle, middle, fit, viewport));
+  }
+
+  return <View style={styles.frame}>
+    <View style={styles.toolbar}>
+      {fit && !failed && <>
+        <ViewerButton icon="zoomOut" label="缩小" onPress={() => zoom(1 / 1.5)} />
+        <ViewerButton icon="fitImage" label="适应窗口" onPress={() => zoom()} />
+        <ViewerButton icon="zoomIn" label="放大" onPress={() => zoom(1.5)} />
+      </>}
+      <View style={{ flex: 1 }} />
+      {children}
+    </View>
+    <View collapsable={false} style={styles.canvas} onLayout={({ nativeEvent: { layout: size } }) => {
+      setViewport((old) => old?.width === size.width && old.height === size.height ? old : { width: size.width, height: size.height });
+    }}>
+      {!failed && <Image accessibilityLabel={image.name} source={source} resizeMode="stretch"
+        onLoad={({ nativeEvent: { source } }) => { if (source.width > 0 && source.height > 0) setNatural({ width: source.width, height: source.height }); }}
+        onError={() => setFailed(true)} style={[styles.image, fit ? { left: visible.x, top: visible.y,
+          width: fit.width * visible.zoom, height: fit.height * visible.zoom } : styles.loading]} />}
+      {failed ? <Text accessibilityRole="alert" style={styles.error}>图片无法预览</Text> :
+        <View collapsable={false} style={StyleSheet.absoluteFill} {...pan.panHandlers} />}
+    </View>
   </View>;
 }
 
@@ -284,9 +305,10 @@ const styles = StyleSheet.create({
   remove: { position: "absolute", top: -4, right: -4, width: 29, height: 29, borderRadius: 15,
     backgroundColor: "#f5f5f5", alignItems: "center", justifyContent: "center", borderWidth: StyleSheet.hairlineWidth, borderColor: "#d0d0d0" },
   viewer: { flex: 1, overflow: "hidden", backgroundColor: "#fff" },
-  toolbar: { position: "absolute", flexDirection: "row", justifyContent: "flex-end", gap: 7, alignItems: "center", pointerEvents: "box-none" },
+  toolbar: { flexDirection: "row", gap: 7, paddingVertical: 8, paddingHorizontal: 12, alignItems: "center" },
   control: { width: 44, height: 44, borderRadius: 22, backgroundColor: "#f1f1f1", alignItems: "center", justifyContent: "center" },
-  canvas: { flex: 1, justifyContent: "center", alignItems: "center" },
+  frame: { flex: 1 },
+  canvas: { overflow: "hidden", flex: 1, justifyContent: "center", alignItems: "center" },
   image: { position: "absolute" },
   loading: { width: 1, height: 1, opacity: 0 },
   error: { color: "#696969", fontSize: 14 },

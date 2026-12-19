@@ -499,7 +499,15 @@ try {
   await wait(thumbnail);
   assert.equal(await thumbnail.locator("img").evaluate((image) => image.decode().then(() => image.naturalWidth)), 1);
   await thumbnail.click();
-  await wait(page.getByRole("dialog", { name: "图片预览", exact: true }));
+  const imageDialog = page.getByRole("dialog", { name: "图片预览", exact: true });
+  await wait(imageDialog);
+  const picture = imageDialog.locator("img");
+  await picture.waitFor({ state: "visible" });
+  const fitted = await picture.evaluate((node) => node.getBoundingClientRect().width);
+  await imageDialog.getByRole("button", { name: "放大", exact: true }).click();
+  assert.ok(await picture.evaluate((node) => node.getBoundingClientRect().width) > fitted);
+  await imageDialog.getByRole("button", { name: "适应窗口", exact: true }).click();
+  assert.equal(await picture.evaluate((node) => node.getBoundingClientRect().width), fitted);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "移除 draft.png", exact: true }).click();
   assert.equal(await thumbnail.count(), 0);

@@ -10,7 +10,7 @@ import { androidCodeStillGrowing, androidMarkdownCode, androidTableColumnWidths,
 import { ComposerIcon, ComposerIconButton } from "./ComposerIcons";
 import { ComposerPopover } from "./ComposerPopover";
 import { ChatPlanSteps, workerStatus } from "./ChatWorkDock";
-import { DesktopChatImageTile } from "./DesktopChatImageGallery";
+import { DesktopChatImageTile, DesktopSingleChatImage } from "./DesktopChatImageGallery";
 import { ChatMediaContext, ChatMediaTile } from "./ChatMediaPreview";
 import { chatMedia, type ChatMedia } from "./chatMedia";
 import { DesktopChatMath } from "./DesktopChatMath";
@@ -358,8 +358,10 @@ export function AttachmentPreview({ attachment, close, links, actions }: {
   const markdown = attachment.kind === "text" && isMarkdownFile(attachment.name);
   const tabs = markdown && <MarkdownTabs source={source === attachment} select={(raw) => setSource(raw ? attachment : undefined)} />;
   const document = markdown && source !== attachment && <MarkdownDocument text={attachment.text} links={links} />;
+  if (attachment.kind === "image") return Platform.OS === "web"
+    ? <DesktopSingleChatImage entry={attachedChatImage(attachment, "preview", 0)} close={close} />
+    : <AndroidChatImageViewer image={attachment} close={close} actions={actions} />;
   if (Platform.OS === "android") {
-    if (attachment.kind === "image") return <AndroidChatImageViewer image={attachment} close={close} />;
     const text = attachment.kind === "text" ? attachment.text : attachment.path;
     return <AndroidChatSheet title={attachment.name} close={close} fullScreen>
       <View style={styles.attachmentActions}>
@@ -376,12 +378,9 @@ export function AttachmentPreview({ attachment, close, links, actions }: {
   }
   return <Dialog title={attachment.name} close={close} maxWidth={760}>
     {tabs}
-    {attachment.kind === "image"
-      ? <Image accessibilityLabel={attachment.name} source={{ uri: `data:${attachment.mimeType};base64,${attachment.data}` }}
-        resizeMode="contain" style={{ width: "100%", height: 310 }} />
-      : <ScrollView key={document ? "preview" : "source"} style={{ maxHeight: markdown ? 520 : 360 }}>
-        {document || <Text selectable style={styles.code}>{attachment.kind === "text" ? attachment.text : attachment.path}</Text>}
-      </ScrollView>}
+    <ScrollView key={document ? "preview" : "source"} style={{ maxHeight: markdown ? 520 : 360 }}>
+      {document || <Text selectable style={styles.code}>{attachment.kind === "text" ? attachment.text : attachment.path}</Text>}
+    </ScrollView>
   </Dialog>;
 }
 

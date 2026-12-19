@@ -141,14 +141,18 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         return profiles.open(requests["workspace.open"].parse(input), connection.direct.url);
       },
       "team.shared": () => board.library.shared(),
-      "team.library": () => board.library.list(),
+      "team.library": async () => { await board.library.ensureSynced(); return board.library.list(); },
       "team.manage": (input: unknown) => board.library.manage(requests["team.manage"].parse(input)),
-      "team.previewRole": (input: unknown) => board.library.preview(requests["team.previewRole"].parse(input)),
-      "team.roleTask": (input: unknown) => board.createRoleTask(requests["team.roleTask"].parse(input)),
+      "team.previewRole": async (input: unknown) => { await board.library.ensureSynced(); return board.library.preview(requests["team.previewRole"].parse(input)); },
+      "team.roleTask": async (input: unknown) => { await board.library.ensureSynced(); return board.createRoleTask(requests["team.roleTask"].parse(input)); },
       "team.list": () => teams.list(),
       "team.plan": (input: unknown) => teams.plan(requests["team.plan"].parse(input)),
-      "team.start": (input: unknown) => teams.start(requests["team.start"].parse(input)),
-      "team.control": (input: unknown) => teams.control(requests["team.control"].parse(input)),
+      "team.start": async (input: unknown) => { await board.library.ensureSynced(); return teams.start(requests["team.start"].parse(input)); },
+      "team.control": async (input: unknown) => {
+        const parsed = requests["team.control"].parse(input);
+        if (parsed.member?.roleId) await board.library.ensureSynced();
+        return teams.control(parsed);
+      },
       "plugin.list": () => plugins.list(),
       "plugin.install": (input: unknown) => plugins.install(requests["plugin.install"].parse(input)),
       "plugin.configure": (input: unknown) => plugins.configure(requests["plugin.configure"].parse(input)),

@@ -87,6 +87,7 @@ export interface Library {
   revision: number;
   sources: Source[];
   releases: Release[];
+  removed?: string[];
   roles: Role[];
   bindings: { projectId: string; alias: string; name: string }[];
 }

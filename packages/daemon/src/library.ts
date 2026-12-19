@@ -258,9 +258,9 @@ export class LibraryService {
   roster(id?: string) {
     return this.db.rosters.find((r) => r.id === id) ?? this.refs?.rosters.find((r) => r.id === id);
   }
-  private reusable() {
+  private reusable(db: LibraryState = this.db) {
     const paths = new Map<string, string>();
-    for (const pkg of [...this.db.releases, ...this.db.history]) {
+    for (const pkg of [...db.releases, ...db.history]) {
       if (pkg.kind !== "skill" || !pkg.hashes) continue;
       const root = folder(this.home, pkg.digest);
       if (!existsSync(root) || lstatSync(root).isSymbolicLink()) continue;
@@ -305,14 +305,16 @@ export class LibraryService {
       }),
     };
   }
-  private async cache(pkg: Release) {
+  private async cache(pkg: Release, source?: SourceConfig, db: LibraryState = this.db, force = false) {
     if (pkg.native || pkg.kind === "mcp") return;
     const dir = folder(this.home, pkg.digest);
-    if (existsSync(dir) && snapshotDigest(dir) === pkg.digest) return;
+    if (!force && existsSync(dir) && snapshotDigest(dir) === pkg.digest) return;
     const tmp = dir + "-" + randomUUID();
-    const adapter = this.adapter(this.db.sources.find((s) => s.id === pkg.sourceId)!);
+    const owner = source ?? db.sources.find((s) => s.id === pkg.sourceId);
+    if (!owner) throw Error("来源不存在");
+    const adapter = this.adapter(owner);
     try {
-      const result = await adapter.fetch(pkg, { root: tmp, reusable: this.reusable() });
+      const result = await adapter.fetch(pkg, { root: tmp, reusable: this.reusable(db) });
       if (result.digest !== pkg.digest) throw Error("来源内容已变化，请重新同步后检查");
       if (snapshotDigest(tmp) !== pkg.digest) {
         // An existing link target may have been damaged. Restore from the pinned source.
@@ -320,10 +322,90 @@ export class LibraryService {
         const retry = await adapter.fetch(pkg, { root: tmp, reusable: new Map() });
         if (retry.digest !== pkg.digest || snapshotDigest(tmp) !== pkg.digest) throw Error("技能快照校验失败");
       }
-      if (existsSync(dir)) renameSync(dir, dir + "-corrupt-" + randomUUID());
+      if (existsSync(dir)) {
+        if (force) rmSync(dir, { recursive: true, force: true });
+        else renameSync(dir, dir + "-corrupt-" + randomUUID());
+      }
       renameSync(tmp, dir);
     } finally {
       if (existsSync(tmp)) rmSync(tmp, { recursive: true });
+    }
+  }
+  private async activate(
+    db: LibraryState,
+    source: Catalog["sources"][number],
+    pkg: Catalog["sources"][number]["packages"][number],
+    force = false,
+  ) {
+    const old = db.releases.find((p) => p.name === pkg.name);
+    if (old && old.kind !== pkg.kind) throw new Error("能力类型发生变化");
+    const next: Release = { ...pkg, sourceId: source.id, deprecated: old?.deprecated, missing: false };
+    if (
+      force &&
+      [...db.history, ...db.releases].some(
+        (p) => p.name === pkg.name && p.version === pkg.version && p.digest !== pkg.digest,
+      )
+    )
+      throw new Error("同版本内容发生变化，请提升版本号");
+    await this.cache(next, source, db, force);
+    db.history = db.history.filter(
+      (p) => p.name !== pkg.name || (p.digest !== pkg.digest && (force || p.version !== pkg.version)),
+    );
+    if (old && old.digest !== pkg.digest && (force || old.version !== pkg.version)) db.history.push(old);
+    db.releases = [...db.releases.filter((p) => p.name !== pkg.name), next];
+    if (db.removed?.length) {
+      db.removed = db.removed.filter((name) => name !== pkg.name);
+      if (!db.removed.length) delete db.removed;
+    }
+  }
+  private persist(db: LibraryState) {
+    if (this.profile) {
+      writeJson(join(this.home, "library.json"), db);
+      this.catalog = db;
+    } else {
+      this.store.update((state) => { state.library = db; });
+    }
+  }
+  private syncing?: Promise<void>;
+  async ensureSynced() {
+    const pending = () => {
+      const removed = new Set(this.db.removed ?? []);
+      return this.db.sources
+        .filter((source) => authorizedSource(this.refs, source))
+        .flatMap((source) =>
+          source.packages
+            .filter((pkg) => !removed.has(pkg.name) && !this.db.releases.some((r) => r.name === pkg.name))
+            .map((pkg) => ({ source, pkg })),
+        );
+    };
+    if (!pending().length) return;
+    if (this.syncing) return this.syncing;
+    const run = (async () => {
+      const items = pending();
+      if (!items.length) return;
+      const revision = this.db.revision;
+      const db = structuredClone(this.db);
+      let changed = false;
+      for (const { source, pkg } of items) {
+        const currentSource = db.sources.find((s) => s.id === source.id);
+        if (!currentSource) continue;
+        try {
+          await this.activate(db, currentSource, pkg, false);
+          changed = true;
+        } catch {
+          /* Skip unreachable legacy sources; explicit sync will report details. */
+        }
+      }
+      if (changed && this.db.revision === revision) {
+        db.revision++;
+        this.persist(db);
+      }
+    })();
+    this.syncing = run;
+    try {
+      await run;
+    } finally {
+      if (this.syncing === run) this.syncing = undefined;
     }
   }
 
@@ -542,12 +624,38 @@ export class LibraryService {
       })();
       scannedSource = source;
       db.sources = [...db.sources.filter((s) => s.id !== source.id), source];
+      if (!existing && db.removed?.length) {
+        const names = new Set(source.packages.map((p) => p.name));
+        db.removed = db.removed.filter((name) => !names.has(name));
+        if (!db.removed.length) delete db.removed;
+      }
+      const removed = new Set(db.removed ?? []);
+      for (const pkg of source.packages) {
+        if (removed.has(pkg.name)) continue;
+        await this.activate(db, source, pkg, false);
+      }
       for (const pkg of db.releases.filter((p) => p.sourceId === source.id))
         pkg.missing = !source.packages.some((p) => p.name === pkg.name && p.kind === pkg.kind);
     } else if (c.op === "forget") {
-      if (db.releases.some((p) => p.sourceId === c.id)) throw new Error("请先处理此来源的所有已引用包");
+      const owned = db.releases.filter((p) => p.sourceId === c.id);
+      const blocked = owned.filter(
+        (pkg) =>
+          db.roles.some((r) => [...r.skills, ...r.servers].some((s) => s.name === pkg.name)) ||
+          db.bindings.some((b) => b.name === pkg.name) ||
+          db.releases.some((r) => r.sourceId !== c.id && Object.hasOwn(r.dependencies, pkg.name)),
+      );
+      if (blocked.length)
+        throw new Error("请先处理此来源中仍被引用的包：" + blocked.map((p) => p.name).join("、"));
+      const removedNames = new Set(
+        db.sources.find((s) => s.id === c.id)?.packages.map((p) => p.name) ?? owned.map((p) => p.name),
+      );
       db.sources = db.sources.filter((s) => s.id !== c.id);
+      db.releases = db.releases.filter((p) => p.sourceId !== c.id);
       db.history = db.history.filter((p) => p.sourceId !== c.id);
+      if (db.removed?.length) {
+        db.removed = db.removed.filter((name) => !removedNames.has(name));
+        if (!db.removed.length) delete db.removed;
+      }
     } else if (c.op === "select") {
       const source = db.sources.find((s) => s.id === c.sourceId);
       const pkg = [...(source?.packages ?? []), ...db.history.filter((p) => p.sourceId === c.sourceId)].find(
@@ -555,19 +663,8 @@ export class LibraryService {
       );
       if (!pkg || !source) throw new Error("版本已变更，请刷新");
       if (!authorizedSource(this.refs, source)) throw Error("组织来源已失效，请刷新");
-      const old = db.releases.find((p) => p.name === c.name);
-      if (old && old.kind !== pkg.kind) throw new Error("能力类型发生变化");
-      const next: Release = { ...pkg, sourceId: c.sourceId, deprecated: old?.deprecated, missing: false };
-      if (
-        [...db.history, ...db.releases].some(
-          (p) => p.name === pkg.name && p.version === pkg.version && p.digest !== pkg.digest,
-        )
-      )
-        throw new Error("同版本内容发生变化，请提升版本号");
-      await this.cache(next);
-      db.history = db.history.filter((p) => p.name !== c.name || p.digest !== pkg.digest);
-      if (old && old.digest !== pkg.digest) db.history.push(old);
-      db.releases = [...db.releases.filter((p) => p.name !== c.name), next];
+      const fromHistory = db.history.some((p) => p.sourceId === c.sourceId && p.digest === c.digest && p.name === c.name);
+      await this.activate(db, source, pkg, !fromHistory);
     } else if (c.op === "deprecate") {
       const pkg = db.releases.find((p) => p.name === c.name);
       if (pkg) pkg.deprecated = c.value;
@@ -600,6 +697,9 @@ export class LibraryService {
       // Preserve dangling requirements so a missing required skill cannot silently become optional.
       db.releases = db.releases.filter((p) => p.name !== c.name);
       db.history = db.history.filter((p) => p.name !== c.name);
+      if (db.sources.some((s) => s.packages.some((p) => p.name === c.name))) {
+        db.removed = [...new Set([...(db.removed ?? []), c.name])];
+      }
     } else if (c.op === "role") {
       const id = saveRole(c.role);
       edited = id;
@@ -678,12 +778,7 @@ export class LibraryService {
       }
     }
     db.revision++;
-    if (this.profile) {
-      writeJson(join(this.home, "library.json"), db);
-      this.catalog = db;
-    } else {
-      this.store.update((state) => { state.library = db; });
-    }
+    this.persist(db);
     if(this.refs && (c.op==="sync" || c.op==="forget")) return this.withReferences(this.refs.input,()=>this.list(),"cached");
     return this.list();
   }
@@ -716,7 +811,7 @@ export class LibraryService {
       try {
         if (active.has(name)) throw new Error("循环依赖 " + name);
         const current = db.releases.find((p) => p.name === name && p.kind === kind);
-        if (!current) throw new Error("缺少已批准的能力 " + name);
+        if (!current) throw new Error("缺少能力 " + name + "（请先同步对应能力源）");
         const pkg =
           range === "latest"
             ? current
@@ -746,12 +841,12 @@ export class LibraryService {
               db.bindings.some((b) => b.projectId === projectId && b.alias === s.alias && b.name === name),
           )
         )
-          throw Error("请在能力库中批准对应组织来源的 " + name);
+          throw Error("请先同步对应组织来源的 " + name);
         if (owner?.kind === "project" && owner.projectId !== projectId) throw new Error("仅限所属项目 " + name);
         const prev = lock.packages.find((p) => p.name === name);
         if (prev && prev.digest !== pkg.digest) throw new Error("版本冲突 " + name);
         if (!prev) {
-          if (current.missing || current.deprecated) lock.warnings.push(name + " 已下架或弃用，使用已批准版本");
+          if (current.missing || current.deprecated) lock.warnings.push(name + " 已下架或弃用，使用当前缓存版本");
           if (kind === "skill" && !existsSync(folder(this.home, pkg.digest))) throw new Error("缺少本机快照 " + name);
           const { version, digest, commit } = pkg;
           const nativeName =

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import type { editor } from "monaco-editor";
 import type { ChatAttachment, Results, WorkspaceText } from "@agentboard2/protocol";
 import type { BoardClient } from "@agentboard2/client";
+import { DesktopSingleChatImage } from "./DesktopChatImageGallery";
+import { attachedChatImage } from "./chatImageEntries";
 import { loadDesktopCodeEditor } from "./ChatHistoryLog";
 import { MarkdownDocument, MarkdownTabs } from "./ChatTranscript";
 import { ComposerIcon, ComposerIconButton } from "./ComposerIcons";
@@ -166,6 +168,7 @@ function DesktopChatDocument({ tab, id, labelledBy, active, online, connectionEp
   const dirty = baseline !== undefined && value !== undefined && editableText(baseline.text) !== value;
   const editable = writable && baseline !== undefined;
   const loadedText = file?.kind === "text" ? file.text : undefined;
+  const [expanded, setExpanded] = useState(false);
   const [mode, setMode] = useState<{ request: ChatSourceRequest; source: boolean }>();
   const markdown = path !== undefined && isMarkdownFile(path) && loadedText !== undefined;
   const showSource = !markdown || (mode?.request === request ? mode.source : !!target.line);
@@ -321,8 +324,14 @@ function DesktopChatDocument({ tab, id, labelledBy, active, online, connectionEp
       <Button disabled={saving || !online} onPress={() => setConfirmation("reload")}>重新载入</Button>
       <Button disabled={saving || !online || !editable} onPress={() => setConfirmation("overwrite")}>保留我的版本</Button>
     </div>}
-    {file?.kind === "image" && <img alt={file.name} src={`data:${file.mimeType};base64,${file.data}`}
-      style={{ minHeight: 0, flex: 1, objectFit: "contain" }} />}
+    {file?.kind === "image" && <>
+      <button type="button" aria-label={`全屏查看 ${file.name}`} title="全屏查看图片" onClick={() => setExpanded(true)}
+        style={{ minHeight: 0, flex: 1, border: 0, padding: 0, background: "transparent", cursor: "zoom-in" }}>
+        <img alt={file.name} src={`data:${file.mimeType};base64,${file.data}`}
+          style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }} />
+      </button>
+      {active && expanded && <DesktopSingleChatImage entry={attachedChatImage(file, "workspace", 0)} close={() => setExpanded(false)} />}
+    </>}
     {markdown && !showSource && <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 18 }}>
       <MarkdownDocument text={value ?? loadedText} links={{ path, open: (target) => openTab({ ...request, target }) }} />
     </div>}

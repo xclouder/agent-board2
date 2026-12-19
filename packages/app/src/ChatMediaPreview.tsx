@@ -6,6 +6,8 @@ import { Image, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View
 import type { BoardClient } from "@agentboard2/client";
 import type { ChatMedia } from "./chatMedia";
 import { chatReadPath } from "./desktopChatFileLink";
+import { AndroidChatImageViewer } from "./AndroidChatImageViewer";
+import { DesktopSingleChatImage } from "./DesktopChatImageGallery";
 import { AndroidFileTransfer } from "./AndroidFileTransfer";
 import { desktopBridge } from "./connectionStorage";
 import { openWorkspaceVideo, type VideoBridge } from "./workspaceVideo";
@@ -74,16 +76,19 @@ export function ChatMediaPreview({ media, client, taskId, machineKey, cwd, close
     })().catch(fail);
     return () => controller.abort();
   }, [client, cwd, media, path, taskId]);
+  const transfer = path && <AndroidFileTransfer client={client} machineKey={machineKey} taskId={taskId} path={path} />;
+  if (media.kind === "image" && uri) {
+    return Platform.OS === "web"
+      ? <DesktopSingleChatImage entry={{ id: "media", name: media.name, source: { uri } }} close={close} />
+      : <AndroidChatImageViewer image={{ name: media.name, uri }} close={close} actions={transfer} />;
+  }
   const stageHeight = Math.round(Math.min(height * 0.65, width * 0.65, 540));
   return <Dialog title={media.kind === "video" ? "视频预览" : "图片预览"} subtitle={media.name} close={close} maxWidth={950} compact>
     <View style={[styles.stage, { height: stageHeight }]}>
-      {preview.error ? <ErrorText error={preview.error} /> : uri ?
-        media.kind === "video" ? <ChatVideo uri={uri} /> :
-          <Image source={{ uri }} accessibilityLabel={media.name} resizeMode="contain" style={styles.player}
-            onError={() => setPreview({ error: "无法加载此图片" })} /> :
+      {preview.error ? <ErrorText error={preview.error} /> : uri ? <ChatVideo uri={uri} /> :
         <Pending label={media.kind === "video" ? "正在连接视频流…" : "正在读取图片…"} />}
     </View>
-    {path && <AndroidFileTransfer client={client} machineKey={machineKey} taskId={taskId} path={path} />}
+    {transfer}
   </Dialog>;
 }
 

@@ -117,7 +117,7 @@ export function PersonalConfigs({ user, local, refreshId, action, sensitive, pub
         <Text style={s.title}>个人 Git 来源 · {git.length}</Text>
         <Text style={s.note}>
           {user.supportsPersonalGit
-            ? "在「能力库」订阅的远程 Git 地址和分支会自动同步。首次在新设备扫描后，可使用仓库中的角色和团队。技能与工具需在本机批准。"
+            ? "在「能力库」订阅的远程 Git 地址和分支会自动同步。在新设备扫描后，即可直接使用仓库中的角色、团队、技能与工具。"
             : "请升级账号服务器以同步个人 Git 来源。"}
         </Text>
         {git.map((repo) => {

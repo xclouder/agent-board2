@@ -9,22 +9,24 @@ import { FlowChart } from "./FlowChart";
 type Widget = AgentSurface["components"][number];
 
 function DataTable({ columns, rows }: Extract<Widget, { component: "Table" }>) {
+  const [width, setWidth] = useState(0);
+  const cell = { width: Math.max(132, width / columns.length), padding: 9 };
   const [sort, setSort] = useState<{ index: number; descending: boolean }>();
   const sorted = sort && sort.index < columns.length ? [...rows].sort((a, b) => {
     const x = a[sort.index], y = b[sort.index];
     const order = x.trim() && y.trim() && Number.isFinite(+x) && Number.isFinite(+y) ? +x - +y : x.localeCompare(y);
     return sort.descending ? -order : order;
   }) : rows;
-  return <ScrollView horizontal nestedScrollEnabled>
+  return <ScrollView horizontal nestedScrollEnabled onLayout={e => setWidth(e.nativeEvent.layout.width)}>
     <View>
       <View style={[styles.row, { backgroundColor: palette.accentSoft }]}>
         {columns.map((name, index) => <Pressable key={index} accessibilityRole="button" accessibilityLabel={"按" + name + "排序"}
           onPress={() => setSort({ index, descending: sort?.index === index && !sort.descending })}>
-          <Text style={[styles.label, styles.cell]}>{name}{sort?.index === index ? sort.descending ? " ↓" : " ↑" : " ↕"}</Text>
+          <Text style={[styles.label, cell]}>{name}{sort?.index === index ? sort.descending ? " ↓" : " ↑" : " ↕"}</Text>
         </Pressable>)}
       </View>
       {sorted.map((row, i) => <View key={i} style={[styles.row, i % 2 === 1 && styles.stripe]}>
-        {row.map((cell, j) => <Text selectable key={j} style={[styles.text, styles.cell]}>{cell}</Text>)}
+        {row.map((value, j) => <Text selectable key={j} style={[styles.text, cell]}>{value}</Text>)}
       </View>)}
     </View>
   </ScrollView>;
@@ -95,7 +97,6 @@ const styles = StyleSheet.create({
   metric: { fontWeight: "700", color: palette.accent, fontSize: 24 },
   track: { backgroundColor: palette.accentSoft, height: 8, borderRadius: 4, overflow: "hidden" },
   row: { flexDirection: "row", alignItems: "center" },
-  cell: { width: 132, padding: 9 },
   stripe: { backgroundColor: palette.canvas },
   code: { marginTop: 8, fontFamily: "monospace", fontSize: 12, padding: 8, backgroundColor: palette.canvas },
 });

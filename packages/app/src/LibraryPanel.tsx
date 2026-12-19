@@ -268,7 +268,7 @@ export function LibraryPanel(props: Omit<Props, "section">) {
               <>
                 <Field label="搜索能力" value={query} onChange={search} placeholder="名称、命名空间或说明" />
                 {tab === "mcp" && <Bindings {...args} />}
-                <Text style={s.hint}>同步只检查更新。请先审查来源和内容，再批准引用。已启动的任务保留原版本。</Text>
+                <Text style={s.hint}>同步能力源后自动启用最新技能和工具，无需手动批准。已启动的任务保留原版本。</Text>
                 {db.sources.flatMap((source) =>
                   [...source.packages, ...db.releases.filter((r) => r.sourceId === source.id && r.missing)]
                     .filter(
@@ -321,7 +321,7 @@ function Sources({ hostKey, fleet, db, busy, save, select }: Editor & { select(v
     <>
       <View style={s.row}>
         <Text style={[s.hint, s.flex]}>
-          已批准的技能快照 {size(db.storage.bytes)}　·　可回收 {size(db.storage.unused)}
+          已缓存的技能快照 {size(db.storage.bytes)}　·　可回收 {size(db.storage.unused)}
         </Text>
         <Button disabled={busy || !db.storage.unused} onPress={() => save({ op: "clean" })}>
           清理缓存
@@ -517,12 +517,12 @@ function PackageCard({ db, pkg, sourceId, busy, save }: Editor & { pkg: Artifact
           {current?.missing
             ? "来源已下架"
             : changed
-              ? "发现变更"
+              ? "有更新"
               : current?.deprecated
                 ? "已弃用"
                 : current
-                  ? "已引用"
-                  : "未引用"}
+                  ? "已启用"
+                  : "未启用"}
         </Text>
       </View>
       {!!pkg.description && (
@@ -578,7 +578,7 @@ function PackageCard({ db, pkg, sourceId, busy, save }: Editor & { pkg: Artifact
           <View style={s.row}>
             {!current?.missing && (
               <Button kind="primary" disabled={busy} onPress={() => save({ op: "select", sourceId, name, digest })}>
-                {changed ? "批准更新" : current ? "重新获取" : "批准引用"}
+                {changed ? "更新到当前版" : current ? "重新同步" : "启用"}
               </Button>
             )}
             {db.history
@@ -784,7 +784,7 @@ function RoleEditor({
             ? "启动时核对 Codex 技能目录。默认调用在首轮加载，强制验收还会在提交时检查结果。"
             : "仅在提示词中提供文件路径，不保证模型读取。"}
         </Text>
-        <Text style={s.hint}>先在能力库批准引用。latest 跟随已批准版本，也可输入 ^2.0.0 或固定版本。</Text>
+        <Text style={s.hint}>latest 跟随当前已同步版本，也可输入 ^2.0.0 或固定版本。</Text>
         {r.skills.map((ref, i) => {
           const patch = (values: Partial<typeof ref>) =>
             change({ skills: r.skills.map((v, j) => (j === i ? { ...v, ...values } : v)) });

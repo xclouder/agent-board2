@@ -119,14 +119,14 @@ function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
       const ref = scanned.references?.[item.id];
       return ref?.id===org.id && ref.scope===currentSource?.scope;
     }).length;
-    show(issue ? "Git 配置不可用 · " + issue : "扫描完成 · @" + currentSource?.scope + " · " + count(scanned.roles) + " 个角色 · " + count(scanned.rosters) + " 个团队。请在能力库中批准需要的版本。");
+    show(issue ? "Git 配置不可用 · " + issue : "扫描完成 · @" + currentSource?.scope + " · " + count(scanned.roles) + " 个角色 · " + count(scanned.rosters) + " 个团队，技能与工具已自动启用。");
   }
   return (
     <View style={s.box}>
       <Text style={s.title}>
         {org.name} · {org.owner ? "所有者" : "成员"} · {org.sources.length} 个来源
       </Text>
-      <Text style={s.note}>角色和团队由 Git 仓库中的 roles/*.json 和 teams/*.json 定义。首次扫描后可在「能力库」查看并批准技能和工具。启动前会重新检查版本。</Text>
+      <Text style={s.note}>角色和团队由 Git 仓库中的 roles/*.json 和 teams/*.json 定义。扫描后自动启用仓库中的技能和工具。启动前会重新检查版本。</Text>
       {!org.owner && (
         <Button
           disabled={busy}
@@ -147,7 +147,7 @@ function Library({ org, fleet }: { org: Organization; fleet: Fleet }) {
               disabled={busy}
               onPress={() =>
                 ask({
-                  label: "使用本机 Git 凭据扫描此来源？不会自动安装或批准工具。\n" + label(v),
+                  label: "使用本机 Git 凭据扫描并同步此来源？\n" + label(v),
                   run: () => subscribe(v),
                 })
               }
