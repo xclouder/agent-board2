@@ -343,6 +343,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       respond(id, {});
       break;
     case "session/load":
+      if (provider === "cursor" && process.env.FIXTURE_MISSING_CURSOR_SESSION === "1") {
+        send({ id, error: { code: -32602, message: "Invalid params", data: { message: `Session "${params.sessionId}" not found` } } });
+        break;
+      }
       resume(params.sessionId);
       for (const event of process.env.FIXTURE_NO_NATIVE_REPLAY === "1" ? []
         : nativeTurns(sessionId).flatMap((turn) => turn.items).slice(process.env.FIXTURE_NATIVE_REPLAY_TAIL === "1" ? -1 : 0)) {

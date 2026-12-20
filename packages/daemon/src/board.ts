@@ -3415,12 +3415,15 @@ export class Board {
         } else session = await plugin.open(launch, entry.sessionId, this.lifetime.signal);
       }
       catch (error) {
-        const missingThread = error instanceof Error && /^no rollout found for thread id (\S+)$/iu.exec(error.message.trim())?.[1];
-        // Codex creates the rollout only when the first turn starts. Older records can point at an empty thread.
+        const reason = error instanceof Error ? error.message.trim() : "";
+        const missingThread = plugin.native === "codex"
+          ? /^no rollout found for thread id (\S+)$/iu.exec(reason)?.[1] === entry.sessionId
+          : plugin.id === "cursor" && entry.sessionTransport !== "cursor-cli" && reason === `Session "${entry.sessionId}" not found`;
+        // Codex and Cursor may not persist a draft until the first turn starts.
         const empty = !entry.sessionFromHistory && (entry.epoch ?? 0) === (entry.sessionOpenedEpoch ?? 0) && !entry.pendingRewind &&
           entry.messages.slice(entry.sessionContextUntil ?? 0).every(({ role, nativeTurnId, timeline }) =>
             timeline?.kind === "context-clear" || role === "user" && !nativeTurnId);
-        if (plugin.native !== "codex" || !entry.sessionId || missingThread !== entry.sessionId || !empty) throw error;
+        if (!entry.sessionId || !missingThread || !empty) throw error;
         session = await plugin.open(launch, undefined, this.lifetime.signal);
       }
       try {

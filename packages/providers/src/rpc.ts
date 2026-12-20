@@ -147,8 +147,13 @@ export class JsonRpcProcess {
     if (!pending) return;
     clearTimeout(pending.timer);
     this.pending.delete(id);
-    if (msg.error) pending.reject(new Error(this.safe(String(record(msg.error).message ?? "Provider error"))));
-    else pending.resolve(msg.result);
+    if (msg.error) {
+      const { code, message, data } = record(msg.error);
+      const detail = record(data).message;
+      const reason = code === -32602 && message === "Invalid params" && typeof detail === "string" && detail.trim()
+        ? detail : String(message ?? "Provider error");
+      pending.reject(new Error(this.safe(reason)));
+    } else pending.resolve(msg.result);
   }
 
   private async answer(id: number | string, method: string, params: Record<string, unknown>): Promise<void> {

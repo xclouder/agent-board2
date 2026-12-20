@@ -2131,6 +2131,29 @@ test("changes the provider in place and forwards prior context on the next send"
   expect(JSON.parse(readFileSync(join(cwd, ".agentboard-cursor-prompt"), "utf8")).prompt).toBe("Second Cursor prompt");
 });
 
+test("recovers a missing Cursor draft on model change but never replaces a conversation", async () => {
+  const client = await connect((await start()).connection.direct);
+  const cwd = scratch();
+  const providerId = "cursor";
+  await client.call("provider.set", { providerId, config: {
+    command: process.execPath, args: [fixture, providerId], env: { FIXTURE_MISSING_CURSOR_SESSION: "1" },
+  } });
+  const project = await client.call("project.add", { path: cwd });
+  const { id: taskId } = await client.call("chat.create", { projectId: project.id, providerId });
+  await client.call("chat.controls", { taskId });
+  const disconnect = () => client.call("provider.set", { providerId, config: { enabled: true } });
+  await disconnect();
+  const changed = await client.call("chat.option", { taskId, option: "model", value: "cursor-fast" });
+  expect(changed.options[0]?.current).toBe("cursor-fast");
+  await disconnect();
+  await client.call("task.message", { taskId, text: "First Cursor message" });
+  await waitTask(client, taskId, "running");
+  expect(JSON.parse(readFileSync(join(cwd, ".agentboard-cursor-prompt"), "utf8")).model).toBe("cursor-fast");
+  await disconnect();
+  await expect(client.call("chat.option", { taskId, option: "model", value: "cursor-default" }))
+    .rejects.toThrow(/Session ".+" not found/u);
+});
+
 test("switches the model after a Codex draft loses its unmaterialized rollout", async () => {
   const home = scratch();
   const cwd = scratch();
