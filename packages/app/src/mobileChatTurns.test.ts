@@ -222,3 +222,34 @@ it("keeps a saved plan document in the transcript while folding tools and task u
     expect(rows.find(isChatTurn)?.details.map(({ id }) => id)).toEqual(["read", "legacy-checklist", "checklist"]);
   }
 });
+
+it("switches the same turn between conclusion, key information and the full execution sequence", () => {
+  const question = message("q", "user", 1);
+  const progress = message("progress", "assistant", 2);
+  const event = (id: string, seconds: number, timeline: Partial<NonNullable<Message["timeline"]>> = {}) =>
+    message(id, "system", seconds, { timeline: { id, title: id, kind: "tool", ...timeline } });
+  const input = [question, progress, event("read", 3), event("failure", 4, { exitCode: 1 }),
+    event("approval", 5, { kind: "input" }), event("edit", 6, { kind: "file", paths: ["a.ts"] }),
+    event("plan", 7, { kind: "plan" }), message("result", "assistant", 8)];
+  for (const desktopFooters of [false, true]) {
+    const ids = (detail: "summary" | "key" | "full") => mobileChatRows(input, false, { detail, desktopFooters })
+      .filter(row => !isChatTurn(row)).flatMap(chatRowMessages).map(row => row.id);
+    expect(ids("summary")).toEqual(["q", "approval", "result"]);
+    expect(ids("key")).toEqual(["q", "failure", "approval", "edit", "plan", "result"]);
+    expect(ids("full")).toEqual(input.map(row => row.id));
+    const status = mobileChatRows(input, false, { detail: "key", desktopFooters }).find(isChatTurn);
+    expect(status?.details.map(row => row.id)).toEqual(["progress", "read"]);
+  }
+});
+
+it("shows only the conclusion of a multipart answer and keeps interrupted turns visible", () => {
+  const q = message("q", "user", 0);
+  const answer = message("answer", "assistant", 2, { text: "过程结论", replyParts: [
+    { offset: 0, at: q.at, order: 0 }, { offset: 2, at: q.at, order: 1 },
+  ] });
+  expect(mobileChatRows([q, answer], false, { detail: "summary" }).map(row => row.id)).toEqual(["q", "answer"]);
+  expect(mobileChatRows([q, answer], false, { detail: "summary" })[1]).toMatchObject({ text: "结论" });
+  expect(mobileChatRows([q, answer], true, { detail: "summary" })).toEqual([q]);
+  expect(mobileChatRows([q, message("stop", "system", 3, { text: "本轮已停止" })], false,
+    { detail: "summary" }).find(isChatTurn)?.outcome).toBe("interrupted");
+});

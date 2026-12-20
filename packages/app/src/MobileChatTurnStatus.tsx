@@ -6,7 +6,7 @@ import { chatDuration, isDesktopChatWorkRun, isRunningChatTool, type DesktopChat
 import { palette } from "./ui";
 
 // Match the rotating arc in react-native-web's ActivityIndicator.
-function AndroidWorkingSpinner() {
+export function AndroidWorkingSpinner() {
   const progress = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     const loop = Animated.loop(Animated.timing(progress, {

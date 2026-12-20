@@ -123,6 +123,21 @@ try {
   assert.equal(legacy.exitCode, 0);
   client = new BoardClient(local.direct, {}, socket);
   await client.connect();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: "快捷键", exact: true }).click();
+  await wait(page.getByText("Ctrl+Shift+K", { exact: true }));
+  await page.getByText("修改快捷键", { exact: true }).click();
+  await page.keyboard.press("Control+Alt+Shift+F8");
+  await wait(page.getByText("Ctrl+Alt+Shift+F8", { exact: true }));
+  assert.ok(await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("Ctrl+Alt+Shift+F8")));
+  await assert.rejects(page.evaluate(() => window.agentboard2.askShortcut("Ctrl+Alt+Shift+F8")), /快捷键已被占用/u);
+  await page.getByText("关闭快捷键", { exact: true }).click();
+  await wait(page.getByText("已关闭", { exact: true }));
+  assert.ok(!await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("Ctrl+Alt+Shift+F8")));
+  await page.getByText("恢复默认", { exact: true }).click();
+  await wait(page.getByText("Ctrl+Shift+K", { exact: true }));
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send("agentboard2:open-board"));
+  await wait(page.getByRole("textbox", { name: "筛选任务", exact: true }));
   await checkQuickAsk(app, page, client);
   await client.call("provider.set", {
     providerId: "codex", config: { command: process.execPath, args: [resolve("tests/fixtures/agent.mjs"), "codex"],
@@ -384,6 +399,18 @@ try {
   await wait(page.getByText("Time ↑", { exact: true }));
   await page.getByText("Preview changes", { exact: true }).or(page.getByText("▸ Preview changes", { exact: true })).first().click();
   await wait(page.getByText(/-old.*\+new/su).last());
+  await originalTab.click();
+  await wait(page.getByText(/fixture session.*Submit the revised result/u));
+  await otherTab.click();
+  await page.getByRole("button", { name: "放大查看 Web Game 到 GPU 的两条路径" }).click();
+  await page.getByRole("button", { name: "节点 Binary Command Buffer" }).click();
+  await page.getByRole("button", { name: "追踪上下游" }).click();
+  await wait(page.getByRole("button", { name: "只看相邻" }));
+  await page.getByRole("button", { name: "节点 标准 WebGL API" }).click();
+  await wait(page.getByText("已选中 · 标准 WebGL API", { exact: true }));
+  await page.getByRole("button", { name: "只看相邻" }).click();
+  await page.getByRole("button", { name: "清除选择" }).click();
+  await page.getByRole("button", { name: "关闭弹窗" }).click();
   await originalTab.click();
   await client.call("chat.rename", { taskId: otherDevice.id, title: "Other device renamed" });
   const renamedTab = page.getByRole("button", { name: "Other device renamed", exact: true });

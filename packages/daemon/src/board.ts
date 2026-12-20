@@ -1999,6 +1999,10 @@ export class Board {
   }
 
   async forkChat({ taskId, messageId }: Params<"chat.fork">) {
+    // Opening a saved tab requests chat.controls while its replies are already selectable.
+    // Join that session open, then re-read the source before validating the turn and taking the copy lock.
+    const opening = this.opening.get(taskId);
+    if (opening) await opening;
     const source = this.entry(taskId);
     const target = messageId ? source.messages.find((row) => row.id === messageId) : undefined;
     if (messageId && !target?.nativeTurnId) throw new Error("找不到这条消息对应的原生轮次");
@@ -2447,7 +2451,7 @@ export class Board {
         member.taskId = task.id;
         task.teamId = teamLink.id;
         teamSummaryIndex = team!.members.length - 1;
-        if (member.policy === "manual" || (!member.write && member.providerId === "codex")) task.chatApproval = "manual";
+        if (member.policy === "manual") task.chatApproval = "manual";
         (team!.events ??= []).push({ at: createdAt, index: teamLink.index,
           text: "派发至 " + (member.role || member.title) + " · " + member.providerId });
       }

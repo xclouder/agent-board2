@@ -1,0 +1,25 @@
+{
+  "component": "FlowChart", "label": "Web Game 到 GPU 的两条路径",
+  "nodes": [
+    {"id": "game", "label": "Web Game", "kind": "start"},
+    {"id": "framework", "label": "Web Game Framework"},
+    {"id": "webgl", "label": "标准 WebGL API"},
+    {"id": "blink", "label": "BlinkView 原路径"},
+    {"id": "api", "label": "Native Batch API"},
+    {"id": "buffer", "label": "Binary Command Buffer"},
+    {"id": "native", "label": "Native Renderer"},
+    {"id": "rhi", "label": "UE RHI"},
+    {"id": "gpu", "label": "GPU", "kind": "end"}
+  ],
+  "edges": [
+    {"from": "game", "to": "framework"},
+    {"from": "framework", "to": "webgl", "label": "标准路径"},
+    {"from": "framework", "to": "api", "label": "游戏专用路径"},
+    {"from": "webgl", "to": "blink"},
+    {"from": "api", "to": "buffer"},
+    {"from": "buffer", "to": "native"},
+    {"from": "blink", "to": "rhi"},
+    {"from": "native", "to": "rhi"},
+    {"from": "rhi", "to": "gpu"}
+  ]
+}

@@ -79,7 +79,7 @@ export function chatRowMessages(row: MobileChatRow): readonly MobileChatMessage[
 }
 
 /** Work belongs to one turn and stops at prose, approvals and worker rows. */
-export function desktopChatWorkRuns(entries: readonly MobileChatMessage[], working = false): (MobileChatMessage | DesktopChatWorkRun)[] {
+export function desktopChatWorkRuns(entries: readonly MobileChatMessage[], working = false, include?: ReadonlySet<MobileChatMessage>): (MobileChatMessage | DesktopChatWorkRun)[] {
   const rows: (MobileChatMessage | DesktopChatWorkRun)[] = [];
   let work: MobileChatMessage[] = [];
   const flush = (live: boolean) => {
@@ -91,6 +91,10 @@ export function desktopChatWorkRuns(entries: readonly MobileChatMessage[], worki
     work = [];
   };
   for (const entry of entries) {
+    if (include && !include.has(entry)) {
+      flush(false);
+      continue;
+    }
     const kind = entry.timeline?.kind;
     if (isDesktopToolWork(entry.timeline) || kind === "thought" && !/^(?:running|inprogress|started|pending|in_progress)$/iu.test(entry.timeline?.status ?? "")) {
       work.push(entry);
@@ -123,9 +127,20 @@ export function findMobileChatRow(rows: readonly MobileChatRow[], id: string, qu
   return { index, id };
 }
 
+export type ReplyDetail = "summary" | "key" | "full";
+
+function keyEvent(entry: MobileChatMessage) {
+  const item = entry.timeline;
+  return !!entry.ui || !!entry.attachments?.length || !!item && (
+    item.kind === "plan" || item.kind === "file" || item.kind === "input" ||
+    item.kind === "context-clear" || (item.exitCode != null && item.exitCode !== 0) || !!item.approval || !!item.approvalDecision ||
+    /^(failed|error|interrupted|denied|rejected|cancelled|canceled)$/i.test(item.status ?? "")
+  );
+}
+
 export function mobileChatRows(messages: readonly Message[], active: boolean, {
-  cwd = "", startsAtBeginning = true, endsAtLatest = true, showDiffs = true, desktopFooters = false,
-}: { cwd?: string; startsAtBeginning?: boolean; endsAtLatest?: boolean; showDiffs?: boolean; desktopFooters?: boolean } = {}): MobileChatRow[] {
+  cwd = "", startsAtBeginning = true, endsAtLatest = true, showDiffs = true, desktopFooters = false, detail,
+}: { cwd?: string; startsAtBeginning?: boolean; endsAtLatest?: boolean; showDiffs?: boolean; desktopFooters?: boolean; detail?: ReplyDetail } = {}): MobileChatRow[] {
   const rows: MobileChatRow[] = [];
   for (const turn of chatMessageTurns(messages)) {
     const { opener, members, latest } = turn;
@@ -133,8 +148,10 @@ export function mobileChatRows(messages: readonly Message[], active: boolean, {
     const trailingPartial = latest && !endsAtLatest;
     const partial = trailingPartial || rows.length === 0 && !startsAtBeginning;
     if (opener) rows.push(opener);
-    const { end, stopped, outcome, entries, parentEntries, answer, details, visible, grouped } = projectChatTurn(turn, working);
-    const turnDiff = showDiffs ? buildChatTurnDiff(entries, cwd, partial) : undefined;
+    const projection = projectChatTurn(turn, working);
+    const { end, stopped, outcome, entries, parentEntries, answer, grouped } = projection;
+    let { visible, details } = projection;
+    const turnDiff = showDiffs && detail !== "summary" ? buildChatTurnDiff(entries, cwd, partial) : undefined;
     function publish(messages: MobileChatMessage[]) {
       const tail = messages.at(-1);
       const assistant = (row: ChatMessagePart) => row.role === "assistant" && !row.timeline && !row.pending;
@@ -147,10 +164,36 @@ export function mobileChatRows(messages: readonly Message[], active: boolean, {
         };
         return row;
       });
-      for (const row of desktopFooters ? desktopChatWorkRuns(decorated, working) : decorated) rows.push(row);
+      for (const row of desktopFooters && detail !== "full" ? desktopChatWorkRuns(decorated, working) : decorated) rows.push(row);
     }
-    if (!grouped || (!details.length && !answer && !working && !outcome)) {
-      publish(parentEntries);
+    if (detail === "summary") {
+      // Only the last prose part represents the conclusion. Keep approvals and failure states actionable.
+      const conclusion = !working && parentEntries.findLast(row => row.role === "assistant" && !row.timeline &&
+        (row.text.trim() || row.attachments?.length));
+      publish(parentEntries.filter(row => row === conclusion || row.ui || row.timeline?.kind === "input" ||
+        (!working && !conclusion && row.timeline?.kind === "plan") ||
+        (!row.timeline && row.role !== "assistant")));
+      if (outcome === "failed" || outcome === "interrupted") {
+        const start = opener ?? members[0];
+        if (start) rows.push({ id: "turn:" + start.id, startedAt: Date.parse(start.at), working: false, outcome, details: [] });
+      }
+      continue;
+    }
+    if (detail === "full") {
+      visible = parentEntries;
+      details = [];
+    } else if (detail === "key") {
+      const progress = parentEntries.findLast(row => row.role === "assistant" && !row.timeline);
+      const running = working && parentEntries.findLast(row => isRunningChatTool(row.timeline));
+      const hidden = new Set(projection.details);
+      details = parentEntries.filter(row => !keyEvent(row) && row !== running &&
+        (working || !grouped ? row.timeline?.kind === "tool" || row.timeline?.kind === "thought" ||
+          row.role === "assistant" && row !== progress : hidden.has(row)));
+      const folded = new Set(details);
+      visible = parentEntries.filter(row => !folded.has(row));
+    }
+    if ((!grouped && !detail) || (!details.length && !answer && !working && !outcome)) {
+      publish(visible);
       continue;
     }
 
@@ -162,12 +205,11 @@ export function mobileChatRows(messages: readonly Message[], active: boolean, {
     const elapsedSeconds = !working && (endedAt > startedAt || (end?.startedAt && endedAt === startedAt))
       ? Math.floor((endedAt - startedAt) / 1000) : undefined;
     if (!working && !details.length && elapsedSeconds === undefined && outcome !== "interrupted" && outcome !== "failed") {
-      publish(parentEntries);
+      publish(visible);
       continue;
     }
-    const folded = new Set(details);
-    const desktopDetails = desktopFooters && details.length ? desktopChatWorkRuns(parentEntries).filter((row) =>
-      isDesktopChatWorkRun(row) ? row.work.every((entry) => folded.has(entry)) : folded.has(row)) : undefined;
+    const desktopDetails = desktopFooters && details.length
+      ? desktopChatWorkRuns(parentEntries, false, new Set(details)) : undefined;
     const replyId = !working && answer ? answer.id : undefined;
     const status: MobileChatTurn = { id: `turn:${start.id}`, startedAt, working, elapsedSeconds, outcome, details, desktopDetails,
       replyId, beforeCompaction: !replyId && isChatCompactionBoundary(visible[0]?.timeline),

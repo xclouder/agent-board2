@@ -24,11 +24,16 @@ test("team planner binds tool identity and requires a current human approval", a
   const project = await client.call("project.add", { path });
   const providerId = "codex";
   await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  await client.call("provider.defaults", { approval: "full-access" });
+  await client.call("provider.environment", { providerId, name: "FIXTURE_RECORD_PERMISSIONS", value: "1" });
+  const permissions = () => JSON.parse(readFileSync(join(path, ".agentboard-fixture-permissions.json"), "utf8"));
   const planner = await client.call("team.plan", { projectId: project.id, goal: "Submit staged" });
   const current = async () => (await client.call("team.list", {}))[0];
   const chat = await waitTask(client, planner.id, "running");
   expect(chat.messages.some(m => m.text.includes("Draft ready"))).toBe(true);
   expect(chat.task.teamNode).toBeUndefined();
+  expect(chat.task.chatApproval).toBeUndefined();
+  expect(permissions()).toEqual({ policy: "never", sandbox: "danger-full-access" });
   const draft = await current();
   expect(draft.staged).toBe(true);
   expect(draft.members[0].title).toBe("项目检查");
@@ -42,8 +47,13 @@ test("team planner binds tool identity and requires a current human approval", a
   await expect.poll(async () => (await current()).members[1].submitted, { timeout: 15000 }).toBe(true);
   const team = await current();
   const board = await client.call("board.get", {});
+  expect(permissions()).toEqual({ policy: "never", sandbox: "danger-full-access" });
   for (const [i, member] of team.members.entries()) {
-    expect(board.tasks.find(task => task.id === member.taskId)?.teamNode).toMatchObject({
+    const task = board.tasks.find(task => task.id === member.taskId);
+    expect(member.write).toBe(false);
+    expect(task?.chatApproval).toBeUndefined();
+    expect(task?.description).toContain("只读任务，不得修改任何项目文件");
+    expect(task?.teamNode).toMatchObject({
       goal: draft.goal, number: i + 1, summary: i === 1, historical: false,
     });
   }
@@ -181,8 +191,9 @@ test("teams dispatch independent workers, pass submissions downstream and wait f
     await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
   }
   const member = { providerId: "codex", title: "Investigate", instruction: "Review files", write: false, needs: [] };
+  await client.call("provider.defaults", { approval: "full-access" });
   const plan = { projectId: project.id, goal: "Submit analysis", captain: { providerId: "codex" },
-    members: [member, { ...member, providerId: "antigravity" }, { ...member, needs: [0, 1] }] };
+    members: [{ ...member, policy: "manual" as const }, { ...member, providerId: "antigravity" }, { ...member, needs: [0, 1] }] };
   await expect(client.call("team.start", { ...plan, members: [{ ...member, needs: [0] }] })).rejects.toThrow();
   expect((await client.call("board.get", {})).tasks).toHaveLength(0);
   const { id } = await client.call("team.start", plan);
@@ -191,6 +202,9 @@ test("teams dispatch independent workers, pass submissions downstream and wait f
     .toEqual([true, true, true, true]);
   const { members } = await current();
   const task = (i: number) => client.call("task.get", { taskId: members[i].taskId! });
+  expect((await task(0)).task.chatApproval).toBe("manual");
+  expect((await task(2)).task.chatApproval).toBeUndefined();
+  expect((await task(3)).task.chatApproval).toBeUndefined();
   expect((await task(1)).task.providerId).toBe("antigravity");
   expect((await task(2)).task.description.match(/fixture session/g)).toHaveLength(2);
   expect((await task(3)).task.stage).toBe("review");
@@ -1256,7 +1270,12 @@ test("Codex reply mode is per chat, independent of plan mode and never changes t
     expect(result.messages.findLast(m => m.role === "user")?.text).toBe(text);
     return { result, params };
   };
-  expect((await send("Hello", "automatic")).params.additionalContext.agentboard2_reply_mode.value).toContain("when useful");
+  const automatic = (await send("Hello", "automatic")).params.additionalContext.agentboard2_reply_mode.value;
+  expect(automatic).toContain("For every supported chart or diagram, use agentboard2_ui show_ui");
+  expect(automatic).toContain("StateDiagram");
+  expect(automatic).toContain("FlowChart for workflows, decisions, architecture diagrams");
+  expect(automatic).toContain("Avoid ASCII art");
+  expect(automatic).toContain("Use Mermaid only if");
   await client.call("chat.option", { taskId, option: "replyMode", value: "plain" });
   expect(await current(taskId)).toBe("plain");
   const plain = await send("Ask UI form", "plain");
@@ -1266,6 +1285,9 @@ test("Codex reply mode is per chat, independent of plan mode and never changes t
   await client.call("chat.option", { taskId, option: "interactionMode", value: "plan" });
   const interactive = await send("Compare the timings", "interactive");
   expect(interactive.params.additionalContext.agentboard2_reply_mode.value).toContain("show_ui");
+  expect(interactive.params.additionalContext.agentboard2_reply_mode.value).toContain("StateDiagram");
+  expect(interactive.params.additionalContext.agentboard2_reply_mode.value).toContain("architecture diagrams");
+  expect(interactive.params.additionalContext.agentboard2_reply_mode.value).toContain("Avoid ASCII art");
   expect(interactive.params.collaborationMode).toMatchObject({ mode: "plan", settings: { developer_instructions: null } });
   expect(interactive.result.task.selectedOptions?.replyMode).toBe("interactive");
   expect(await current((await create()).id)).toBe("auto");
@@ -1293,10 +1315,18 @@ test("answers an MCP form across clients and rejects invalid or stale submission
   await expect(client.call("chat.question", { taskId, permissionId, answers: { ...answers, platform: "Android" } })).rejects.toThrow();
   await client.call("chat.question", { taskId, permissionId: (await prompt())!.id, answers: { branch: "main", cache: "是" } });
   expect((await waitTask(client, taskId, "running")).messages.at(-1)?.text).toContain('{"platform":"PC","branch":"main","cache":"是"}');
+  await client.call("chat.send", { taskId, messageId: "follow-up", draft: { text: "Explain the native path" } });
+  await waitTask(client, taskId, "running");
   const reconnected = await connect(daemon.connection.direct);
   const saved = (await reconnected.call("chat.page", { taskId })).messages;
   expect(saved.filter(m => m.ui).map(m => m.id)).toEqual([active[0].id]);
   expect(saved.find(m => m.ui)?.text).toContain("100%");
+  const dashboard = saved.find(m => m.ui)!;
+  expect(dashboard.text).toContain("Native Renderer → UE RHI");
+  expect(dashboard.ui?.components).toContainEqual(expect.objectContaining({
+    component: "FlowChart", label: "Web Game 到 GPU 的两条路径",
+    edges: expect.arrayContaining([{ from: "blink", to: "rhi" }, { from: "native", to: "rhi" }]),
+  }));
   expect(saved.some(m => m.text.includes("已关闭"))).toBe(true);
 });
 
@@ -1358,7 +1388,7 @@ test("records each mobile answer once and exposes the approval choices offered b
   expect(approved.messages.at(-2)?.timeline).toMatchObject({ kind: "input", status: "permission", text: "在此会话中允许" });
 
   await send("Permission to stop");
-  await expect.poll(async () => (await page()).task.permission?.options.some(({ id }) => id === "cancel")).toBe(true);
+  await expect.poll(async () => (await page()).task.permission?.options.find(({ id }) => id === "cancel")?.interruptsTurn).toBe(true);
   await send("Remain queued after stopping");
   const expectedTurn = (await page()).task.activeChatTurn!;
   await expect(pc.call("chat.queue.send", { taskId, expectedTurn: null,
@@ -1535,6 +1565,29 @@ test("indexes scoped conversation bodies after opt-in and removes rewound text",
   await reopened.call("chat.resume.search.configure", { enabled: true });
   expect((await reopened.call("chat.resume.search", input)).map(({ taskId }) => taskId)).toEqual([foreign.id]);
 }, 40_000);
+
+test("forks a completed reply while chat controls are reopening the saved Codex session", async () => {
+  const client = await connect((await start()).connection.direct);
+  const providerId = "codex";
+  await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  const project = await client.call("project.add", { path: scratch() });
+  const { id: taskId } = await client.call("chat.create", { projectId: project.id, providerId });
+  await client.call("chat.send", { taskId, messageId: "first", draft: { text: "Original question" } });
+  const completed = await waitTask(client, taskId, "running");
+  const answer = completed.messages.findLast(row => row.role === "assistant")!;
+  const original = await client.call("chat.session.info", { taskId });
+  // Drop the live session, keeping the persisted reply and its native turn.
+  await client.call("provider.set", { providerId, config: { enabled: true } });
+  const [, child] = await Promise.all([
+    client.call("chat.controls", { taskId }),
+    client.call("chat.fork", { taskId, messageId: answer.id }),
+  ]);
+  expect(child.forkedFrom).toMatchObject({ taskId, throughMessageId: answer.id });
+  expect((await client.call("chat.session.info", { taskId })).id).toBe(original.id);
+  expect((await client.call("chat.session.info", { taskId: child.id })).id).not.toBe(original.id);
+  expect((await client.call("chat.page", { taskId: child.id })).messages.map(row => row.id))
+    .toEqual(completed.messages.map(row => row.id));
+});
 
 test("forks a completed Codex reply during another turn without sharing the active turn", async () => {
   const daemon = await start();

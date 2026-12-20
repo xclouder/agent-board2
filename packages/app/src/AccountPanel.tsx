@@ -513,6 +513,26 @@ export function AccountPanel({
                 {tab === "organizations" && <OrganizationPanel key={user.workspace.id} fleet={fleet} />}
                 {tab === "hosts" && (
                   <>
+                    <View style={s.box}>
+                      <Text style={s.title}>新建任务和项目的首选机器</Text>
+                      {user.preferredHostId === undefined ? (
+                        <Text style={s.note}>升级账号服务器后可设置首选机器。</Text>
+                      ) : (
+                        <>
+                          <Text style={s.note}>本机在线时优先使用本机。其他设备按此账号的设置选择，首选机器不可用时自动选择在线机器。</Text>
+                          <View style={s.row}>
+                            {action("自动选择", () => mutate("preferred-host", { id: null }), user.preferredHostId === null)}
+                            {user.hosts.filter(h => h.enabled || h.id === user.preferredHostId).map(h => (
+                              <Button key={h.id} disabled={busy || !h.enabled}
+                                kind={h.id === user.preferredHostId ? "primary" : "secondary"}
+                                onPress={() => void run(() => mutate("preferred-host", { id: h.id }))}>
+                                {h.name + (!h.enabled ? "（停用）" : h.online ? "" : "（离线）")}
+                              </Button>
+                            ))}
+                          </View>
+                        </>
+                      )}
+                    </View>
                     {local && host && (
                       <View style={s.box}>
                         {startup !== null &&

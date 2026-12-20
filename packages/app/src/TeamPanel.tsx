@@ -264,7 +264,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
         {target?.manage ? <Text style={s.hint}>在下方设置分工并保存。每次创建任务时单独填写目标。</Text> : <>
         {todo && <Text style={s.hint}>批准后，原待办将更新为团队主任务。</Text>}
         <Field label="目标与验收要求" value={goal} onChange={setGoal} multiline placeholder="例如：从性能和可靠性两个角度审查最近的提交，列出证据和修复建议" />
-        <Text style={s.hint}>快速规划使用目标文本，项目会话规划可读取项目。成员共享目录，写入任务串行启动。只读 Codex 使用手动审批，其余 Agent 的只读要求由提示词传达。</Text>
+        <Text style={s.hint}>快速规划使用目标文本，项目会话规划可读取项目。成员共享目录，写入任务串行启动。团队默认沿用主机权限。“只读”通过任务指令要求 Agent 不修改文件，不会限制实际访问权限。</Text>
         {!planning && <Text style={s.hint}>自动规划支持 Codex 和 Antigravity，也可手动添加任务。</Text>}
         {!todo && !stage && providerId === "codex" && !members.length && <Button disabled={busy || !goal.trim() || !projectId} onPress={() => run(async () => {
           const task = await client.call("team.plan", { projectId, goal, model: captain.model });

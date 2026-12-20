@@ -234,7 +234,14 @@ try {
           [
             `'Set-Content android-relay-check.txt ${marker}'`,
             `'Set-Content android-relay-check.txt ${marker}\nGet-Content -LiteralPath android-relay-check.txt -ErrorAction Stop'`,
-          ].includes(command?.replaceAll("\r\n", "\n"))) await tap("允许一次");
+          ].includes(command?.replaceAll("\r\n", "\n"))) {
+        const prompt = await until(async () => {
+          const nodes = await elements();
+          return nodes.some(node => matches(node, "允许一次")) && nodes;
+        }, "the Android approval prompt");
+        assert.equal(prompt.filter(node => node.clickable === "true" && matches(node, "停止")).length, 1);
+        await tap("允许一次");
+      }
     }
     return existsSync(proof);
   }, "the file created by the PC agent", 180_000);

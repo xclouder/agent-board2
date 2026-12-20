@@ -22,7 +22,9 @@ import { Button, Dialog, ErrorText, Field, palette } from "./ui";
 import { checkAndroidUpdate, releasePage, type UpdateState } from "./updates";
 import { downloadAndroidApk, installAndroidApk } from "./androidUpdateInstall";
 import type { File } from "expo-file-system";
+import { DesktopShortcutSettings } from "./QuickAskTriggers";
 import { QuickAskSettings } from "./QuickAsk";
+import { ReplyDetailPicker } from "./ReplyDetailPicker";
 import type { useFleet } from "./useFleet";
 
 type Fleet = ReturnType<typeof useFleet>;
@@ -121,6 +123,7 @@ const pages = [
   { id: "library", label: "能力库", icon: "branch", group: "能力与扩展" },
   { id: "plugins", label: "插件管理", icon: "tool" },
   { id: "chat", label: "聊天", icon: "comment", group: "使用偏好" },
+  { id: "shortcuts", label: "快捷键", icon: "board" },
   { id: "ask", label: "快速问答", icon: "question" },
   { id: "voice", label: "语音输入", icon: "mic" },
   { id: "devices", label: "账号与设备", icon: "computer", group: "账号与应用" },
@@ -157,6 +160,7 @@ export function SettingsPanel({ plugins, pluginId, fleet, close, server, address
   };
   const localPage = section === "library" || section === "devices";
   const available = pages.filter(({ id }) => (id !== "plugins" || !!desktopBridge) &&
+    (id !== "shortcuts" || !!desktopBridge?.boardShortcut) &&
     (id !== "library" || Platform.OS === "web") && (id !== "voice" || Platform.OS === "web") &&
     (id !== "diagnostics" || Platform.OS === "android"));
   const sharedHost = ["providers", "accounts", "projects", "diagnostics", "library"].includes(section);
@@ -207,6 +211,9 @@ export function SettingsPanel({ plugins, pluginId, fleet, close, server, address
         {section === "diagnostics" ? <DiagnosticsPanel key={machine?.key} machine={machine} client={machine && fleet.connectedClient(machine.key)} version={installed} /> :
           section === "updates" ? <UpdateSettings updates={updates} /> :
           section === "plugins" ? <PluginSettings manager={plugins} initial={pluginId} /> :
+          section === "shortcuts" && desktopBridge?.boardShortcut ? <DesktopShortcutSettings
+            shortcut={desktopBridge.boardShortcut} defaultKey="Ctrl+Shift+K" title="全局看板"
+            description="应用运行时，从任意窗口唤起主窗口并切换到全局看板。" /> :
           section === "ask" ? <QuickAskSettings fleet={fleet} /> :
           section === "chat" ? <ChatSettings fleet={fleet} /> :
           section === "voice" ? <DictationSettings client={fleet.connectedClient("local")} scope={vocabularyProject} /> : !machine
@@ -262,6 +269,9 @@ function ChatSettings({ fleet }: { fleet: Fleet }) {
     finally { setSaving(false); }
   }
   return <>
+    <SettingsGroup title="回复显示" description="适用于本设备上的所有会话，可在会话菜单中随时切换。">
+      <ReplyDetailPicker />
+    </SettingsGroup>
     {Platform.OS === "web" && <SettingsGroup title="布局">
       <ChatSettingsRow title="聊天宽度" hint="设置宽窗格中消息和输入框的最大宽度。">
         <View accessibilityRole="radiogroup" accessibilityLabel="聊天宽度" style={styles.widthChoices}>

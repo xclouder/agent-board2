@@ -2,17 +2,27 @@ package app.agentboard2.images
 
 import android.app.Dialog
 import android.content.ContentValues
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.text.TextUtils
 import android.util.Base64
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.webkit.WebViewCompat
@@ -133,25 +143,62 @@ class ChatFilesModule : Module() {
       val file = complete(key, version, size)
       val activity = appContext.currentActivity ?: error("Android activity unavailable")
       val dialog = Dialog(activity, android.R.style.Theme_Material_Light_NoActionBar)
-      val layout = LinearLayout(activity).apply {
+      val ctx = dialog.context
+      val density = ctx.resources.displayMetrics.density
+      fun dp(value: Int) = (value * density + 0.5f).toInt()
+
+      val bgColor = Color.WHITE
+      val inkColor = Color.parseColor("#1B2134")
+      val accentColor = Color.parseColor("#4A49C7")
+      val accentSoft = Color.parseColor("#EEEDFF")
+      val edgeColor = Color.parseColor("#E1E5EF")
+
+      val layout = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
+        setBackgroundColor(bgColor)
         fitsSystemWindows = true
+        if (Build.VERSION.SDK_INT >= 29) isForceDarkAllowed = false
       }
-      val bar = LinearLayout(activity).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
-      bar.addView(TextView(activity).apply {
+      val bar = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setBackgroundColor(bgColor)
+        minimumHeight = dp(52)
+        setPadding(dp(16), dp(6), dp(12), dp(6))
+      }
+      bar.addView(TextView(ctx).apply {
         text = name
         maxLines = 1
-        ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-        setPadding(32, 0, 8, 0)
-      }, LinearLayout.LayoutParams(0, -2, 1f))
-      bar.addView(Button(activity, null, android.R.attr.borderlessButtonStyle).apply {
+        ellipsize = TextUtils.TruncateAt.MIDDLE
+        setTextColor(inkColor)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setPadding(0, 0, dp(12), 0)
+      }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+      bar.addView(TextView(ctx).apply {
         text = "关闭"
+        contentDescription = "关闭"
+        setTextColor(accentColor)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        gravity = Gravity.CENTER
+        background = GradientDrawable().apply {
+          setColor(accentSoft)
+          cornerRadius = dp(18).toFloat()
+        }
+        minHeight = dp(34)
+        minWidth = dp(56)
+        setPadding(dp(14), dp(6), dp(14), dp(6))
+        isClickable = true
+        isFocusable = true
         setOnClickListener { dialog.dismiss() }
-      })
-      layout.addView(bar)
+      }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+      layout.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+      layout.addView(View(ctx).apply { setBackgroundColor(edgeColor) }, LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, dp(1))))
       // Serve only this report. No file://, network access, app bridge or navigation.
       val url = "https://report.invalid/" + version + ".html"
-      val web = WebView(activity).apply {
+      val web = WebView(ctx).apply {
+        setBackgroundColor(bgColor)
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         settings.blockNetworkLoads = true
@@ -175,11 +222,31 @@ class ChatFilesModule : Module() {
       }
       layout.addView(web, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
       dialog.setContentView(layout)
+      dialog.window?.apply {
+        setLayout(MATCH_PARENT, MATCH_PARENT)
+        setBackgroundDrawable(ColorDrawable(bgColor))
+        addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        @Suppress("DEPRECATION")
+        clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
+        @Suppress("DEPRECATION")
+        statusBarColor = bgColor
+        @Suppress("DEPRECATION")
+        navigationBarColor = bgColor
+        if (Build.VERSION.SDK_INT >= 29) {
+          @Suppress("DEPRECATION")
+          isStatusBarContrastEnforced = false
+          isNavigationBarContrastEnforced = false
+        }
+      }
       dialog.setOnDismissListener { layout.removeView(web); web.destroy() }
       dialog.show()
       if (Build.VERSION.SDK_INT >= 30) {
-        val light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-        layout.windowInsetsController?.setSystemBarsAppearance(light, light)
+        val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+          WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        (dialog.window?.insetsController ?: layout.windowInsetsController)?.setSystemBarsAppearance(light, light)
+      } else if (Build.VERSION.SDK_INT >= 23) {
+        @Suppress("DEPRECATION")
+        dialog.window?.decorView?.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
       }
       web.loadUrl(url)
     }.runOnQueue(Queues.MAIN)

@@ -1,14 +1,15 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useSyncExternalStore } from "react";
+import type { ReplyDetail } from "./mobileChatTurns";
 
-function displayPreference(key: string, initial = true, waitForStorage = false) {
+function preference<T>(key: string, initial: T, fallback: T, decode: (value: string) => T, encode: (value: T) => string) {
   const listeners = new Set<() => void>();
-  let visible = waitForStorage ? false : initial;
+  let visible = fallback;
   let loading = false;
   let edited = false;
   let persistence = Promise.resolve();
 
-  function publish(next: boolean) {
+  function publish(next: T) {
     if (visible === next) return;
     visible = next;
     for (const listener of listeners) listener();
@@ -19,7 +20,7 @@ function displayPreference(key: string, initial = true, waitForStorage = false) 
     if (!loading) {
       loading = true;
       void AsyncStorage.getItem(key).then((stored) => {
-        if (!edited) publish(stored === null ? initial : stored !== "hidden");
+        if (!edited) publish(stored === null ? initial : decode(stored));
       }).catch(() => { if (!edited) publish(initial); });
     }
     return () => { listeners.delete(listener); };
@@ -27,13 +28,21 @@ function displayPreference(key: string, initial = true, waitForStorage = false) 
 
   return {
     useVisible() { return useSyncExternalStore(subscribe, () => visible); },
-    setVisible(next: boolean) {
+    setVisible(next: T) {
       edited = true;
       publish(next);
-      persistence = persistence.then(() => AsyncStorage.setItem(key, next ? "visible" : "hidden")).catch(() => {});
+      persistence = persistence.then(() => AsyncStorage.setItem(key, encode(next))).catch(() => {});
     },
   };
 }
+
+function displayPreference(key: string, initial = true, waitForStorage = false) {
+  return preference(key, initial, waitForStorage ? false : initial, value => value !== "hidden", value => value ? "visible" : "hidden");
+}
+
+export const { useVisible: useReplyDetail, setVisible: setReplyDetail } = preference<ReplyDetail>(
+  "agentboard2:reply-detail", "key", "key", value => value === "summary" || value === "full" ? value : "key", value => value,
+);
 
 export const { useVisible: useChatDiffVisible, setVisible: setChatDiffVisible } = displayPreference("agentboard2:chat-turn-diff");
 export const { useVisible: useChatWorkspaceVisible, setVisible: setChatWorkspaceVisible } = displayPreference("agentboard2:chat-workspace-details");

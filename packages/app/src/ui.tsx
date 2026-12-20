@@ -26,19 +26,22 @@ export const stageStyle: Record<TaskDisplayStage, { title: string; color: string
   done: { title: "已完成", color: "#247453", soft: "#e0f3e9", empty: "暂无已完成任务" },
 };
 
-export function Button({ children, onPress, kind = "secondary", disabled = false, label, style }: {
+export function Button({ children, onPress, kind = "secondary", disabled = false, loading = false, label, style }: {
   children: ReactNode;
   onPress(): void;
   kind?: "primary" | "secondary" | "ghost" | "dark";
   disabled?: boolean;
+  loading?: boolean;
   label?: string;
   style?: StyleProp<ViewStyle>;
 }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
+  const color = kind === "primary" || kind === "dark" ? palette.paper : palette.ink;
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} aria-busy={loading || undefined} disabled={disabled || loading}
     onPress={onPress} style={({ pressed }) => [
-      styles.button, styles[kind], style, disabled && styles.disabled, pressed && { opacity: 0.78 },
+      styles.button, styles[kind], style, disabled && !loading && styles.disabled, pressed && { opacity: 0.78 },
     ]}>
-    <Text style={[styles.buttonText, (kind === "primary" || kind === "dark") && { color: "#fff" }]}>{children}</Text>
+    <Text style={[styles.buttonText, { color }, loading && { opacity: 0 }]}>{children}</Text>
+    {loading && <ActivityIndicator style={StyleSheet.absoluteFill} size="small" color={color} />}
   </Pressable>;
 }
 

@@ -4,7 +4,7 @@ import { ComposerIcon } from "./ComposerIcons";
 import { Dialog, palette } from "./ui";
 
 export function DiagramPanel({ type, label, summary, preview, expanded, more }: {
-  type: "时序图" | "流程图"; label: string; summary: string; more?: string;
+  type: "时序图" | "流程图" | "状态图"; label: string; summary: string; more?: string;
   preview(open: () => void): ReactNode;
   expanded(scale: number): ReactNode;
 }) {

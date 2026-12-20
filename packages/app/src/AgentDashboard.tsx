@@ -46,7 +46,8 @@ function WidgetView({ item }: { item: Widget }) {
     case "DonutChart": return <ShareChart {...item} />;
     case "LineChart": return <TrendChart {...item} />;
     case "SequenceDiagram": return <SequenceDiagram {...item} />;
-    case "FlowChart": return <FlowChart {...item} />;
+    case "StateDiagram":
+    case "FlowChart": return <FlowChart diagram={item} />;
     case "Diff": return <View>
       <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)}>
         <Text style={styles.label}>{expanded ? "▾ " : "▸ "}{item.label}</Text>

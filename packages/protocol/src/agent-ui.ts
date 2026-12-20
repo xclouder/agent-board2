@@ -32,13 +32,29 @@ const sequence = z.object({
   return names.size === participants.length && messages.every(m => names.has(m.from) && names.has(m.to));
 }, "Use unique participants and reference their names in from and to");
 const flowId = z.string().trim().min(1).max(48);
+const links = z.array(z.object({ from: flowId, to: flowId, label: label.max(32).optional() }).strict()).max(80);
+const stateDiagram = z.object({
+  component: z.literal("StateDiagram"), label,
+  direction: z.enum(["TB", "LR"]).optional(),
+  states: z.array(z.object({
+    id: flowId, label: label.max(64), final: z.boolean().optional(),
+  }).strict()).min(1).max(40),
+  initialState: flowId.optional(),
+  currentState: flowId.optional(),
+  transitions: links,
+}).strict().refine(({ states, initialState, currentState, transitions }) => {
+  const byId = new Map(states.map(s => [s.id, s]));
+  return byId.size === states.length && (!initialState || byId.has(initialState)) &&
+    (!currentState || byId.has(currentState)) &&
+    transitions.every(t => byId.has(t.from) && !byId.get(t.from)?.final && byId.has(t.to));
+}, "Use unique state IDs, reference existing states and do not transition out of a final state");
 const flowChart = z.object({
   component: z.literal("FlowChart"), label,
   direction: z.enum(["TB", "LR"]).optional(),
   nodes: z.array(z.object({
     id: flowId, label: label.max(64), kind: z.enum(["start", "process", "decision", "end"]).optional(),
   }).strict()).min(1).max(40),
-  edges: z.array(z.object({ from: flowId, to: flowId, label: label.max(32).optional() }).strict()).max(80),
+  edges: links,
 }).strict().refine(({ nodes, edges }) => {
   const ids = new Set(nodes.map(n => n.id));
   return ids.size === nodes.length && edges.every(e => ids.has(e.from) && ids.has(e.to));
@@ -53,6 +69,7 @@ const widget = z.discriminatedUnion("component", [
   z.object({ component: z.literal("LineChart"), ...chart }).strict(),
   sequence,
   flowChart,
+  stateDiagram,
   z.object({ component: z.literal("Table"), columns: z.array(label).min(1).max(8),
     rows: z.array(z.array(cell).max(8)).max(60) }).strict(),
   z.object({ component: z.literal("Diff"), label, patch: z.string().max(8192) }).strict(),
@@ -74,6 +91,13 @@ export function surfaceText(surface: AgentSurface) {
       case "Text": return c.text;
       case "Metric": return [c.label, c.value, c.detail].filter(Boolean).join(" · ");
       case "Progress": return c.label + " " + c.percent + "%";
+      case "StateDiagram": {
+        const names = new Map(c.states.map(s => [s.id, s.label]));
+        return [c.label, ...c.states.map(s => s.label + (s.id === c.initialState ? " [初始]" : "") +
+          (s.id === c.currentState ? " [当前]" : "") + (s.final ? " [终态]" : "")),
+          ...c.transitions.map(t => names.get(t.from) + (t.label ? " —" + t.label + "→ " : " → ") + names.get(t.to))
+        ].join("\n");
+      }
       case "FlowChart": {
         const names = new Map(c.nodes.map(n => [n.id, n.label]));
         const used = new Set(c.edges.flatMap(e => [e.from, e.to]));

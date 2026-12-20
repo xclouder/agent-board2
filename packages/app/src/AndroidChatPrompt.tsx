@@ -143,9 +143,12 @@ export function AndroidChatPrompt({ request, folded, disabled, toggle, stop, sub
       {!question && pending === id && <ActivityIndicator size="small" color="#171717" />}
     </Pressable>;
   };
-  const options = request.options.length > 0 && <View style={styles.group}>
-        {request.options.map(({ id, label, description }) => optionRow(id, label, description))}
-        {question && request.allowText && request.options.length > 0 && <Pressable accessibilityRole="radio" accessibilityLabel="其他答案"
+  // Keep stop reachable outside the scrolling list and return the provider's decision when available.
+  const stopOption = question ? undefined : request.options.find(option => option.interruptsTurn);
+  const choices = stopOption ? request.options.filter(option => option !== stopOption) : request.options;
+  const options = choices.length > 0 && <View style={styles.group}>
+        {choices.map(({ id, label, description }) => optionRow(id, label, description))}
+        {question && request.allowText && <Pressable accessibilityRole="radio" accessibilityLabel="其他答案"
           accessibilityState={{ checked: custom }} disabled={locked} style={({ pressed }) => [styles.row, pressed && styles.pressed]}
           onPress={() => { setChoice(undefined); setCustom(true); setFocusAnswer(true); }}>
           <Radio selected={custom} /><View style={[styles.optionText, styles.questionOption]}><Text style={styles.label}>其他…</Text></View>
@@ -178,8 +181,13 @@ export function AndroidChatPrompt({ request, folded, disabled, toggle, stop, sub
     </ScrollView>}
     <View style={styles.footer}>
       <Pressable accessibilityRole="button" disabled={pending !== undefined || !question && disabled} style={styles.later}
-        onPress={() => { Keyboard.dismiss(); if (question) toggle(); else stop(); }}>
-        <Text style={[styles.laterText, !question && styles.destructive]}>{question ? "暂不回答" : "停止"}</Text>
+        onPress={() => {
+          if (stopOption) return void send(stopOption.id);
+          Keyboard.dismiss();
+          if (question) toggle();
+          else stop();
+        }}>
+        <Text style={[styles.laterText, !question && styles.destructive]}>{question ? "暂不回答" : stopOption?.label ?? "停止"}</Text>
       </Pressable>
       {question && <Pressable accessibilityRole="button" accessibilityLabel="发送回答" disabled={locked || !canSend}
         onPress={() => void (custom ? send("answer", answer) : choice && send(choice))}

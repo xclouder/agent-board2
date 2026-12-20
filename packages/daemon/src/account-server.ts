@@ -64,6 +64,7 @@ export function accountServer(options: Options) {
  CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,email TEXT,token TEXT UNIQUE,name TEXT,created INTEGER,expires INTEGER);
  CREATE TABLE IF NOT EXISTS codes(digest TEXT PRIMARY KEY,purpose TEXT,expires INTEGER);
  CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY,email TEXT,name TEXT,key TEXT,digest TEXT UNIQUE,code TEXT UNIQUE,expires INTEGER,enabled INTEGER DEFAULT 0,seen INTEGER DEFAULT 0, members TEXT DEFAULT '[]', sync INTEGER);
+ CREATE TABLE IF NOT EXISTS preferred_hosts(email TEXT PRIMARY KEY REFERENCES users(email) ON DELETE CASCADE,host TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE);
  CREATE TABLE IF NOT EXISTS tickets(digest TEXT PRIMARY KEY,host TEXT REFERENCES hosts(id) ON DELETE CASCADE,session TEXT REFERENCES sessions(id) ON DELETE CASCADE,expires INTEGER,used INTEGER DEFAULT 0);
  `);
   const run = (sql: string, ...args: (string | number)[]) => db.prepare(sql).run(...args);
@@ -402,7 +403,12 @@ export function accountServer(options: Options) {
         deny("组织能力库已更新，请刷新", 409);
       return {};
     }
+    if (action === "preferred-host" && input.id === null) {
+      run("DELETE FROM preferred_hosts WHERE email=?", email);
+      return {};
+    }
     if (action === "directory") {
+      const preference = one("SELECT host FROM preferred_hosts WHERE email=?", email);
       const hosts = all("SELECT * FROM hosts WHERE code IS NULL")
         .filter((h) => allowed(h, email))
         .map((h) => ({
@@ -442,6 +448,7 @@ export function accountServer(options: Options) {
         hosts,
         revision: Number(user.revision),
         supportsPersonalGit: true,
+        preferredHostId: preference ? String(preference.host) : null,
         catalog: JSON.parse(String(user.catalog)),
         sessions: all("SELECT id,name,created FROM sessions WHERE email=? AND expires>?", email, Date.now()).map(
           (s) => ({ id: String(s.id), name: String(s.name), created: Number(s.created), current: s.id === session.id }),
@@ -541,7 +548,9 @@ export function accountServer(options: Options) {
       return { ticket };
     }
     if (host.email !== email) deny();
-    if (action === "remove") run("DELETE FROM hosts WHERE id=?", id);
+    if (action === "preferred-host" && host.enabled)
+      run("INSERT OR REPLACE INTO preferred_hosts(email,host) VALUES(?,?)", email, id);
+    else if (action === "remove") run("DELETE FROM hosts WHERE id=?", id);
     else if (action === "disable" || action === "enable") {
       run("UPDATE hosts SET enabled=? WHERE id=?", Number(action === "enable"), id);
       if (action === "disable") run("DELETE FROM tickets WHERE host=?", id);

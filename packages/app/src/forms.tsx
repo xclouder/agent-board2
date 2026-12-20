@@ -6,6 +6,7 @@ import { useWindowDimensions, Platform, Pressable, ScrollView, StyleSheet, Switc
 import { effortChoice, internalTaskProjectId, type ChatAttachment, type Params, type Project, type Results, type Task } from "@agentboard2/protocol";
 import { TaskAttachments, TaskInput, useTaskAttachments } from "./TaskAttachments";
 import type { Machine } from "./useFleet";
+import { boardMachines } from "./boardMachines";
 import { desktopBridge } from "./connectionStorage";
 import { cachedProviderModels, loadProviderModels, providerModelSignature } from "./providerModelsCache";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
@@ -157,8 +158,12 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
   kind: FormName; fleet: Fleet; machine?: Machine; project?: Project; task?: Task; launch?: boolean; close(): void; openChat(machine: string, task: Task): void;
 }) {
   const [draft] = useState(input);
-  const online = fleet.machines.filter((machine) => machine.status === "online");
+  const online = boardMachines(fleet.machines, fleet.account.directory?.preferredHostId);
   const [key, setKey] = useState((draft || requested?.status === "online" ? requested : online[0])?.key ?? "");
+  const firstOnline = online[0]?.key;
+  useEffect(() => {
+    if (!draft && !key && firstOnline) setKey(firstOnline);
+  }, [draft, key, firstOnline]);
   const machine = online.find((item) => item.key === key);
   const [projectId, setProjectId] = useState(draft?.projectId ?? project?.id ?? "");
   const navigate = useContext(TeamNavigation);
@@ -192,7 +197,8 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
   const [body, setBody] = useState(draft?.description ?? "");
   const [path, setPath] = useState(draft && selectedProject && draft.cwd !== selectedProject.path ? draft.cwd : "");
   const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<"save" | "start">();
+  const busy = pending !== undefined;
   const [expanded, setExpanded] = useState(launch);
   const [configured, setConfigured] = useState(launch);
   const [edited, setEdited] = useState(false);
@@ -202,7 +208,9 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
   const files = useTaskAttachments(fleet.connectedClient(key), draft);
   const [reading, setReading] = useState(false);
   const [fileError, setFileError] = useState<string>();
-  const unsupported = files.items.length > 0 && machine && !machine.snapshot?.capabilities?.taskAttachments;
+  // 未编辑附件时，主机沿用已保存的附件，无需等待预览。
+  const attachmentCount = files.changes?.length ?? draft?.draftAttachmentCount ?? 0;
+  const unsupported = attachmentCount > 0 && machine && !machine.snapshot?.capabilities?.taskAttachments;
   function editFiles(items: ChatAttachment[]) {
     markEdited();
     setFileError(undefined);
@@ -227,16 +235,16 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
     else close();
   }
 
-  const canSave = !busy && !reading && !files.pending && !unsupported && !!machine && (!!selectedProject || unassigned) &&
-    (!!body.trim() || !!files.items.length);
+  const canSave = !busy && !reading && !unsupported && !!machine && (!!selectedProject || unassigned) &&
+    (!!body.trim() || attachmentCount > 0);
   const labels = { task: draft ? "编辑任务" : "新建任务", project: "添加项目" };
 
-  async function run(action: () => Promise<unknown> | unknown) {
-    setBusy(true);
+  async function run(action: () => Promise<unknown> | unknown, operation: "save" | "start" = "save") {
+    setPending(operation);
     setError(undefined);
     try { await action(); close(); }
     catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
-    finally { setBusy(false); }
+    finally { setPending(undefined); }
   }
 
   async function browse() {
@@ -257,6 +265,10 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
     setPath("");
   }} options={online.map(({ key, name }) => ({ id: key, label: name }))} />
     : <Text style={style.hint}>连接机器后可以在这里配置项目、任务和 Provider。</Text>;
+
+  function submitTask(start: boolean) {
+    void run(() => save(start), start ? "start" : "save");
+  }
 
   async function save(start: boolean) {
     if (!machine || !canSave || (start && !execution && !custom)) return;
@@ -310,7 +322,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
       event.preventDefault();
       event.stopPropagation();
       if (!canSave || (mode === "role" && !choice) || (expanded && !custom && !execution)) return;
-      void run(() => save(expanded && mode !== "team"));
+      submitTask(expanded && mode !== "team");
     };
     window.addEventListener("keydown", submit, true);
     return () => window.removeEventListener("keydown", submit, true);
@@ -338,7 +350,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
       {kind === "task" && <>
         <View style={style.section}>
           {!expanded && <Text style={style.heading}>记录想法</Text>}
-          <TaskInput add={addFiles} disabled={busy || reading || files.pending} remaining={3 - files.items.length}
+          <TaskInput add={addFiles} disabled={busy || reading || files.pending} remaining={3 - attachmentCount}
             error={unsupported ? "请更新主机 Daemon 后再保存带附件的任务" : fileError}>
             <Field label={draft ? "任务描述" : "任务详情"} value={body} onChange={(value) => { markEdited(); setBody(value); }} multiline autoFocus={!expanded} placeholder="想做什么？希望得到什么结果？" />
           </TaskInput>
@@ -391,9 +403,9 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
     </View>
     <ErrorText error={error} />
     {kind === "task" && <View style={style.actions}>
-      <Button kind={expanded ? "secondary" : "primary"} disabled={!canSave || invalidChoice || busy} onPress={() => void run(() => save(false))}>{custom && mode==="team" ? roster ? "调整计划" : "配置团队计划" : draft ? "保存修改" : "加入待办"}</Button>
-      {expanded && (mode!=="team" || roster) && <Button kind="primary" disabled={!canSave || invalidChoice || (!custom && !execution)}
-        onPress={() => void run(() => save(true))}>{roster?"批准并运行":"启动任务"}</Button>}
+      <Button kind={expanded ? "secondary" : "primary"} disabled={!canSave || invalidChoice} onPress={() => submitTask(false)}>{custom && mode==="team" ? roster ? "调整计划" : "配置团队计划" : draft ? "保存修改" : "加入待办"}</Button>
+      {expanded && (mode!=="team" || roster) && <Button kind="primary" loading={pending === "start"} disabled={!canSave || invalidChoice || (!custom && !execution)}
+        onPress={() => submitTask(true)}>{roster?"批准并运行":"启动任务"}</Button>}
     </View>}
     {confirmExit && <Dialog confirmation title={draft ? "放弃本次修改？" : "关闭新建任务窗口？"} close={() => setConfirmExit(false)}>
       <Text style={style.confirmText}>{draft ? "未保存的修改将丢失，原待办仍会保留。" : "退出后，已填写的任务内容和执行设置将丢失。"}</Text>

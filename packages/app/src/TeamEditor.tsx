@@ -46,6 +46,7 @@ export function MemberFields({ member: m, change, client, snapshot, nodes }: {
   member: TeamMember; change(value: Partial<TeamMember>): void; nodes: TeamNode[]; client: BoardClient; snapshot: Snapshot;
 }) {
   const roles = useContext(RolesContext);
+  const roleManual = roles.find(r => r.id === m.roleId)?.manual;
   const [advanced, toggle] = useState(!!m.persona || !!m.model || !!m.role || !!m.pool);
   const providers = snapshot.providers.filter(p => p.enabled).map(p => ({ id: p.id, label: p.name }));
   return <>
@@ -72,8 +73,9 @@ export function MemberFields({ member: m, change, client, snapshot, nodes }: {
       <Button kind={m.pool ? "primary" : "secondary"} onPress={() => change({ pool: !m.pool })}>{m.pool ? "共享池自动领取" : "固定指派"}</Button>
       <TeamRoute key={m.providerId} client={client} member={m} change={change} />
       <View style={row}>
-        <Button disabled={!m.write && m.providerId === "codex"} kind={m.policy === "manual" || !m.write && m.providerId === "codex" ? "primary" : "secondary"} onPress={() => change({ policy: m.policy === "manual" ? "inherit" : "manual" })}>
-          {m.policy === "manual" || !m.write && m.providerId === "codex" ? "手动审批" : "沿用主机权限"}</Button>
+        <Button disabled={roleManual} kind={roleManual || m.policy === "manual" ? "primary" : "secondary"}
+          onPress={() => change({ policy: m.policy === "manual" ? "inherit" : "manual" })}>
+          {roleManual ? "手动审批（角色设置）" : m.policy === "manual" ? "手动审批" : "沿用主机权限"}</Button>
         <Text style={{ color: palette.secondary }}>备用 Agent</Text>
         <SettingMenu label="备用 Agent" options={[{ id: "", label: "不切换" }, ...providers]}
           value={m.fallback?.providerId ?? "不切换"} onSelect={id => change({ fallback: id ? { providerId: id } : undefined })} />

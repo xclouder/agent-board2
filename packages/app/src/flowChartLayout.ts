@@ -2,6 +2,7 @@ import dagre from "@dagrejs/dagre";
 import type { AgentSurface } from "@agentboard2/protocol";
 
 export type Flow = Extract<AgentSurface["components"][number], { component: "FlowChart" }>;
+export type StateDiagram = Extract<AgentSurface["components"][number], { component: "StateDiagram" }>;
 type Point = { x: number; y: number };
 type Cubic = { p0: Point; cp1: Point; cp2: Point; p1: Point };
 
@@ -262,20 +263,50 @@ export function roundedDiamondPath(x: number, y: number, w: number, h: number, c
   ].join(" ");
 }
 
-export function layoutFlowChart({ nodes, edges, direction = "TB" }: Flow) {
+export function flowSelection(edges: Flow["edges"], selected: string | undefined, trace: boolean) {
+  const nodes = new Set<string>();
+  const links = new Set<number>();
+  if (selected) {
+    nodes.add(selected);
+    // Walk each direction separately so a shared entry or exit doesn't pull in sibling branches.
+    for (const forward of [true, false]) {
+      const visited = new Set([selected]);
+      for (const id of visited) {
+        edges.forEach(({ from, to }, index) => {
+          if ((forward ? from : to) !== id) return;
+          links.add(index);
+          const next = forward ? to : from;
+          nodes.add(next);
+          if (trace) visited.add(next);
+        });
+      }
+    }
+  }
+  return { nodes, links };
+}
+
+export function layoutFlowChart(diagram: Flow | StateDiagram) {
+  const { direction = "TB" } = diagram;
+  const state = diagram.component === "StateDiagram";
+  const nodes: Flow["nodes"] = state ? diagram.states : diagram.nodes;
+  const edges = state ? diagram.transitions : diagram.edges;
+  const verticalFlow = !state && direction === "TB";
   const graph = new dagre.graphlib.Graph({ multigraph: true }).setGraph({
-    rankdir: direction, nodesep: 42, ranksep: 52, edgesep: 34, marginx: 24, marginy: 24,
+    rankdir: direction, nodesep: 42, ranksep: verticalFlow ? 32 : 52, edgesep: 34, marginx: 24, marginy: verticalFlow ? 16 : 24,
   });
   // Keep arbitrary user IDs out of graphlib's internal key space.
   const ids = new Map(nodes.map((node, i) => [node.id, "n" + i]));
-  const boxes = nodes.map(node => {
+  const boxes = nodes.map((node, i) => {
+    const running = state && node.id === diagram.currentState;
+    const status = state ? [node.id === diagram.initialState && "● 初始", running && "当前",
+      diagram.states[i].final && "◉ 终态"].filter(Boolean).join(" · ") : "";
     const diamond = node.kind === "decision";
     const terminal = node.kind === "start" || node.kind === "end";
     const text = caption(node.label, diamond ? 116 : 160);
-    const width = diamond ? Math.max(144, text.width * 1.9 + 36) : Math.max(108, text.width + 38);
-    const height = diamond ? Math.max(76, text.height * 1.95 + 34) : Math.max(44, text.height + 26);
+    const width = diamond ? Math.max(144, text.width * 1.9 + 36) : Math.max(108, text.width + 38, measureText(status) + 32);
+    const height = diamond ? Math.max(76, text.height * 1.95 + 34) : Math.max(44, text.height + 26) + (status ? 20 : 0);
     graph.setNode(ids.get(node.id)!, { width, height });
-    return { ...node, lines: text.lines, width, height, radius: terminal ? height / 2 : 12 };
+    return { ...node, status, running, lines: text.lines, width, height, radius: terminal ? height / 2 : 12 };
   });
   const captions = edges.map((edge, i) => {
     const text = caption(edge.label ?? "", 104, 16);
@@ -307,5 +338,5 @@ export function layoutFlowChart({ nodes, edges, direction = "TB" }: Flow) {
       : "M" + points.map(p => `${round(p.x)} ${round(p.y)}`).join(" L");
     return { ...edge, ...captions[i], x: route.x as number, y: route.y as number, tip, angle, path };
   });
-  return { nodes: placed, edges: links, width: graph.graph().width!, height: graph.graph().height! };
+  return { state, nodes: placed, edges: links, width: graph.graph().width!, height: graph.graph().height! };
 }

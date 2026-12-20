@@ -4,8 +4,50 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { agentForm, agentSurface, formComponents, surfaceText } from "@agentboard2/protocol";
 import { resolve } from "node:path";
-import { layoutFlowChart, type Flow } from "../packages/app/src/flowChartLayout.js";
+import { flowSelection, layoutFlowChart, type Flow } from "../packages/app/src/flowChartLayout.js";
 import flowChart from "./fixtures/flow-chart.json";
+import architecture from "./fixtures/render-architecture.json";
+
+test("tracing a rendering path follows both directions without crossing into the parallel branch", () => {
+  const { edges } = architecture;
+  const direct = flowSelection(edges, "buffer", false);
+  expect(direct.nodes).toEqual(new Set(["api", "buffer", "native"]));
+  const traced = flowSelection(edges, "buffer", true);
+  expect(traced.nodes).toEqual(new Set(["game", "framework", "api", "buffer", "native", "rhi", "gpu"]));
+  expect(edges.filter((_, i) => !traced.links.has(i)).map(e => e.from)).toEqual(["framework", "webgl", "blink"]);
+  expect(flowSelection(edges, "rhi", true).links.size).toBe(edges.length);
+  expect(flowSelection(edges, undefined, true).links.size).toBe(0);
+});
+
+test("tracing loops handles cycles, self-loops and parallel connections", () => {
+  const edges = [...flowChart.edges, { from: "fix", to: "fix" }, { from: "check", to: "fix" }];
+  expect(flowSelection(edges, "fix", true).links.size).toBe(edges.length);
+});
+
+const lifecycle = {
+  component: "StateDiagram" as const, label: "任务", initialState: "idle", currentState: "run",
+  states: [{ id: "idle", label: "等待" }, { id: "run", label: "运行" }, { id: "done", label: "完成", final: true }],
+  transitions: [{ from: "idle", to: "run", label: "启动" }, { from: "run", to: "run", label: "重试" },
+    { from: "run", to: "done", label: "成功" }],
+};
+
+test("state diagrams validate transitions and preserve state markers in text and layout", () => {
+  const card = (changes = {}) => ({ surfaceId: "state", title: "进度", components: [{ ...lifecycle, ...changes }] });
+  expect(surfaceText(agentSurface.parse(card()))).toBe(
+    "进度\n任务\n等待 [初始]\n运行 [当前]\n完成 [终态]\n等待 —启动→ 运行\n运行 —重试→ 运行\n运行 —成功→ 完成");
+  for (const changes of [{ states: [] }, { states: [...lifecycle.states, lifecycle.states[0]] },
+    { initialState: "bad" }, { currentState: "bad" }, { transitions: [{ from: "done", to: "idle" }] },
+    { transitions: [{ from: "idle", to: "bad" }] }, { transitions: Array(81).fill(lifecycle.transitions[0]) }]) {
+    expect(agentSurface.safeParse(card(changes)).success).toBe(false);
+  }
+  for (const direction of ["TB", "LR"] as const) {
+    const layout = layoutFlowChart({ ...lifecycle, direction });
+    expect(layout.nodes.map(n => n.status)).toEqual(["● 初始", "当前", "◉ 终态"]);
+    expect(layout.edges[1].path).not.toMatch(/NaN|Infinity/);
+    const updated = layoutFlowChart({ ...lifecycle, direction, currentState: "done" });
+    expect(updated.nodes.map(n => n.running)).toEqual([false, false, true]);
+  }
+});
 
 test("flowcharts validate endpoints, limits and safe text fallback, including isolated nodes", () => {
   const card = { surfaceId: "flow", title: "流程" };
@@ -74,7 +116,8 @@ test("the MCP server exposes four tools and round-trips multi-select values", as
   });
   try {
     await client.connect(new StdioClientTransport({ command: process.execPath, args: [resolve("packages/cli/dist/ui-mcp.js")] }));
-    expect((await client.listTools()).tools.map(tool => tool.name).sort())
+    const { tools } = await client.listTools();
+    expect(tools.map(tool => tool.name).sort())
       .toEqual(["close_ui", "request_ui_input", "show_ui", "update_ui"]);
     const result = await client.callTool({ name: "request_ui_input", arguments: {
       title: "Build", fields: [{ id: "files", label: "Select", multiple: true, options: ["a", "b"] },
@@ -86,9 +129,13 @@ test("the MCP server exposes four tools and round-trips multi-select values", as
     } });
     expect(invalid.isError).toBe(true);
     for (const name of ["show_ui", "update_ui"]) {
+      expect(tools.find(t => t.name === name)?.description).toContain("architecture diagrams");
       const flow = await client.callTool({ name, arguments: { surfaceId: "seq", title: "流程", components: [sequence] } });
       expect(flow.content).toEqual([{ type: "text", text: name + " seq" }]);
-      const graph = await client.callTool({ name, arguments: { surfaceId: "flow", title: "流程", components: [flowChart] } });
+      const states = await client.callTool({ name, arguments: { surfaceId: "states", title: "状态",
+        components: [{ ...lifecycle, currentState: name === "show_ui" ? "run" : "done" }] } });
+      expect(states.content).toEqual([{ type: "text", text: name + " states" }]);
+      const graph = await client.callTool({ name, arguments: { surfaceId: "flow", title: "流程", components: [flowChart, architecture] } });
       expect(graph.content).toEqual([{ type: "text", text: name + " flow" }]);
       const chart = await client.callTool({ name, arguments: {
         surfaceId: "charts", title: "Stats", components: ["PieChart", "DonutChart", "LineChart"].map(component => ({

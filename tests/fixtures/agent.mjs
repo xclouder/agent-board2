@@ -65,6 +65,7 @@ function dashboard(tool, surfaceId, percent, server = "agentboard2_ui") {
     { component: "Progress", label: "Build progress", percent },
     { component: "Table", columns: ["Module", "Time"], rows: [["Engine", "12"], ["App", "3"]] },
     JSON.parse(readFileSync(new URL("./flow-chart.json", import.meta.url), "utf8")),
+    JSON.parse(readFileSync(new URL("./render-architecture.json", import.meta.url), "utf8")),
     { component: "SequenceDiagram", label: "消息发送流程", participants: ["手机端", "Relay", "主机"], messages: [
       { from: "手机端", to: "Relay", label: "发送消息" },
       { from: "Relay", to: "主机", label: "转发加密请求" },

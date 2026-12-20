@@ -1,5 +1,13 @@
 import type { ConversationPage, Results } from "@agentboard2/protocol";
-import type { HistoryStep } from "./chatPages";
+import type { HistoryStep, LoadedConversation } from "./chatPages";
+
+export function phoneHistoryPlaceholder(page: Pick<LoadedConversation, "messages" | "start"> | undefined,
+  { online, read, failure }: { online: boolean; read: boolean; failure?: string }) {
+  if (!online || page?.messages.length || page?.start) return;
+  if (failure !== undefined) return "error";
+  // An empty cached page can be stale until the opening request completes.
+  return page && read ? "empty" : "loading";
+}
 
 export function historyProgress(page: ConversationPage, text: boolean) {
   const message = page.messages[0];
@@ -40,10 +48,11 @@ export function previousQuestion(outline: Results["chat.outline"], start: number
   return outline.rows.findLast(row => row.index < start);
 }
 
-export function historyError(error: unknown) {
+export function historyError(error: unknown, compact = false) {
   const reason = error instanceof Error ? error.message : String(error ?? "");
-  if (/timed? ?out|超时/i.test(reason)) return "加载超时，请检查网络后重试";
-  if (/disconnect|closed|offline|连接断开/i.test(reason)) return "连接已断开，请重新连接后重试";
+  if (/timed? ?out|超时/i.test(reason)) return compact ? "加载超时" : "加载超时，请检查网络后重试";
+  if (/disconnect|closed|offline|连接断开/i.test(reason)) return compact ? "连接已断开" : "连接已断开，请重新连接后重试";
+  if (compact) return reason.includes("重新打开会话") ? "请重新打开会话" : "加载失败";
   return reason ? "加载失败：" + reason : "无法加载更早的消息";
 }
 

@@ -335,6 +335,14 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     expect(await hosts(other.token)).toHaveLength(0);
     await expect(call("ticket", { id }, other.token)).rejects.toThrow();
     const host = (await hosts(second.token))[0];
+    expect((await directory(owner.token)).preferredHostId).toBeNull();
+    await expect(call("preferred-host", { id }, other.token)).rejects.toThrow();
+    await call("preferred-host", { id }, owner.token);
+    expect((await directory(second.token)).preferredHostId).toBe(id);
+    expect((await directory(other.token)).preferredHostId).toBeNull();
+    await call("preferred-host", { id: null }, second.token);
+    expect((await directory(owner.token)).preferredHostId).toBeNull();
+    await call("preferred-host", { id }, owner.token);
     const getTicket = async (token: string) => (await call<{ ticket: string }>("ticket", { id }, token)).ticket;
     const connection: Connection = {
       kind: "relayGroup",
@@ -383,6 +391,7 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     await expect(getTicket(owner.token)).rejects.toThrow();
     await call("enable", { id }, owner.token);
     await c.call("account.host", { op: "unlink" });
+    expect((await directory(owner.token)).preferredHostId).toBeNull();
     expect(await hosts(owner.token)).toEqual([]);
     await expect(c.call("account.host", { op: "begin", server, name: "wrong", email, sync: false })).rejects.toThrow(
       "另一个个人空间",

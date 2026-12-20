@@ -134,7 +134,6 @@ export class Teams {
     this.store.update(state => {
       const e = state.tasks.find(row => row.task.id === task.id)!;
       e.teamId = e.task.teamId = t.id;
-      e.task.chatApproval = "manual";
       if (model) e.task.selectedOptions = { model };
       (state.teams ??= []).unshift(t);
     });

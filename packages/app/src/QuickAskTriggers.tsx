@@ -29,17 +29,22 @@ export function useAndroidAsk(open: () => void) {
   }, [open]);
 }
 
-function DesktopTriggers() {
+export function DesktopShortcutSettings({ title, description, defaultKey, shortcut }: {
+  title: string;
+  description: string;
+  defaultKey: string;
+  shortcut(value?: string): Promise<{ shortcut: string; registered: boolean }>;
+}) {
   const [state, setState] = useState<{ shortcut: string; registered: boolean }>();
   const [error, setError] = useState<string>();
   const [recording, setRecording] = useState(false);
   async function update(value?: string) {
     setRecording(false);
     setError(undefined);
-    try { setState(await desktopBridge!.askShortcut!(value)); }
+    try { setState(await shortcut(value)); }
     catch (reason) { setError(String(reason)); }
   }
-  useEffect(() => { void update(); }, []);
+  useEffect(() => { void update(); }, [shortcut]);
   useEffect(() => {
     if (!recording) return;
     function capture(event: KeyboardEvent) {
@@ -58,11 +63,11 @@ function DesktopTriggers() {
     window.addEventListener("keydown", capture, true);
     return () => window.removeEventListener("keydown", capture, true);
   }, [recording]);
-  return <SettingsGroup title="全局快捷键" description="应用运行时，从任意窗口唤起置顶问答。Enter 提问，Shift + Enter 换行，Esc 隐藏。">
+  return <SettingsGroup title={title} description={description}>
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
       <Text selectable>{state?.shortcut || "已关闭"}</Text>
       <Button onPress={() => { setRecording(!recording); setError(undefined); }}>{recording ? "请按组合键，点击取消" : "修改快捷键"}</Button>
-      <Button onPress={() => void update("Ctrl+Shift+Space")}>恢复默认</Button>
+      <Button onPress={() => void update(defaultKey)}>恢复默认</Button>
       {!!state?.shortcut && <Button kind="ghost" onPress={() => void update("")}>关闭快捷键</Button>}
     </View>
     <ErrorText error={error ?? (state?.shortcut && !state.registered ? "快捷键未注册，请更换组合" : undefined)} />
@@ -100,5 +105,7 @@ function AndroidTriggers({ bridge }: { bridge: AndroidAsk }) {
 }
 
 export function QuickAskTriggers() {
-  return native ? <AndroidTriggers bridge={native} /> : desktopBridge?.askShortcut ? <DesktopTriggers /> : null;
+  return native ? <AndroidTriggers bridge={native} /> : desktopBridge?.askShortcut ? <DesktopShortcutSettings
+    shortcut={desktopBridge.askShortcut} defaultKey="Ctrl+Shift+Space" title="全局快捷键"
+    description="应用运行时，从任意窗口唤起置顶问答。Enter 提问，Shift + Enter 换行，Esc 隐藏。" /> : null;
 }

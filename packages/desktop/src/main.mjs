@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, safeStorage, net, protocol, session, shell } from "electron";
+import { installGlobalShortcut } from "./global-shortcut.mjs";
 import { installQuickAsk, mainWindow } from "./quick-ask.mjs";
 import { installVideoStreams } from "./video-stream.mjs";
 import { desktopUpdates } from "./updates.mjs";
@@ -344,19 +345,21 @@ if (ownsInstance) void app.whenReady().then(() => {
     const check = setTimeout(() => void updates.check(), 12_000);
     app.once("will-quit", () => clearTimeout(check));
   }
-  const openNewTask = () => {
+  const sendToMainWindow = (channel) => {
     const window = mainWindow() ?? createWindow();
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();
-    const open = () => window.webContents.send("agentboard2:new-task");
+    const open = () => window.webContents.send(channel);
     if (window.webContents.isLoadingMainFrame() || !window.webContents.getURL()) window.webContents.once("did-finish-load", open);
     else open();
   };
   for (const shortcut of ["Ctrl+Alt+N", "Ctrl+Shift+I"]) {
-    if (!globalShortcut.register(shortcut, openNewTask)) console.warn(`${shortcut} is already registered on this host`);
+    if (!globalShortcut.register(shortcut, () => sendToMainWindow("agentboard2:new-task"))) console.warn(`${shortcut} is already registered on this host`);
   }
   installQuickAsk(appUrl, assertRenderer);
+  installGlobalShortcut(assertRenderer, "agentboard2:board-shortcut", "board-shortcut.json", "Ctrl+Shift+K",
+    () => sendToMainWindow("agentboard2:open-board"));
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on("will-quit", () => {

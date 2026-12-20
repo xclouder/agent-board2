@@ -972,6 +972,7 @@ const orgVersions=z.record(z.string(),z.number().int().nonnegative()).optional()
 export interface RegistrationRequest { id:string; name:string; email:string; note:string; created:number }
 export interface RegistrationStatus { state:"pending"|"approved"|"rejected"; reason?:string }
 export interface AccountDirectory {
+  preferredHostId?: string | null;
   supportsPersonalGit?:boolean;
   registrations?:RegistrationRequest[]; registration?:AccountInfo["registration"];
   relay?:string;workspace:PersonalWorkspace;organizations:Organization[];

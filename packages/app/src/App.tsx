@@ -158,6 +158,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
       window.removeEventListener("keydown", cancelStartupRestore, true);
     };
   }, [startupProject, cancelStartupRestore]);
+  useEffect(() => desktopBridge?.onOpenBoard?.(() => changeScope()), [cancelStartupRestore]);
   useEffect(() => desktopBridge?.onNewTask(() => {
     cancelStartupRestore();
     setShowProjects(false);
@@ -658,7 +659,7 @@ function TodoDetail({ selection, close, fleet, openChat, edit }: {
     <ErrorText error={error} />
     {machine.snapshot?.capabilities?.taskEditing && <Button disabled={busy || machine.status !== "online"}
       onPress={() => edit({ machine, task, project })}>编辑任务</Button>}
-    <Button kind="primary" disabled={machine.status !== "online" || busy || (!task.roleLabel && !execution)}
+    <Button kind="primary" loading={busy} disabled={machine.status !== "online" || (!task.roleLabel && !execution)}
       onPress={() => void start()}>启动任务</Button>
   </Dialog>;
 }

@@ -369,8 +369,8 @@ export function AttachmentPreview({ attachment, close, links, actions }: {
         <Pressable accessibilityRole="button" onPress={() => copyAndroidMessage(text)} style={styles.attachmentCopy}>
           <ComposerIcon name="copy" size={15} /><Text style={styles.attachmentLabel}>复制</Text>
         </Pressable>
+        {actions}
       </View>
-      {actions}
       <ScrollView key={document ? "preview" : "source"} contentContainerStyle={styles.selectBody}>
         {document || <Text selectable style={styles.attachmentText}>{text}</Text>}
       </ScrollView>
@@ -902,7 +902,7 @@ const styles = StyleSheet.create({
   previewTab: { minHeight: Platform.OS === "web" ? 24 : 31, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: 15 },
   activePreviewTab: { backgroundColor: "#fff" },
   previewTabTitle: { color: "#494949", fontSize: 13, fontWeight: "600" },
-  attachmentActions: { flexDirection: "row", gap: 12, paddingHorizontal: 14, paddingTop: 7 },
+  attachmentActions: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, paddingHorizontal: 14, paddingTop: 7 },
   attachmentCopy: { paddingHorizontal: 12, minHeight: 37, flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: "#f3f3f3", borderRadius: 19 },
   attachmentLabel: { color: "#353535", fontWeight: "600", fontSize: 13 },
   attachmentText: { color: "#171717", fontFamily: "monospace", fontSize: 13, lineHeight: 20 },

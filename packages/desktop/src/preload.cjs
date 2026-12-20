@@ -32,6 +32,12 @@ contextBridge.exposeInMainWorld("agentboard2", {
   hideQuickAsk: () => ipcRenderer.send("agentboard2:hide-ask"),
   openQuickAsk: () => ipcRenderer.invoke("agentboard2:quick-ask"),
   askShortcut: (value) => ipcRenderer.invoke("agentboard2:ask-shortcut", value),
+  boardShortcut: (value) => ipcRenderer.invoke("agentboard2:board-shortcut", value),
+  onOpenBoard: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on("agentboard2:open-board", handler);
+    return () => ipcRenderer.removeListener("agentboard2:open-board", handler);
+  },
   onNewTask: (listener) => {
     const handler = () => listener();
     ipcRenderer.on("agentboard2:new-task", handler);

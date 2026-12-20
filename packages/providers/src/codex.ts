@@ -240,10 +240,17 @@ export async function listCodexModels(launch: Launch, signal: AbortSignal) {
   } finally { await rpc.close(); }
 }
 
+const diagramGuidance = "For every supported chart or diagram, use agentboard2_ui show_ui. " +
+  "Use FlowChart for workflows, decisions, architecture diagrams, dependencies and data flow, including simple pipelines. " +
+  "Represent each component once and connect branches to shared nodes. Give the diagram a descriptive title for chat history. " +
+  "Avoid ASCII art, box-drawing characters and text code blocks for diagrams unless explicitly requested. " +
+  "Use StateDiagram for states and transitions, and SequenceDiagram for interactions over time. " +
+  "Use Mermaid only if the UI tool is unavailable or cannot represent the diagram. ";
+
 const replyGuidance = {
   plain: "Reply in ordinary text or Markdown. Do not use any agentboard2_ui tools, including for questions.",
-  auto: "Choose the clearest reply format. Use ordinary text or Markdown for straightforward answers. Use agentboard2_ui request_ui_input when the user needs to choose options or supply parameters. Use show_ui for comparisons, metrics, flowcharts, sequence diagrams, dashboards or progress when useful, and update_ui with the same surfaceId for changes during this turn.",
-  interactive: "Prefer an interactive reply. Use agentboard2_ui show_ui to present results as a concise card, table, flowchart, sequence diagram, chart or progress display. Use update_ui with the same surfaceId to refresh a card during this turn. Use request_ui_input for needed choices or parameters. Keep accompanying text brief. Do not ask unnecessary questions.",
+  auto: "Choose the clearest reply format. Use ordinary text or Markdown for straightforward answers. Use agentboard2_ui request_ui_input when the user needs to choose options or supply parameters. Use show_ui for comparisons, metrics, dashboards or progress when useful. " + diagramGuidance + "Use update_ui with the same surfaceId for changes during this turn.",
+  interactive: "Prefer an interactive reply. Use agentboard2_ui show_ui to present results as a concise card, table, chart or progress display. " + diagramGuidance + "Use update_ui with the same surfaceId to refresh a card during this turn. Use request_ui_input for needed choices or parameters. Keep accompanying text brief. Do not ask unnecessary questions.",
 };
 
 export function withAgentForm(launch: Launch): Launch {

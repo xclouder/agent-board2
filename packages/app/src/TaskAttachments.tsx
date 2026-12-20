@@ -44,7 +44,7 @@ export function TaskAttachments({ files, edit, disabled }: {
     {failure ? <View style={styles.row}>
       <ErrorText error={failure} />
       <Button onPress={files.retry}>重试</Button>
-    </View> : pending && <Text style={styles.hint}>正在读取附件…</Text>}
+    </View> : pending && <Text style={styles.hint}>正在加载附件预览…</Text>}
     {!!items.length && <View style={styles.row}>{items.map((item, index) => {
       const remove = edit && !blocked ? () => { edit(items.filter((_, i) => i !== index)); } : undefined;
       const open = () => setPreview(item);

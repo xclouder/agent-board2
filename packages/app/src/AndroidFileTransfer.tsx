@@ -13,7 +13,7 @@ function formatSize(n: number) {
   return (n / 1048576).toFixed(1) + " MB";
 }
 
-type Props = { machineKey: string; client?: BoardClient; taskId: string; path: string };
+type Props = { machineKey: string; client?: BoardClient; taskId: string; path: string; inline?: boolean };
 
 export function AndroidFileTransfer(props: Props) {
   const id = JSON.stringify([props.machineKey, props.taskId, props.path]);
@@ -21,7 +21,7 @@ export function AndroidFileTransfer(props: Props) {
     : <ErrorText error="请更新 Android 客户端以使用文件下载" />;
 }
 
-function Transfer({ disk, id, client, taskId, path }: Props & { disk: FileBridge; id: string }) {
+function Transfer({ disk, id, client, taskId, path, inline }: Props & { disk: FileBridge; id: string }) {
   const [phase, setPhase] = useState<"loading" | "ready" | "running" | "pausing" | "finishing">("loading");
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState<string>();
@@ -76,7 +76,14 @@ function Transfer({ disk, id, client, taskId, path }: Props & { disk: FileBridge
 
   const percent = size ? Math.floor(offset * 100 / size) : 0;
   const ready = phase === "ready";
-  return <View style={{ gap: 10, paddingVertical: 10 }}>
+  const html = isHtmlReport(path);
+  const download = <Button disabled={!ready || !client} onPress={() => void start()}>
+    {offset && offset === size ? "保存到下载目录" : offset ? "继续下载" : "下载文件"}
+  </Button>;
+  if (inline && (ready || phase === "loading") && client && !html && !offset && !saved && !error) {
+    return <View style={{ marginLeft: "auto" }}>{download}</View>;
+  }
+  return <View style={[{ gap: 10 }, inline ? { width: "100%" } : { paddingVertical: 10 }]}>
     {saved && <Text selectable style={{ color: palette.secondary }}>已保存到 {saved}</Text>}
     {!client && <Text style={{ color: palette.muted }}>等待主机连接</Text>}
     {(offset > 0 || !ready) && <Text style={{ color: palette.secondary, fontSize: 13 }}>
@@ -90,11 +97,9 @@ function Transfer({ disk, id, client, taskId, path }: Props & { disk: FileBridge
       <View style={{ height: 5, width: `${percent}%`, backgroundColor: palette.accent }} />
     </View>}
     {error && <ErrorText error={error} />}
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-      {ready && isHtmlReport(path) && <Button kind="primary" disabled={!client} onPress={() => void start(true)}>预览 HTML</Button>}
-      {ready && <Button disabled={!client} onPress={() => void start()}>
-        {offset && offset === size ? "保存到下载目录" : offset ? "继续下载" : "下载文件"}
-      </Button>}
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, justifyContent: inline ? "flex-end" : "flex-start" }}>
+      {ready && html && <Button kind="primary" disabled={!client} onPress={() => void start(true)}>预览 HTML</Button>}
+      {ready && download}
       {phase === "running" && <Button onPress={() => { pause.current = true; setPhase("pausing"); }}>暂停</Button>}
       {ready && !!offset && <Button kind="ghost" disabled={!client} onPress={() => void start(false, true)}>重新下载</Button>}
     </View>
