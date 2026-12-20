@@ -175,7 +175,10 @@ try {
 
   await openProjects();
   await tap("设置");
-  console.log("Android opened Settings");
+  await find("执行环境");
+  await tap("Agents");
+  await find("返回设置");
+  console.log("Android opened Agents from the Settings directory");
   for (let attempt = 0; attempt < 4; attempt++) {
     if ((await elements()).some((node) => matches(node, "默认 Agent") && node.clickable === "true")) break;
     const dimensions = (await shell("wm", "size")).match(/(\d+)x(\d+)/gu).at(-1).split("x").map(Number);
@@ -197,13 +200,21 @@ try {
     await capture(resolve(process.env.AGENTBOARD2_TEST_ANDROID_PROVIDER_SCREENSHOT));
   }
   console.log("Android opened the PC's Provider settings and changed its default Agent through the relay");
+  await shell("input", "keyevent", "KEYCODE_BACK");
+  await find("执行环境");
   if (process.env.AGENTBOARD2_TEST_LIVE_UPDATES === "1") {
+    if (!(await elements()).some((node) => matches(node, "应用更新"))) {
+      const [width, height] = (await shell("wm", "size")).match(/\d+x\d+/gu).at(-1).split("x").map(Number);
+      await shell("input", "swipe", Math.round(width / 2), Math.round(height * 0.8),
+        Math.round(width / 2), Math.round(height * 0.25), "350");
+    }
     await tap("应用更新");
     await find(`AgentBoard2 ${appVersion}`);
     await tap("检查更新");
     await find("当前已是最新版本", 35_000);
+    await tap("返回设置");
   }
-  await tap("关闭弹窗");
+  await tap("返回工作台");
 
   await tap("会话与任务");
   await tap("新建任务");

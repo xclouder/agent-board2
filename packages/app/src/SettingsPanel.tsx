@@ -1,14 +1,16 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { nativeApplicationVersion } from "expo-application";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions } from "react-native";
+import { BackHandler, Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions } from "react-native";
 import type { AntigravityChatAccount, AntigravityChatAuth, Project, ProviderAccount, ProviderAccounts, ProviderInfo } from "@agentboard2/protocol";
 import { PluginSettings, type usePanelPlugins } from "./PanelPlugins";
 import { AccountPanel } from "./AccountPanel";
 import { ComposerIcon } from "./ComposerIcons";
+import { MobileSettings } from "./MobileSettings";
 import { LibraryPanel } from "./LibraryPanel";
 import { canManageTeams } from "./teamNavigation";
-import { ProjectParentSettings } from "./ProjectPicker";
+import { ProjectParentSettings, setRecentCount, useRecentCount } from "./ProjectPicker";
+import { defaultRecentCount, maxRecentCount } from "./recentProjects";
 import { desktopBridge } from "./connectionStorage";
 import { setChatDiffVisible, setChatLinkPreviews, setChatLinksInApp, setChatMarkNewMessages, setChatScrollOnSend, setChatWorkspaceVisible,
   useChatDiffVisible, useChatLinkPreviews, useChatLinksInApp, useChatMarkNewMessages, useChatScrollOnSend, useChatWorkspaceVisible } from "./chatDisplayPreferences";
@@ -28,7 +30,7 @@ import { ReplyDetailPicker } from "./ReplyDetailPicker";
 import type { useFleet } from "./useFleet";
 
 type Fleet = ReturnType<typeof useFleet>;
-const installed = nativeApplicationVersion ?? "0.0.24";
+const installed = nativeApplicationVersion ?? "0.0.25";
 const ignoreKey = "agentboard2:update-ignore";
 
 export function useReleaseUpdates() {
@@ -130,9 +132,10 @@ const pages = [
   { id: "diagnostics", label: "调试与诊断", icon: "connection" },
   { id: "updates", label: "应用更新", icon: "download" },
 ] as const;
-export type SettingsPage = typeof pages[number]["id"];
+export type SettingsItem = typeof pages[number];
+export type SettingsPage = SettingsItem["id"];
 
-export function SettingsPanel({ plugins, pluginId, fleet, close, server, address, newTask, primaryMachine, project, updates, initial = "providers" }: {
+export function SettingsPanel({ plugins, pluginId, fleet, close, server, address, newTask, primaryMachine, project, updates, initial }: {
   fleet: Fleet;
   close(): void;
 
@@ -146,11 +149,33 @@ export function SettingsPanel({ plugins, pluginId, fleet, close, server, address
   address(server?: string): void;
   newTask(): void;
 }) {
-  const [section, setSection] = useState<typeof pages[number]["id"]>(initial);
+  const [section, setSection] = useState<SettingsPage>(initial ?? "providers");
+  const [showPage, setShowPage] = useState(!!initial);
   const [key, setKey] = useState(primaryMachine ?? "");
   const machine = fleet.machines.find((item) => item.key === key)
     ?? fleet.machines.find((item) => item.status === "online") ?? fleet.machines[0];
-  const compact = useWindowDimensions().width < 760;
+  const { width, height } = useWindowDimensions();
+  const compact = width < 760 || (Platform.OS !== "web" && height < 600);
+  const canPop = compact && showPage && !initial;
+  function back() {
+    if (!canPop) return close();
+    setShowPage(false);
+    address(undefined);
+  }
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (Keyboard.isVisible()) Keyboard.dismiss();
+      else back();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [canPop, address, close]);
+  function select(page: SettingsPage) {
+    address(page === "devices" ? fleet.account.session?.server ?? "" : undefined);
+    setSection(page);
+    setShowPage(true);
+  }
   const projectMachine = fleet.machines.find(({ key }) => key === primaryMachine);
   const vocabularyProject = project && projectMachine?.snapshot?.capabilities?.dictationVocabulary ?
     { project, client: fleet.connectedClient(projectMachine.key) } : undefined;
@@ -165,25 +190,56 @@ export function SettingsPanel({ plugins, pluginId, fleet, close, server, address
     (id !== "diagnostics" || Platform.OS === "android"));
   const sharedHost = ["providers", "accounts", "projects", "diagnostics", "library"].includes(section);
   const libraryClient = machine?.status === "online" && canManageTeams(machine) && fleet.connectedClient(machine.key);
-  return <View style={[styles.layout, compact && { flexDirection: "column" }]}>
-    <View style={compact ? styles.mobileNavigation : styles.navigation}>
+  const title = pages.find(({ id }) => id === section)!.label;
+  const host = sharedHost && machine && <SettingMenu label="Agent 主机" value={machine.name}
+    options={fleet.machines.map(({ key, name }) => ({ id: key, label: name }))} onSelect={setKey} />;
+  const content = <View style={[styles.content, compact && {padding:12}]}>
+    {!compact && <View style={styles.row}>
+      <Text accessibilityRole="header" style={styles.pageTitle}>{title}</Text>
+      {host}
+    </View>}
+    {section === "devices" && <AccountPanel fleet={fleet} server={server ?? ""} address={address} close={close} />}
+    {section === "library" && (machine?.snapshot && libraryClient ?
+      <LibraryPanel key={machine.key} fleet={fleet} hostKey={machine.key} client={libraryClient} snapshot={machine.snapshot} />
+      : <ErrorText error="请选择在线且有权限管理能力库的个人主机" />)}
+    {!localPage && <ScrollView key={section} keyboardShouldPersistTaps="handled" accessibilityLabel="设置内容"
+      style={{flex:1}} contentContainerStyle={{gap:14,paddingBottom:24}}>
+    {section === "diagnostics" ? <DiagnosticsPanel key={machine?.key} machine={machine} client={machine && fleet.connectedClient(machine.key)} version={installed} /> :
+      section === "updates" ? <UpdateSettings updates={updates} /> :
+      section === "plugins" ? <PluginSettings manager={plugins} initial={pluginId} /> :
+      section === "shortcuts" && desktopBridge?.boardShortcut ? <DesktopShortcutSettings
+        shortcut={desktopBridge.boardShortcut} defaultKey="Ctrl+Shift+K" title="全局看板"
+        description="应用运行时，从任意窗口唤起主窗口并切换到全局看板。" /> :
+      section === "ask" ? <QuickAskSettings fleet={fleet} /> :
+      section === "chat" ? <ChatSettings fleet={fleet} /> :
+      section === "voice" ? <DictationSettings client={fleet.connectedClient("local")} scope={vocabularyProject} /> :
+      section === "projects" ? <>
+        <RecentProjectSettings />
+        {machine ? <ProjectParentSettings key={machine.key} machine={machine} client={fleet.connectedClient(machine.key)} />
+          : <Text style={styles.hint}>请先连接运行 Agent 的机器。</Text>}
+      </> : !machine
+      ? <Text style={styles.hint}>请先连接运行 Agent 的机器。</Text>
+      : section === "providers"
+        ? <ProviderCatalog key={machine.key} machine={machine} client={client} />
+        : <ProviderAccountsPanel key={machine.key} machine={machine} client={client} />}
+    </ScrollView>}
+  </View>;
+  if (compact) return <MobileSettings pages={available} title={title} host={host} open={showPage} direct={!!initial}
+    select={select} back={back} newTask={newTask}>{content}</MobileSettings>;
+  return <View style={styles.layout}>
+    <View style={styles.navigation}>
       <View style={styles.brand}>
         <ComposerIcon name="settings" color="#b7b2ff" size={22} />
         <Text style={styles.brandText}>设置</Text>
-        {compact && <Button onPress={close}>返回工作台</Button>}
       </View>
-      <ScrollView horizontal={compact} style={compact ? {flexGrow:0} : {flex:1}} contentContainerStyle={{gap:4}}>
-        {!compact && <Pressable accessibilityRole="button" onPress={close} style={styles.navItem}>
+      <ScrollView style={{flex:1}} contentContainerStyle={{gap:4}}>
+        <Pressable accessibilityRole="button" onPress={close} style={styles.navItem}>
           <ComposerIcon name="back" color={palette.onDark} /><Text style={styles.navText}>返回工作台</Text>
-        </Pressable>}
+        </Pressable>
         {available.map(item => <View key={item.id}>
-          {!compact && "group" in item && <Text style={styles.group}>{item.group}</Text>}
+          {"group" in item && <Text style={styles.group}>{item.group}</Text>}
           <Pressable accessibilityRole="button" accessibilityLabel={item.label} accessibilityState={{ selected: section === item.id }}
-            onPress={() => {
-              if (section === item.id) return;
-              address(item.id === "devices" ? fleet.account.session?.server ?? "" : undefined);
-              setSection(item.id);
-            }}
+            onPress={() => { if (section !== item.id) select(item.id); }}
             style={({pressed})=>[styles.navItem, (pressed || section === item.id) && styles.navSelected]}>
             <ComposerIcon name={item.icon} color="#b7b2ff" />
             <Text style={styles.navText}>{item.label}</Text>
@@ -196,37 +252,23 @@ export function SettingsPanel({ plugins, pluginId, fleet, close, server, address
         <Text style={styles.hint}>工作台　›　设置</Text>
         <Button kind="primary" label="新建任务" onPress={newTask}>＋ 新建任务</Button>
       </View>
-      <View style={[styles.content, compact && {padding:12}]}>
-        <View style={styles.row}>
-          <Text accessibilityRole="header" style={styles.pageTitle}>{pages.find(({ id }) => id === section)?.label}</Text>
-          {sharedHost && machine && <SettingMenu label="Agent 主机" value={machine.name}
-            options={fleet.machines.map(({ key, name }) => ({ id: key, label: name }))} onSelect={setKey} />}
-        </View>
-        {section === "devices" && <AccountPanel fleet={fleet} server={server ?? ""} address={address} close={close} />}
-        {section === "library" && (machine?.snapshot && libraryClient ?
-          <LibraryPanel key={machine.key} fleet={fleet} hostKey={machine.key} client={libraryClient} snapshot={machine.snapshot} />
-          : <ErrorText error="请选择在线且有权限管理能力库的个人主机" />)}
-        {!localPage && <ScrollView key={section} keyboardShouldPersistTaps="handled" accessibilityLabel="设置内容"
-          style={{flex:1}} contentContainerStyle={{gap:14,paddingBottom:24}}>
-        {section === "diagnostics" ? <DiagnosticsPanel key={machine?.key} machine={machine} client={machine && fleet.connectedClient(machine.key)} version={installed} /> :
-          section === "updates" ? <UpdateSettings updates={updates} /> :
-          section === "plugins" ? <PluginSettings manager={plugins} initial={pluginId} /> :
-          section === "shortcuts" && desktopBridge?.boardShortcut ? <DesktopShortcutSettings
-            shortcut={desktopBridge.boardShortcut} defaultKey="Ctrl+Shift+K" title="全局看板"
-            description="应用运行时，从任意窗口唤起主窗口并切换到全局看板。" /> :
-          section === "ask" ? <QuickAskSettings fleet={fleet} /> :
-          section === "chat" ? <ChatSettings fleet={fleet} /> :
-          section === "voice" ? <DictationSettings client={fleet.connectedClient("local")} scope={vocabularyProject} /> : !machine
-          ? <Text style={styles.hint}>请先连接运行 Agent 的机器。</Text>
-          : section === "projects"
-            ? <ProjectParentSettings key={machine.key} machine={machine} client={fleet.connectedClient(machine.key)} />
-          : section === "providers"
-            ? <ProviderCatalog key={machine.key} machine={machine} client={client} />
-            : <ProviderAccountsPanel key={machine.key} machine={machine} client={client} />}
-        </ScrollView>}
-      </View>
+      {content}
     </View>
   </View>;
+}
+
+function RecentProjectSettings() {
+  const count = useRecentCount();
+  const options = Array.from({ length: maxRecentCount + 1 }, (_, n) => ({
+    id: String(n), label: n === 0 ? "关闭" : n === defaultRecentCount ? `${n} 个（推荐）` : `${n} 个`,
+  }));
+  return <SettingsGroup title="最近项目" description="执行设置按主机列出最近选过或有任务、聊天更新的项目。">
+    <View style={ui.groupRow}>
+      <Text style={[ui.label, { flex: 1 }]}>本设备显示数量</Text>
+      <SettingMenu label="最近项目显示数量" value={options[count].label} options={options}
+        onSelect={id => setRecentCount(Number(id))} />
+    </View>
+  </SettingsGroup>;
 }
 
 function ChatSettingsRow({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
@@ -589,7 +631,6 @@ function UpdateSettings({ updates }: { updates: ReturnType<typeof useReleaseUpda
 const styles = StyleSheet.create({
   layout: { flex:1, flexDirection:"row", backgroundColor:palette.canvas },
   navigation: { width:226, backgroundColor:palette.dark, padding:14 },
-  mobileNavigation: { backgroundColor:palette.dark, padding:8 },
   brand: { flexDirection:"row", alignItems:"center", gap:10, padding:10, marginBottom:8 },
   brandText: { color:palette.onDark, fontSize:19, fontWeight:"700", flex:1 },
   group: { fontSize:12, color:"#abb4ce", paddingHorizontal:10, marginTop:20, marginBottom:8 },

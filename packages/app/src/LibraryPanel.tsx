@@ -1,3 +1,4 @@
+import { cachedLibrary, loadLibrary, rememberLibrary } from "./libraryCache";
 import { useContext, useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
@@ -26,7 +27,7 @@ const identity = (pkg: Artifact) => pkg.version + " · " + pkg.digest.slice(0, 8
 
 export function LibraryPanel(props: Omit<Props, "section">) {
   const { client, snapshot } = props;
-  const [db, set] = useState<Catalog>();
+  const [db, set] = useState<Catalog | undefined>(() => cachedLibrary(client));
   const [busy, wait] = useState(false);
   const [error, fail] = useState("");
   const [tab, select] = useState("sources");
@@ -35,21 +36,20 @@ export function LibraryPanel(props: Omit<Props, "section">) {
   const organizations = props.fleet.account.directory?.organizations ?? [];
   const origins = new Map(organizations.map(o=>[o.id,o.name]));
   for (const ref of Object.values(db?.references ?? {})) origins.set(ref.id,ref.name);
-  const generation = JSON.stringify([props.fleet.account.directory?.revision, organizations.map((o) => [o.id, o.revision])]);
   const visible = (item: { id: string }) => scope === "all" || (db?.references?.[item.id]?.id ?? "personal") === scope;
   const [query, search] = useState("");
   const [role, edit] = useState<RoleConfig>();
   const navigate = useContext(TeamNavigation);
-  async function run(change?: Change, after?: () => void) {
+  async function run(change?: Change, after?: () => void, refresh = false) {
     if (busy) return;
     wait(true);
     fail("");
     try {
-      set(
-        change
-          ? await client.call("team.manage", { revision: db!.revision, change })
-          : await client.call("team.library", {}),
-      );
+      const result = change
+        ? await client.call("team.manage", { revision: db!.revision, change })
+        : await loadLibrary(client, refresh);
+      if (change) rememberLibrary(client, result);
+      set(result);
       if (change && props.fleet.account.session && ["role","roster","deleteRole","deleteRoster","sync","forget"].includes(change.op)) void props.fleet.account.refresh();
       after?.();
     } catch (e) {
@@ -61,7 +61,7 @@ export function LibraryPanel(props: Omit<Props, "section">) {
   useEffect(() => {
     // Keep the original revision while editing so a concurrent save cannot be overwritten.
     if (!role) void run();
-  }, [client, generation, !!role]);
+  }, [client, !!role]);
   const section = tab === "roles" || tab === "rosters" ? tab : "library";
   const args = { ...props, section, db: db!, busy, projectId, save: run };
   return (
@@ -90,7 +90,7 @@ export function LibraryPanel(props: Omit<Props, "section">) {
           value={snapshot.projects.find((v) => v.id === projectId)?.name || "未选择项目"}
           onSelect={project}
         />
-        <Button disabled={busy} onPress={() => run()}>
+        <Button disabled={busy} onPress={() => run(undefined, undefined, true)}>
           {busy ? "处理中…" : "刷新"}
         </Button>
         {section === "roles" && !role && (

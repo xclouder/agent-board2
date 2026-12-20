@@ -1,3 +1,4 @@
+import { cachedLibrary, loadLibrary } from "./libraryCache";
 import { Definitions, ModeTabs, TaskPreview, resolveMembers, type Mode } from "./TaskPreview";
 import {organizationVersions} from "@agentboard2/protocol";
 import { canManageTeams, TeamNavigation } from "./teamNavigation";
@@ -10,7 +11,7 @@ import { boardMachines } from "./boardMachines";
 import { desktopBridge } from "./connectionStorage";
 import { cachedProviderModels, loadProviderModels, providerModelSignature } from "./providerModelsCache";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
-import { ProjectPicker, ProjectRow } from "./ProjectPicker";
+import { ProjectPicker, ProjectRow, useRecentProjects } from "./ProjectPicker";
 
 
 export type FormName = "task" | "project";
@@ -167,27 +168,33 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
   const machine = online.find((item) => item.key === key);
   const [projectId, setProjectId] = useState(draft?.projectId ?? project?.id ?? "");
   const navigate = useContext(TeamNavigation);
-  const [catalog, setCatalog] = useState<import("@agentboard2/protocol").Catalog>();
   const [mode, setMode] = useState<Mode>("agent");
-  const [libraryError, setLibraryError] = useState("");
-  const [reload, retry] = useState(0);
   const {width,height} = useWindowDimensions();
   const [choice, chooseMode] = useState("");
-  const generation=JSON.stringify(fleet.account.directory?.organizations.map(o=>[o.id,o.revision]));
   const todo = draft && { id: draft.id, updatedAt: draft.updatedAt };
   const availableTeams = (!draft || (machine?.snapshot?.capabilities?.todoExecution && !draft.roleLabel && !draft.teamId && !draft.source)) && kind==="task" && canManageTeams(machine) && !!navigate;
   const custom = mode!=="agent";
+  const libraryClient = availableTeams && custom ? fleet.connectedClient(key) : undefined;
+  const [library, setLibrary] = useState<{ client: typeof libraryClient; loading: boolean; error?: string }>();
+  const catalog = cachedLibrary(libraryClient);
   const roster = mode==="team" ? catalog?.rosters.find(r=>r.id===choice) : undefined;
-  const libraryClient = availableTeams ? fleet.connectedClient(key) : undefined;
-  useEffect(()=>{
-    let live=true;
-    setCatalog(undefined);
-    setLibraryError("");
-    if (libraryClient) void libraryClient.call("team.library",{}).then(data=>{
-      if(live) setCatalog(data);
-    }).catch(e=>{if(live)setLibraryError(String(e));});
-    return ()=>{live=false;};
-  },[libraryClient,generation,reload]);
+  const libraryError = library?.client === libraryClient ? library?.error : undefined;
+  const refreshing = library?.client === libraryClient && library?.loading;
+  const request = useRef(0);
+  function readLibrary(refresh: boolean) {
+    const client = libraryClient;
+    if (!client) return;
+    const id = ++request.current;
+    setLibrary({ client, loading: true });
+    void loadLibrary(client, refresh).then(
+      () => { if (id === request.current) setLibrary({ client, loading: false }); },
+      error => { if (id === request.current) setLibrary({ client, loading: false, error: String(error) }); },
+    );
+  }
+  useEffect(() => {
+    readLibrary(false);
+    return () => { request.current++; };
+  }, [libraryClient]);
   const [picking, setPicking] = useState(false);
   const projects = machine?.snapshot?.projects ?? [];
   const supportsWorkspace = machine?.snapshot?.capabilities?.taskWorkspace;
@@ -200,6 +207,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
   const [pending, setPending] = useState<"save" | "start">();
   const busy = pending !== undefined;
   const [expanded, setExpanded] = useState(launch);
+  const { recent, remember } = useRecentProjects(expanded ? machine?.snapshot : undefined);
   const [configured, setConfigured] = useState(launch);
   const [edited, setEdited] = useState(false);
   const [confirmExit, setConfirmExit] = useState(false);
@@ -316,6 +324,28 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
 
   useEffect(() => {
     if (Platform.OS !== "web" || kind !== "task" || picking || confirmExit) return;
+    // React Native Web closes modals on keyup. The IME may have ended composition
+    // by then, or consumed the keydown entirely. Require a matching plain Escape.
+    let composing = false;
+    let escapePressed = false;
+    const controller = new AbortController();
+    const options = { capture: true, signal: controller.signal };
+    const inComposition = (event: KeyboardEvent) => composing || event.isComposing || event.keyCode === 229;
+    window.addEventListener("compositionstart", () => { composing = true; escapePressed = false; }, options);
+    window.addEventListener("compositionend", () => { composing = false; }, options);
+    window.addEventListener("keydown", (event) => {
+      if (!event.repeat) escapePressed = event.key === "Escape" && !inComposition(event);
+    }, options);
+    window.addEventListener("keyup", (event) => {
+      if (event.key !== "Escape") return;
+      if (!escapePressed || inComposition(event)) event.stopPropagation();
+      escapePressed = false;
+    }, options);
+    return () => controller.abort();
+  }, [kind, picking, confirmExit]);
+
+  useEffect(() => {
+    if (Platform.OS !== "web" || kind !== "task" || picking || confirmExit) return;
     const submit = (event: KeyboardEvent) => {
       if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.repeat || event.isComposing || event.defaultPrevented) return;
       if (document.querySelectorAll('[role="dialog"]').length !== 1 || document.querySelector('[role="menu"]')) return;
@@ -328,12 +358,15 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
     return () => window.removeEventListener("keydown", submit, true);
   });
 
+  function chooseProject(next: Project) {
+    if (selectedProject?.id !== next.id) { markEdited(); setPath(""); }
+    remember(next.id);
+    setProjectId(next.id);
+    setPicking(false);
+  }
+
   if (picking && machine) return <ProjectPicker machine={machine} client={fleet.connectedClient(key)}
-    selected={selectedProject?.id} close={() => setPicking(false)} choose={(next) => {
-      if (selectedProject?.id !== next.id) { markEdited(); setPath(""); }
-      setProjectId(next.id);
-      setPicking(false);
-    }} />;
+    recent={recent} selected={selectedProject?.id} close={() => setPicking(false)} choose={chooseProject} />;
 
   const previewing=kind==="task" && expanded && availableTeams;
   const split=previewing && width>=940;
@@ -368,16 +401,36 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
             {draft ? <Text style={style.hint}>{machine?.name}</Text> : machines}
             <Text style={style.choiceLabel}>项目</Text>
             {machine && <ProjectRow label="选择项目" project={selectedProject} onPress={() => setPicking(true)} />}
+            {recent.length > 0 && <View style={[style.choices, { alignItems: "center" }]}>
+              <Text style={style.hint}>最近项目</Text>
+              {recent.map(item => {
+                const active = item.id === selectedProject?.id;
+                const duplicate = projects.some(other => other.id !== item.id && other.name === item.name);
+                return <Pressable key={item.id} accessibilityRole="button" accessibilityState={{ selected: active }}
+                  accessibilityLabel={`最近项目：${item.name} · ${item.path}`} onPress={() => chooseProject(item)}
+                  style={[style.choice, { maxWidth: "100%" }, active && style.selected]}>
+                  <Text numberOfLines={1} ellipsizeMode="middle" style={{ color: active ? palette.accent : palette.ink, fontSize: 13 }}>
+                    {duplicate ? `${item.name} · ${item.path}` : item.name}
+                  </Text>
+                </Pressable>;
+              })}
+            </View>}
             {supportsWorkspace && selectedProject && <Button onPress={() => { markEdited(); setProjectId(""); setPath(""); }}>取消关联项目</Button>}
             {custom && !!draft?.draftAttachmentCount && <Text style={style.hint}>请先切回直接执行，移除附件并保存修改，再使用角色或团队。</Text>}
             {custom && !availableTeams && <Button onPress={()=>{setMode("agent");chooseMode("");}}>团队权限已关闭，切回单个 Agent</Button>}
             {availableTeams && <>
-              <Text style={style.choiceLabel}>执行方式</Text>
+              <View style={style.row}>
+                <Text style={style.choiceLabel}>执行方式</Text>
+                {custom && (!!catalog || !!libraryError) &&
+                  <Button kind="ghost" disabled={refreshing} onPress={()=>readLibrary(true)}>
+                    {refreshing ? "刷新中…" : catalog ? "刷新能力库" : "重新加载能力库"}
+                  </Button>}
+              </View>
               <ModeTabs mode={mode} change={id=>{
                 if (id===mode) return;
                 setMode(id); chooseMode(""); setError(undefined); markEdited();
               }}/>
-              {!!libraryError && <><ErrorText error={libraryError}/><Button onPress={()=>retry(n=>n+1)}>重新加载能力库</Button></>}
+              {custom && !!libraryError && <ErrorText error={libraryError}/>}
               {custom && !catalog && !libraryError && <Text style={style.hint}>正在读取能力库…</Text>}
               {custom && catalog && <Definitions key={mode} db={catalog} mode={mode} value={choice}
                 choose={id=>{chooseMode(id);setError(undefined);markEdited();}}/>}

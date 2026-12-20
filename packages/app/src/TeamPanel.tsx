@@ -1,3 +1,4 @@
+import { loadLibrary, rememberLibrary } from "./libraryCache";
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
@@ -80,11 +81,12 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
     const next=await client.call("team.manage",{revision:catalog.revision,change:{op:"roster",roster:{
       ...planData,shared:target?.manage ? catalog.rosters.find(r=>r.id===rosterId)?.shared : undefined,id:target?.manage ? rosterId : undefined,name:name.trim(),
     }}});
+    rememberLibrary(client, next);
     setCatalog(next); choose(next.rosters.find(r=>r.name===name.trim())?.id); notice("已保存常驻团队 · "+name.trim());
   }
   useEffect(() => {
     let current = true;
-    void client.call("team.library",{}).then(data=>{
+    void loadLibrary(client).then(data=>{
       if (!current) return;
       setCatalog(data);
       if(target?.rosterId)loadRoster(data,target.rosterId);

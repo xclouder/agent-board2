@@ -1,40 +1,5 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useSyncExternalStore } from "react";
+import { preference } from "./preference";
 import type { ReplyDetail } from "./mobileChatTurns";
-
-function preference<T>(key: string, initial: T, fallback: T, decode: (value: string) => T, encode: (value: T) => string) {
-  const listeners = new Set<() => void>();
-  let visible = fallback;
-  let loading = false;
-  let edited = false;
-  let persistence = Promise.resolve();
-
-  function publish(next: T) {
-    if (visible === next) return;
-    visible = next;
-    for (const listener of listeners) listener();
-  }
-
-  function subscribe(listener: () => void) {
-    listeners.add(listener);
-    if (!loading) {
-      loading = true;
-      void AsyncStorage.getItem(key).then((stored) => {
-        if (!edited) publish(stored === null ? initial : decode(stored));
-      }).catch(() => { if (!edited) publish(initial); });
-    }
-    return () => { listeners.delete(listener); };
-  }
-
-  return {
-    useVisible() { return useSyncExternalStore(subscribe, () => visible); },
-    setVisible(next: T) {
-      edited = true;
-      publish(next);
-      persistence = persistence.then(() => AsyncStorage.setItem(key, encode(next))).catch(() => {});
-    },
-  };
-}
 
 function displayPreference(key: string, initial = true, waitForStorage = false) {
   return preference(key, initial, waitForStorage ? false : initial, value => value !== "hidden", value => value ? "visible" : "hidden");

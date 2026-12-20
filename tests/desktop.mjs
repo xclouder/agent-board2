@@ -192,6 +192,11 @@ try {
   await wait(page.getByLabel("任务详情", {exact:true}));
   await page.getByRole("button",{ name:"关闭弹窗",exact:true }).click();
   await page.getByRole("button", { name: "项目", exact: true }).click();
+  const recentCount = page.getByRole("button", { name: "最近项目显示数量" });
+  await wait(recentCount.getByText(/5 个（推荐）/u));
+  await recentCount.click();
+  await page.getByRole("menuitem", { name: "2 个", exact: true }).click();
+  await wait(recentCount.getByText(/2 个/u));
   await page.getByLabel("默认项目父目录", { exact: true }).fill(home);
   await page.getByRole("button", { name: "保存目录", exact: true }).click();
   await wait(page.getByText("已保存到 Desktop fixture", { exact: true }));
@@ -231,6 +236,20 @@ try {
   await newTask.click();
   await wait(page.getByRole("dialog").filter({ has: draft }));
   await draft.fill("Unsaved idea");
+  // The IME can consume keydown, then release Escape after composition ends.
+  for (const keydown of [{ isComposing: true }, { keyCode: 229 }, {}, null]) {
+    await draft.evaluate((input, down) => {
+      const init = { key: "Escape", code: "Escape", bubbles: true };
+      const withComposition = !down || Object.keys(down).length === 0;
+      if (withComposition) input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      if (down) input.dispatchEvent(new KeyboardEvent("keydown", { ...init, ...down }));
+      if (withComposition) input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keyup", init));
+    }, keydown);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await discard.count(), 0);
+    assert.equal(await draft.inputValue(), "Unsaved idea");
+  }
   await page.keyboard.press("Escape");
   await wait(page.getByRole("dialog").filter({ has: discard }));
   await page.keyboard.press("Escape");
@@ -269,12 +288,23 @@ try {
   await page.getByLabel("项目名称", { exact: true }).fill("New demo");
   await page.getByRole("button", { name: "创建并选择" }).click();
   await wait(picker.getByText("New demo", { exact: true }));
+  await wait(page.getByRole("button", { name: /^最近项目：New demo/u }));
   assert.equal(await page.getByLabel("任务详情", { exact: true }).inputValue(), "Submit the first result");
   assert.equal(await page.getByRole("switch", { name: "Fast", exact: true }).isChecked(), true);
   await picker.click();
+  await wait(page.getByText("最近项目", { exact: true }));
+  await wait(page.getByRole("button", { name: "New demo", exact: true }).filter({ hasText: join(home, "New demo") }));
   await page.getByLabel("搜索项目", { exact: true }).fill(projectPath);
   await page.getByText(projectPath, { exact: true }).click();
   await wait(picker.getByText("UI Checkout", { exact: true }));
+  const worktree = page.getByLabel("已有 Git worktree（可选）", { exact: true });
+  await worktree.fill(projectPath);
+  await page.getByRole("button", { name: /^最近项目：New demo/u }).click();
+  await wait(picker.getByText("New demo", { exact: true }));
+  assert.equal(await worktree.inputValue(), "");
+  await page.getByRole("button", { name: /^最近项目：UI Checkout/u }).click();
+  await wait(picker.getByText("UI Checkout", { exact: true }));
+  assert.equal(await page.getByRole("switch", { name: "Fast", exact: true }).isChecked(), true);
   await page.getByText("Fixture model", { exact: true }).click();
   await wait(page.getByText("high", { exact: true }));
   assert.equal(await page.getByRole("switch", { name: "Fast", exact: true }).count(), 0);

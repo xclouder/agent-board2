@@ -137,7 +137,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
   const [form, setForm] = useState<FormName>();
 
   const [asking, setAsking] = useState(false);
-  const [settings, setSettings] = useState<SettingsPage | undefined>(accountServer !== undefined ? "devices" : undefined);
+  const [settings, setSettings] = useState<SettingsPage | "index" | undefined>(accountServer !== undefined ? "devices" : undefined);
   function closeSettings() {
     setSettings(undefined);
     setAccountServer(undefined);
@@ -165,10 +165,9 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
     setForm("task");
   }), [cancelStartupRestore]);
   useEffect(() => {
-    if (Platform.OS !== "android" || (!scope && !settings && !panelKey) || form || showProjects) return;
+    if (Platform.OS !== "android" || settings || (!scope && !panelKey) || form || showProjects) return;
     const back = BackHandler.addEventListener("hardwareBackPress", () => {
       if (Keyboard.isVisible()) Keyboard.dismiss();
-      else if (settings) closeSettings();
       else if (selection) setSelection(undefined);
       else if (panelKey) setPanelKey(undefined);
       else changeScope();
@@ -315,7 +314,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
           <ComposerIcon name="question" size={18} color={palette.onDark} />
           <Text style={styles.navText}>快速问答</Text>
         </Pressable>
-        <SidebarAction icon="settings" label="设置" onPress={() => { setShowProjects(false); setSettings("providers"); }} />
+        <SidebarAction icon="settings" label="设置" onPress={() => { setShowProjects(false); setSettings("index"); }} />
       </View>
     </View>;
 
@@ -457,7 +456,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
     {asking && <QuickAskDialog fleet={fleet} close={() => setAsking(false)}
       configure={() => { setAsking(false); setSettings("ask"); }} />}
     {settings && <SettingsPanel key={settings} server={accountServer} address={setAccountServer} newTask={()=>openForm("task")} plugins={plugins} pluginId={selectedPanel?.plugin.id} fleet={fleet} close={closeSettings}
-      primaryMachine={scopedMachine?.key} project={scopedProject} updates={updates} initial={settings} />}
+      primaryMachine={scopedMachine?.key} project={scopedProject} updates={updates} initial={settings === "index" ? undefined : settings} />}
   </SafeAreaView></TeamNavigation.Provider>;
 }
 

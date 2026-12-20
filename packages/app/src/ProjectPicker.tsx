@@ -1,13 +1,33 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
 import type { Project } from "@agentboard2/protocol";
 import { ComposerIcon } from "./ComposerIcons";
 import { desktopBridge } from "./connectionStorage";
+import { preference } from "./preference";
+import { defaultRecentCount, readProjectPicks, readRecentCount, recentProjects, rememberProject, type ProjectPick } from "./recentProjects";
 import type { Machine } from "./useFleet";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
 
 type HostProps = { machine: Machine; client?: BoardClient };
+
+export const { useVisible: useRecentCount, setVisible: setRecentCount } = preference(
+  "agentboard2:recent-project-count", defaultRecentCount, defaultRecentCount, readRecentCount, String,
+);
+
+export function useRecentProjects(board: Machine["snapshot"]) {
+  const count = useRecentCount();
+  const host = board?.host.id;
+  const history = useMemo(() => preference<ProjectPick[]>(
+    host && "agentboard2:recent-projects:" + host, [], [], readProjectPicks, JSON.stringify,
+  ), [host]);
+  const picks = history.useVisible();
+  const recent = useMemo(() => board ? recentProjects(board, picks, count) : [], [board, picks, count]);
+  function remember(id: string) {
+    if (host && count) history.setVisible(rememberProject(picks, id));
+  }
+  return { recent, remember };
+}
 
 export function ProjectParentSettings({ machine, client, done }: HostProps & { done?(): void }) {
   const parent = machine.snapshot?.projectParent;
@@ -68,8 +88,8 @@ export function ProjectRow({ project, selected, onPress, label }: {
   </Pressable>;
 }
 
-export function ProjectPicker({ machine, client, selected, choose, close }: HostProps & {
-  selected?: string; choose(project: Project): void; close(): void;
+export function ProjectPicker({ machine, client, selected, recent, choose, close }: HostProps & {
+  selected?: string; recent: Project[]; choose(project: Project): void; close(): void;
 }) {
   const [create, setCreate] = useState(false);
   const [search, setSearch] = useState("");
@@ -79,8 +99,12 @@ export function ProjectPicker({ machine, client, selected, choose, close }: Host
   const [error, setError] = useState<string>();
   const parent = machine.snapshot?.projectParent;
   const query = search.trim().toLowerCase();
-  const projects = (machine.snapshot?.projects ?? []).filter((item) =>
-    item.name.toLowerCase().includes(query) || item.path.toLowerCase().includes(query));
+  const projects = machine.snapshot?.projects ?? [];
+  const matches = query ? projects.filter(item =>
+    item.name.toLowerCase().includes(query) || item.path.toLowerCase().includes(query))
+    : projects.filter(item => !recent.some(project => project.id === item.id));
+  const row = (project: Project) => <ProjectRow key={project.id} project={project}
+    selected={selected === project.id} onPress={() => choose(project)} />;
 
   async function submit() {
     if (!client || !parent || busy) return;
@@ -106,9 +130,16 @@ export function ProjectPicker({ machine, client, selected, choose, close }: Host
         autoCapitalize="none" value={search} onChangeText={setSearch} style={styles.input} />
     </View>}
     <ScrollView keyboardShouldPersistTaps="handled" style={{ flexShrink: 1, maxHeight: 490 }} contentContainerStyle={styles.stack}>
-      {!create ? projects.length ? projects.map((project) => <ProjectRow key={project.id} project={project}
-        selected={selected === project.id} onPress={() => choose(project)} />)
-        : <Text style={styles.hint}>{query ? "没有匹配的项目" : "暂无项目，切换到「新建项目」即可创建。"}</Text>
+      {!create ? <>
+        {!query && recent.length > 0 && <>
+          <Text style={styles.hint}>最近项目</Text>
+          {recent.map(row)}
+          {matches.length > 0 && <Text style={styles.hint}>其他项目</Text>}
+        </>}
+        {matches.map(row)}
+        {!matches.length && (query || !recent.length) &&
+          <Text style={styles.hint}>{query ? "没有匹配的项目" : "暂无项目，切换到「新建项目」即可创建。"}</Text>}
+      </>
         : !parent ? <ErrorText error="请升级主机后再新建项目" /> : <>
           <Field label="项目名称" value={name} onChange={(value) => { setName(value); setError(undefined); }}
             autoFocus placeholder="输入项目名" />
