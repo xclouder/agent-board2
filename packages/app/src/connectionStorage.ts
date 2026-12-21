@@ -27,7 +27,7 @@ export interface DesktopBridge {
     { type: "popup"; url: string } | { type: "address" | "close" } |
     { type: "shortcut"; shortcut: KeyboardEventInit & { type: "keydown" | "keyup" } }
   )) => void): () => void;
-  workspaceNativeFile?(request: { hostId: string; taskId: string; path: string; action: "open" | "reveal" | "prefer-editor" }): Promise<boolean>;
+  workspaceNativeFile?(request: { hostId: string; taskId: string; path: string; action: "open" | "reveal" | "copy" | "prefer-editor" }): Promise<boolean>;
   workspaceDownload?: WorkspaceDownload;
   update(action: "status" | "check" | "install"): Promise<UpdateState | undefined>;
   hideQuickAsk?(): void;
@@ -35,6 +35,7 @@ export interface DesktopBridge {
   askShortcut?(value?: string): Promise<{ shortcut: string; registered: boolean }>;
   boardShortcut?(value?: string): Promise<{ shortcut: string; registered: boolean }>;
   onOpenBoard?(listener: () => void): () => void;
+  onNavigateBack?(listener: () => void): () => void;
   onNewTask(listener: () => void): () => void;
   onUpdate(listener: (state: UpdateState) => void): () => void;
 }

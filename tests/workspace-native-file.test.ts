@@ -29,6 +29,8 @@ it("confines OS actions to the session workspace and opens only non-launchable t
     await expect(inspect("docs/renamed.txt")).resolves.toMatchObject({ action: "reveal" });
     await expect(inspect("docs/unknown.custom")).resolves.toMatchObject({ action: "reveal" });
     await expect(inspect("docs/document.docx")).resolves.toMatchObject({ action: "open" });
+    await expect(inspect("docs/Guide File.txt", "copy")).resolves.toEqual({ action: "copy", path: join(cwd, "docs", "Guide File.txt") });
+    await expect(inspect("docs", "copy")).rejects.toThrow("无法复制文件夹");
     await expect(inspect("docs/Guide File.txt", "reveal")).resolves.toMatchObject({ action: "reveal" });
     await expect(inspect("docs/Guide File.txt", "prefer-editor")).resolves.toMatchObject({ action: "editor" });
     await expect(inspect("docs", "prefer-editor")).resolves.toMatchObject({ action: "open" });

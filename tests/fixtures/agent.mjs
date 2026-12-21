@@ -45,6 +45,12 @@ if (agyCatalog && process.argv.at(-1) === "models") {
 }
 let cursorModel = "cursor-default";
 const cursorModels = [{ value: "cursor-default", name: "Cursor Default" }, { value: "cursor-fast", name: "Cursor Fast" }];
+if (process.env.FIXTURE_CURSOR_VARIANTS) {
+  cursorModel = "gemini-4-carbon[context=300k,reasoning_effort=medium]";
+  for (const value of [cursorModel, "gemini-4-neon[context=300k,reasoning_effort=high]", "multi[a=1]", "multi[a=2]"]) {
+    cursorModels.push({ value, name: value.split("[")[0] });
+  }
+}
 function cursorOptions() {
   return provider === "cursor" ? { configOptions: [{
     id: "cursor-model", category: "model", name: "Model", type: "select", currentValue: cursorModel, options: cursorModels,

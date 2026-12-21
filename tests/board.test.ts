@@ -2258,6 +2258,29 @@ test("changes the provider in place and forwards prior context on the next send"
   expect(JSON.parse(readFileSync(join(cwd, ".agentboard-cursor-prompt"), "utf8")).prompt).toBe("Second Cursor prompt");
 });
 
+test("Cursor resolves bare model IDs only for a unique ACP variant", async () => {
+  const client = await connect((await start()).connection.direct);
+  const cwd = scratch();
+  const providerId = "cursor";
+  await client.call("provider.set", { providerId, config: {
+    command: process.execPath, args: [fixture, providerId], env: { FIXTURE_CURSOR_VARIANTS: "1" },
+  } });
+  const project = await client.call("project.add", { path: cwd });
+  const { id: taskId } = await client.call("task.create", { projectId: project.id, description: "test cursor",
+    execution: { providerId, options: { model: "gemini-4-carbon" } } });
+  await client.call("task.start", { taskId });
+  await waitTask(client, taskId, "running");
+  const sent = () => JSON.parse(readFileSync(join(cwd, ".agentboard-cursor-prompt"), "utf8")).model;
+  expect(sent()).toBe("gemini-4-carbon[context=300k,reasoning_effort=medium]");
+  const change = (value: string) => client.call("chat.option", { taskId, option: "model", value });
+  await change("gemini-4-neon");
+  await client.call("task.message", { taskId, text: "Next" });
+  await waitTask(client, taskId, "running");
+  expect(sent()).toBe("gemini-4-neon[context=300k,reasoning_effort=high]");
+  await expect(change("multi")).rejects.toThrow();
+  await expect(change("multi[a=2]")).resolves.toBeDefined();
+});
+
 test("recovers a missing Cursor draft on model change but never replaces a conversation", async () => {
   const client = await connect((await start()).connection.direct);
   const cwd = scratch();

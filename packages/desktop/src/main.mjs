@@ -13,7 +13,7 @@ import { desktopUpdates } from "./updates.mjs";
 import { withWorkspaceShellTarget } from "./workspace-shell.mjs";
 import { workspaceDownloadHandler } from "./workspace-download.mjs";
 import { previewReport } from "./html-report.mjs";
-import { exportReply } from "./reply-export.mjs";
+import { copyFileToClipboard, exportReply } from "./reply-export.mjs";
 import { chatBrowserPartition, installChatBrowser, prepareChatBrowser } from "./chat-browser.mjs";
 
 const appUrl = "agentboard2://desktop";
@@ -50,6 +50,11 @@ function createWindow() {
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event) => event.preventDefault());
+  window.on("app-command", (event, command) => {
+    if (command !== "browser-backward") return;
+    event.preventDefault();
+    window.webContents.send("agentboard2:navigate-back");
+  });
   installChatBrowser(window.webContents, session.fromPartition(chatBrowserPartition));
   window.webContents.on("will-prevent-unload", (event) => {
     const answer = dialog.showMessageBoxSync(window, {
@@ -322,7 +327,7 @@ if (ownsInstance) void app.whenReady().then(() => {
     const { hostId, taskId, path, action } = request ?? {};
     if (typeof hostId !== "string" || !hostId || hostId.length > 256 ||
         typeof taskId !== "string" || !taskId || taskId.length > 256 ||
-        typeof path !== "string" || path.length > 4096 || !["open", "reveal", "prefer-editor"].includes(action)) {
+        typeof path !== "string" || path.length > 4096 || !["open", "reveal", "copy", "prefer-editor"].includes(action)) {
       throw new Error("文件操作参数无效");
     }
     const local = await findDaemon();
@@ -336,6 +341,10 @@ if (ownsInstance) void app.whenReady().then(() => {
     return withWorkspaceShellTarget(source, path, action, async (target) => {
       assertRenderer(event);
       if (target.action === "editor") return false;
+      if (target.action === "copy") {
+        await copyFileToClipboard(target.path);
+        return true;
+      }
       if (target.action === "reveal") {
         shell.showItemInFolder(target.path);
         return true;

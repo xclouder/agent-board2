@@ -9,7 +9,7 @@ import { replyDocument } from "./reply-document.mjs";
 
 const run = promisify(execFile);
 
-async function copyFile(path) {
+export async function copyFileToClipboard(path) {
   if (process.platform === "win32") {
     // FileDropList puts CF_HDROP on the clipboard so Explorer and chat apps receive a file.
     const script = `$ErrorActionPreference = 'Stop'
@@ -68,7 +68,7 @@ export async function exportReply(owner, request) {
   const path = join(directory, `问答-${stamp}-${randomUUID().slice(0, 8)}.${request.format}`);
   await writeFile(path, data, { flag: "wx", mode: 0o600 });
   try {
-    await copyFile(path);
+    await copyFileToClipboard(path);
     return { path, copied: true };
   } catch {
     return { path, copied: false };

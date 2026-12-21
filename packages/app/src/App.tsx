@@ -1,10 +1,12 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { BackHandler, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View, useWindowDimensions, type PressableProps } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { internalTaskProjectId, type Project, type Task } from "@agentboard2/protocol";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { ComposerIcon } from "./ComposerIcons";
 import { desktopBridge } from "./connectionStorage";
+import { useDesktopBack } from "./desktopBack";
+import { WorkspaceHistory, type TabTarget, type WorkspaceScope as Scope } from "./workspaceHistory";
 import { BackgroundDictationStatus } from "./DesktopDictation";
 import { BoardForm, useTaskExecution, type FormName } from "./forms";
 import { TaskAttachments, useTaskAttachments } from "./TaskAttachments";
@@ -20,7 +22,6 @@ import { SidebarAction } from "./SidebarAction";
 import { Button, Dialog, ErrorText, Field, palette, stageStyle, taskDisplayStage, type TaskDisplayStage } from "./ui";
 import { useFleet, type Machine } from "./useFleet";
 
-type Scope = { machine: string; project?: string };
 type ProjectScope = Required<Scope>;
 type Selection = { machine: string; task: string };
 type Card = { task: Task; machine: Machine; project?: Project };
@@ -133,7 +134,8 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
   const [selection, setSelection] = useState<Selection>();
   const [removeProject, setRemoveProject] = useState<{ machine: string; project: Project }>();
   const [taskAction, setTaskAction] = useState<{ kind: "edit" | "delete"; item: Card }>();
-  const [focus, setFocus] = useState<string>();
+  const [focus, setFocus] = useState<TabTarget>();
+  const [history] = useState(() => new WorkspaceHistory());
   const [form, setForm] = useState<FormName>();
 
   const [asking, setAsking] = useState(false);
@@ -222,13 +224,37 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
     return columns;
   }, [cards]);
 
-  function changeScope(next?: Scope, taskId?: string) {
+  useLayoutEffect(() => {
+    // The project records its own visit once the saved tab layout has loaded.
+    if (Platform.OS === "web" && !scope?.project) history.visit({ scope, panelKey, filter });
+  }, [history, scope, panelKey, filter]);
+  useDesktopBack(() => {
+    if (settings) return closeSettings();
+    if (showProjects) return setShowProjects(false);
+    if (currentProjectKey && historyBrowserOpen) return setHistoryBrowserOpen(false);
+    const previous = history.back(({ scope, panelKey, tab }) => {
+      if (panelKey) return panelKey === "teams" ? teamUI : plugins.panels.some(panel => panel.key === panelKey);
+      if (!scope) return true;
+      const machine = fleet.machines.find(item => item.key === scope.machine);
+      if (!machine || !scope.project) return !!machine;
+      const snapshot = machine.snapshot;
+      if (!snapshot || !conversationProjects(snapshot).some(project => project.id === scope.project)) return false;
+      return !tab || !("task" in tab) || (snapshot.chats ?? snapshot.tasks).some(task =>
+        task.projectId === scope.project && task.id === tab.task && !task.archived);
+    });
+    if (!previous && !scope && !panelKey) return;
+    changeScope(previous?.scope, previous?.tab);
+    setPanelKey(previous?.panelKey);
+    setFilter(previous?.filter ?? "");
+  });
+
+  function changeScope(next?: Scope, target?: TabTarget) {
     cancelStartupRestore();
     closeSettings();
     setPanelKey(undefined);
     saveStartupProject(next);
     setScope(next);
-    setFocus(taskId);
+    setFocus(target);
     setSelection(undefined);
     setFilter("");
     setShowProjects(false);
@@ -252,7 +278,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
   }
 
   function openChat(machine: string, task: Pick<Task, "projectId" | "id">) {
-    changeScope({ machine, project: task.projectId }, task.id);
+    changeScope({ machine, project: task.projectId }, { task: task.id });
   }
 
   const navigation = <View style={[styles.rail, compact && styles.compactRail]}>
@@ -353,7 +379,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
       {projectViews.map(({ key, machine, project }) => {
         const visible = !settings && key === currentProjectKey;
         return <ChatWorkspace key={key} project={project} machine={machine} fleet={fleet} focus={visible ? focus : undefined}
-          visible={visible} retainProject={retainProject} compact={compact}
+          visible={visible} retainProject={retainProject} compact={compact} history={history} clearFocus={setFocus}
           historyBrowserOpen={visible && historyBrowserOpen} setHistoryBrowserOpen={setHistoryBrowserOpen}
           openProjectChat={(machineKey, projectId, taskId) => openChat(machineKey, { projectId, id: taskId })}
           openProjectWorkspace={(machineKey, projectId) => changeScope({ machine: machineKey, project: projectId })}

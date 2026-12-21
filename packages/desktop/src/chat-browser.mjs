@@ -110,7 +110,13 @@ export function installChatBrowser(host, profile) {
     };
     secureChatBrowserPage(page);
     let gestureAt = 0;
-    page.on("before-mouse-event", (_event, input) => {
+    page.on("before-mouse-event", (event, input) => {
+      // A webview's mouse events do not bubble to the workspace window.
+      if (input.button === "back") {
+        event.preventDefault();
+        if (input.type === "mouseUp") send("shortcut", { shortcut: { type: "keydown", key: "BrowserBack", code: "BrowserBack" } });
+        return;
+      }
       if (input.type === "mouseDown") gestureAt = Date.now();
     });
     page.setWindowOpenHandler(({ url, disposition, postBody }) => {
@@ -132,7 +138,9 @@ export function installChatBrowser(host, profile) {
       const selectingDigit = type === "keyDown" && altKey && !ctrlKey && !metaKey && !shiftKey && /^Digit[1-9]$/u.test(code);
       const steppingTab = type === "keyDown" && (ctrlKey || metaKey) && (shiftKey !== altKey) &&
         (code === "BracketLeft" || code === "BracketRight") && (!altKey || key === "[" || key === "]");
-      if (closingSwitcher || switchingTab || selectingDigit || steppingTab) {
+      const back = type === "keyDown" && !ctrlKey && !metaKey && !shiftKey &&
+        (key === "BrowserBack" || (altKey && key === "ArrowLeft"));
+      if (back || closingSwitcher || switchingTab || selectingDigit || steppingTab) {
         event.preventDefault();
         switching = switchingTab;
         send("shortcut", { shortcut: { type: type.toLowerCase(), key, code, ctrlKey, altKey, shiftKey, metaKey, repeat: input.isAutoRepeat } });

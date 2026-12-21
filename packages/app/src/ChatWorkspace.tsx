@@ -28,6 +28,7 @@ import type { QueueEditorSnapshot } from "./useQueuedChatEditor";
 import { canChat, ChoiceList, preferredProvider } from "./forms";
 import { Button, Dialog, ErrorText, Field, Pending, palette } from "./ui";
 import type { Machine, useFleet } from "./useFleet";
+import type { TabTarget, WorkspaceHistory } from "./workspaceHistory";
 
 type Fleet = ReturnType<typeof useFleet>;
 type WorkspaceTab = ({ kind: "log" } & HistoryLogTab | { kind: "browser" } & ChatBrowserTab) & { group: string };
@@ -36,12 +37,14 @@ function newTab(tabs: Tabs, id: string): Tabs {
   return { ids: tabs.ids.includes(id) ? tabs.ids : [...tabs.ids, id], selected: id };
 }
 
-export function ChatWorkspace({ machine, project, fleet, focus, compact, openProjectChat, openProjectWorkspace, mobileActions,
+export function ChatWorkspace({ machine, project, fleet, focus, clearFocus, history, compact, openProjectChat, openProjectWorkspace, mobileActions,
   historyBrowserOpen, setHistoryBrowserOpen, visible, retainProject }: {
   machine: Machine;
   project: Project;
   fleet: Fleet;
-  focus?: string;
+  focus?: TabTarget;
+  clearFocus(value: undefined): void;
+  history: WorkspaceHistory;
   compact: boolean;
   visible: boolean;
   retainProject(machineKey: string, projectId: string, retain: boolean): void;
@@ -189,11 +192,29 @@ export function ChatWorkspace({ machine, project, fleet, focus, compact, openPro
     });
     return () => { live = false; };
   }, [key, layoutKey, desktopLayout]);
-  useEffect(() => {
-    if (ready && focus) openChat(focus, undefined, undefined, true);
-  }, [focus, ready, openChat]);
+  useLayoutEffect(() => {
+    if (!ready || !focus) return;
+    if ("task" in focus) openChat(focus.task, undefined, undefined, true);
+    else {
+      const tab = workspaceTabs.find(tab => tab.key === focus.workspaceTab);
+      if (tab) {
+        setLayout(current => focusChatGroup(current, tab.group));
+        selectWorkspaceTab(tab.group, tab.key);
+      }
+    }
+    clearFocus(undefined);
+  }, [focus, ready, openChat, workspaceTabs, selectWorkspaceTab, clearFocus]);
   const activeGroup = desktopLayout ? getChatGroup(layout) : undefined;
   const selected = chats.find((task) => task.id === (desktopLayout ? activeGroup?.selected : tabs.selected));
+  const workspaceTab = activeGroup && selectedWorkspaceTabs[activeGroup.id];
+  useLayoutEffect(() => {
+    if (!desktopLayout || !visible || !ready || focus) return;
+    history.pruneTabs(machine.key, project.id, tab => "task" in tab
+      ? !!findChatGroup(layout.root, group => group.ids.includes(tab.task))
+      : workspaceTabs.some(item => item.key === tab.workspaceTab));
+    const tab = workspaceTab ? { workspaceTab } : selected ? { task: selected.id } : undefined;
+    history.visit({ scope: { machine: machine.key, project: project.id }, tab });
+  }, [desktopLayout, visible, ready, focus, history, machine.key, project.id, layout.root, workspaceTabs, workspaceTab, selected?.id]);
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => setForeground(state === "active"));

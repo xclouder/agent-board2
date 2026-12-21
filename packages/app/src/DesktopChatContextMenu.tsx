@@ -31,9 +31,9 @@ type ContextState = {
 };
 type OpenContext = (event: ReactMouseEvent<HTMLElement>, actions?: ChatContextAction[]) => void;
 type LinkActions = NonNullable<ContextState["link"]> & {
-  action: ChatContextAction; alternate?: ChatContextAction; secondary?: ChatContextAction;
+  action: ChatContextAction; alternate?: ChatContextAction; secondary?: ChatContextAction; copyFile?: ChatContextAction;
 };
-export type NativeChatFileAction = (action: "open" | "reveal" | "prefer-editor", file: ChatFileTarget) => void;
+export type NativeChatFileAction = (action: "open" | "reveal" | "copy" | "prefer-editor", file: ChatFileTarget) => void;
 export type RemoteChatFileAction = (action: "download" | "download-open", file: ChatFileTarget) => void;
 export type OpenChatBrowser = (url: string, placement: "adjacent" | "source") => void;
 export const DesktopChatContext = createContext<{
@@ -182,6 +182,8 @@ export function DesktopChatContextMenu({ enabled, active = true, children, openF
         shortcut: "Shift+" + shortcut, run: openNative }
         : !folder && remoteFileAction ? { label: "下载并使用默认应用打开", icon: "external",
           shortcut: "Shift+" + shortcut, run: () => remoteFileAction("download-open", file) } : undefined,
+      copyFile: nativeFileAction && !folder
+        ? { label: "复制文件", icon: "copy", run: () => nativeFileAction("copy", file) } : undefined,
       secondary: nativeFileAction && !workspaceRoot ? { label: revealLabel, icon: "folder", run: () => nativeFileAction("reveal", file) }
         : !folder && remoteFileAction ? { label: "下载…", icon: "download", run: () => remoteFileAction("download", file) } : undefined,
     };
@@ -226,7 +228,7 @@ export function DesktopChatContextMenu({ enabled, active = true, children, openF
     if (quote && selectionActions) targeted.push(...selectionActions(quote));
     const linkTarget = link && linkActions(link);
     if (linkTarget) {
-      for (const item of [linkTarget.action, linkTarget.alternate, linkTarget.secondary]) {
+      for (const item of [linkTarget.action, linkTarget.alternate, linkTarget.secondary, linkTarget.copyFile]) {
         if (item) targeted.push({ ...item, shortcut: undefined });
       }
       targeted.push({ label: linkTarget.copyLabel, icon: "copy", run: () => copyChatContextText(linkTarget.copy) });

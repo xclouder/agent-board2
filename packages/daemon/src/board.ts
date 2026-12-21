@@ -47,6 +47,13 @@ const message = (role: Message["role"], text: string): Message => ({ id: randomU
 const turnFileChangeBytes = 512 * 1024;
 const turnStopGrace = 10_000;
 
+// Cursor's catalog can list a bare ID while ACP requires the session's parameterized ID.
+function sessionModelId(providerId: string, value: string, option?: AgentOption) {
+  if (providerId !== "cursor" || !option || value.includes("[") || option.choices.some(({ id }) => id === value)) return value;
+  const variants = option.choices.filter(({ id }) => id.startsWith(value + "[") && id.endsWith("]"));
+  return variants.length === 1 ? variants[0]!.id : value;
+}
+
 // "agy models" can combine the model and thinking level in one ID. Only
 // split it when ACP offers the base model and not the exact ID.
 function splitAgyModel(providerId: string, value: string | undefined, option?: AgentOption) {
@@ -976,6 +983,8 @@ export class Board {
       let selectedOptions = model ? { model } : undefined;
       if (model) {
         const option = controls?.options.find(({ id, category }) => id === "model" || category === "model");
+        model = sessionModelId(plugin.id, model, option);
+        selectedOptions = { model };
         const split = splitAgyModel(plugin.id, model, option);
         if (option && split) {
           controls = await selectAgyModel(next, option, split);
@@ -2221,6 +2230,7 @@ export class Board {
     if (this.awaitingFirstMessageAfterClear(entry)) {
       const saved = task.controls;
       const setting = saved?.options.find(matches);
+      if (option === "model" || setting?.category === "model") value = sessionModelId(task.providerId, value, setting);
       if (!saved || !setting?.choices.some(({ id }) => id === value)) throw new Error("当前 Provider 不支持该选项");
       const changeModel = (option === "model" || setting.category === "model") && value !== setting.current;
       return selectedOption({ ...saved, options: saved.options.map((row) =>
@@ -2232,6 +2242,7 @@ export class Board {
       if (!session.setOption) throw new Error("该 Provider 不支持在线调整");
       if (!session.controls?.().options.some(matches)) await session.refreshControls?.();
       const setting = session.controls?.().options.find(matches);
+      if (option === "model" || setting?.category === "model") value = sessionModelId(task.providerId, value, setting);
       const split = option === "model" || setting?.category === "model"
         ? splitAgyModel(task.providerId, value, setting) : undefined;
       const controls = setting && split ? await selectAgyModel(session, setting, split)
@@ -3135,7 +3146,8 @@ export class Board {
       };
       const selected = this.entry(taskId).task.selectedOptions;
       const selectedModel = selected?.model;
-      if (!compact && selectedModel && session.controls?.().options.find(({ id, category }) => id === "model" || category === "model")?.current !== selectedModel) {
+      const modelOption = session.controls?.().options.find(({ id, category }) => id === "model" || category === "model");
+      if (!compact && selectedModel && modelOption?.current !== sessionModelId(plugin.id, selectedModel, modelOption)) {
         throw new Error("当前会话无法使用已选模型，请重新选择模型后发送");
       }
       if (!compact && plugin.id === "antigravity" && selected?.thought_level &&
@@ -3451,10 +3463,11 @@ export class Board {
           delete selection.effort;
         }
         const options = Object.entries(selection).sort(([a], [b]) => Number(b === "model") - Number(a === "model"));
-        for (const [key, value] of options) {
+        for (const [key, requested] of options) {
           const option = session.controls?.().options.find(({ id, category }) => id === key ||
             (key === "model" && category === "model") ||
             (key === "effort" && ["thought_level", "reasoning_effort", "reasoning"].includes(id)));
+          const value = key === "model" ? sessionModelId(plugin.id, requested, option) : requested;
           if (option?.current !== value && option?.choices.some(({ id }) => id === value)) {
             try { await session.setOption?.(option.id, value); }
             catch { /* The provider can change the available choices between sessions. */ }

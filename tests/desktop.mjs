@@ -34,6 +34,39 @@ const launch = () => _electron.launch({
   timeout: 20_000,
 });
 const wait = (locator) => locator.waitFor({ state: "visible", timeout: 12_000 });
+const mouseBack = page => page.evaluate(() => {
+  for (const type of ["mousedown", "mouseup"]) {
+    document.body.dispatchEvent(new MouseEvent(type, { button: 3, bubbles: true, cancelable: true }));
+  }
+});
+async function checkDesktopBack(application, page) {
+  const board = page.getByRole("textbox", { name: "筛选任务", exact: true });
+  const project = page.getByRole("button", { name: "UI Checkout", exact: true });
+  const tabs = page.getByTestId("desktop-chat-tabs");
+  await board.fill("saved filter");
+  await project.click();
+  await wait(tabs);
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const exit = page.getByRole("button", { name: "返回工作台", exact: true });
+  await wait(exit);
+  const win = await application.browserWindow(page);
+  await win.evaluate(win => win.emit("app-command", { preventDefault() {} }, "browser-forward"));
+  assert.ok(await exit.isVisible());
+  await win.evaluate(win => win.emit("app-command", { preventDefault() {} }, "browser-backward"));
+  await wait(tabs);
+  await page.getByRole("button", { name: "新建任务", exact: true }).click();
+  const draft = page.getByLabel("任务详情", { exact: true });
+  await draft.fill("Unsaved");
+  await wait(page.getByRole("dialog"));
+  await mouseBack(page);
+  await wait(page.getByRole("button", { name: "放弃并关闭", exact: true }));
+  await page.getByRole("button", { name: "放弃并关闭", exact: true }).click();
+  await draft.waitFor({ state: "hidden" });
+  await mouseBack(page);
+  await wait(board);
+  assert.equal(await board.inputValue(), "saved filter");
+  await board.clear();
+}
 async function checkQuickAsk(application, board, client) {
   await client.call("provider.set", { providerId: "codex", config: {
     command: process.execPath, args: [resolve("tests/fixtures/quick-ask.mjs")],
@@ -215,6 +248,7 @@ try {
   await page.getByRole("button", { name: "添加项目", exact: true }).filter({ hasText: "添加项目" }).click();
   await wait(page.getByRole("button", { name: "UI Checkout", exact: true }));
 
+  await checkDesktopBack(app, page);
   await page.getByRole("button", { name: "UI Checkout", exact: true }).click();
   await wait(page.getByRole("heading", { name: "UI Checkout", exact: true }));
   assert.equal(await page.getByLabel("全局任务看板", { exact: true }).count(), 0);
@@ -392,6 +426,10 @@ try {
   await otherTab.click();
   await wait(page.getByText(/fixture session.*Remote hello/u));
   await otherTab.locator("[data-chat-unread-dot]").waitFor({ state: "hidden" });
+  await mouseBack(page);
+  await wait(page.getByText(/fixture session.*Submit the revised result/u));
+  assert.equal(await originalTab.getAttribute("aria-current"), "page");
+  await otherTab.click();
   await page.getByRole("button", { name: "回复方式 · 自动选择" }).click();
   await page.getByRole("menuitem", { name: "交互式 UI" }).click();
   await wait(page.getByRole("button", { name: "回复方式 · 交互式 UI" }));

@@ -39,6 +39,11 @@ contextBridge.exposeInMainWorld("agentboard2", {
     ipcRenderer.on("agentboard2:open-board", handler);
     return () => ipcRenderer.removeListener("agentboard2:open-board", handler);
   },
+  onNavigateBack: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on("agentboard2:navigate-back", handler);
+    return () => ipcRenderer.removeListener("agentboard2:navigate-back", handler);
+  },
   onNewTask: (listener) => {
     const handler = () => listener();
     ipcRenderer.on("agentboard2:new-task", handler);

@@ -2,6 +2,7 @@ import { createElement, useEffect, useLayoutEffect, useRef, useState } from "rea
 import type { BoardClient } from "@agentboard2/client";
 import { ComposerIcon, ComposerIconButton } from "./ComposerIcons";
 import { desktopBridge } from "./connectionStorage";
+import { browserBackEvent } from "./desktopBack";
 import { copyChatContextText, openChatWebLink } from "./DesktopChatContextMenu";
 import { RemoteChatBrowserViewport, useRemoteChatBrowser } from "./RemoteChatBrowserViewport";
 import { isRemoteLoopbackChatLink } from "./chatBrowserLink";
@@ -37,6 +38,7 @@ export function DesktopChatBrowser({ tab, active, titleChanged, openPopup, close
   titleChanged(id: string, title: string): void; openPopup(url: string): void; close(): void;
 }) {
   const guest = useRef<BrowserGuest>(null);
+  const container = useRef<HTMLElement>(null);
   const address = useRef<HTMLInputElement>(null);
   const actions = useRef({ active, titleChanged, openPopup, close });
   actions.current = { active, titleChanged, openPopup, close };
@@ -155,8 +157,19 @@ export function DesktopChatBrowser({ tab, active, titleChanged, openPopup, close
     } catch { setError("网页尚未就绪"); }
   }
 
+  useLayoutEffect(() => {
+    const element = container.current;
+    if (!element || !active || !history.back) return;
+    const back = (event: Event) => {
+      event.preventDefault();
+      command("back");
+    };
+    element.addEventListener(browserBackEvent, back);
+    return () => element.removeEventListener(browserBackEvent, back);
+  });
+
   const partition = desktopBridge?.chatBrowserPartition;
-  return <section data-chat-browser-tab={tab.key} aria-label="内置浏览器"
+  return <section ref={container} data-chat-browser-tab={tab.key} aria-label="内置浏览器"
     style={{ display: active ? "flex" : "none", flex: 1, minHeight: 0, minWidth: 0, flexDirection: "column", background: palette.paper }}
     onKeyDownCapture={(event) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l") {

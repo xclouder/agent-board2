@@ -77,6 +77,10 @@ async function inspectWorkspaceShellTarget({ cwd, path }, requested, action) {
   if (relative(path, resolved) !== "") throw new Error("文件位置已变化，请重新打开");
   const info = await lstat(resolved, { bigint: true });
   if (!info.isFile() && !info.isDirectory()) throw new Error("此路径不是文件或文件夹");
+  if (action === "copy") {
+    if (!info.isFile()) throw new Error("只能复制文件，无法复制文件夹");
+    return { path: resolved, action };
+  }
   if (action === "reveal") return { path: resolved, action: "reveal" };
   if (action === "prefer-editor" && info.isFile()) return { path: resolved, action: "editor" };
   let head = Buffer.alloc(0);
