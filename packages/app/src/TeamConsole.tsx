@@ -76,7 +76,7 @@ export function TeamConsole(props: Props) {
   const basis = reported.reduce((total, u) => total + (u.cached === undefined ? 0 : u.input), 0);
   const closed = team.status === "completed" || team.status === "cancelled";
   const status = team.archived ? "已归档" : team.frozen ? "已停止" : team.status === "paused" ? "暂停调度" :
-    closed ? team.status === "completed" ? "已验收" : "已终止" : final.m.submitted ? "待验收" : "协作中";
+    team.manuallyCompleted ? "手动完成" : closed ? team.status === "completed" ? "已验收" : "已终止" : final.m.submitted ? "待验收" : "协作中";
   const headline = snapshot.projects.find(p => p.id === team.projectId)?.name;
   const mutable = !closed && !team.frozen && !final.m.taskId;
   const unread = team.notes?.filter(n => !n.delivered).length ?? 0;
@@ -126,11 +126,13 @@ export function TeamConsole(props: Props) {
           <Button disabled={busy || (!!team.frozen && !reason.trim())} onPress={() => act(team.status === "paused" ?
             { action: "resume", text: reason || undefined } : { action: "pause" })}>{team.status === "paused" ? "恢复调度" : "暂停后续调度"}</Button>
           {!team.frozen && <Button disabled={busy} onPress={() => confirmAction("halt")}>{confirm === "halt" ? "确认中断全部成员" : "停止全队"}</Button>}
+          <Button disabled={busy} onPress={() => confirmAction("complete")}>{confirm === "complete" ? "确认停止并完成" : "标记完成"}</Button>
           <Button disabled={busy} onPress={() => confirmAction("cancel")}>{confirm === "cancel" ? "确认永久终止" : "终止团队"}</Button>
         </>}
         {team.archived ? <Button onPress={() => act({ action: "restore" })}>移出归档</Button> :
           <Button disabled={busy} onPress={() => closed ? act({ action: "archive" }) : confirmAction("archive")}>
             {confirm === "archive" ? "确认终止并归档" : "归档"}</Button>}
+        {confirm === "complete" && <Text style={s.small}>将停止全队并移至「已完成」，保留当前交付进度。此操作不会验收成果，完成后无法恢复调度。</Text>}
         {confirm && <Button kind="ghost" onPress={() => ask(undefined)}>取消操作</Button>}
       </View>
     </View>

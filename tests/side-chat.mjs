@@ -23,6 +23,24 @@ try {
   page.setDefaultTimeout(12000);
   const button = name => page.getByRole("button", { name, exact: true });
   await page.getByTestId("online-machine").first().waitFor();
+  const openSettings = async () => {
+    await button("设置").click();
+    await button("聊天").click();
+  };
+  const radio = name => page.getByRole("radiogroup", { name: "消息字号" }).getByRole("radio", { name, exact: true });
+  await openSettings();
+  assert.equal(await radio("中").getAttribute("aria-checked"), "true");
+  await radio("中").press("ArrowRight");
+  assert.equal(await radio("大").getAttribute("aria-checked"), "true");
+  await page.reload();
+  await page.getByTestId("online-machine").first().waitFor();
+  await openSettings();
+  await page.getByRole("radio", { name: "大", exact: true, checked: true }).waitFor();
+  await radio("大").press("Home");
+  assert.equal(await radio("小").getAttribute("aria-checked"), "true");
+  await radio("中").click();
+  await button("返回工作台").click();
+  console.log("Settings, navigation and persistence passed");
   client = new BoardClient(readConnection(home).direct, {}, url => new WebSocket(url));
   await client.connect();
   const project = await client.call("project.add", { path: checkout, name: "Side project" });
@@ -83,6 +101,20 @@ try {
   assert.deepEqual(await users(source.id), ["Explain Alpha", "Later Beta"]);
   assert.equal(await inputs.first().inputValue(), "Keep this draft");
 
+  // Both panes should reflow together without changing the draft.
+  const sizes = page.getByRole("radiogroup", { name: "消息字号" });
+  const fontSize = locator => locator.evaluate(node => getComputedStyle(node).fontSize);
+  const originalReply = reply("Beta").getByText(/fixture session.*Later Beta/u);
+  const sideMessage = page.getByText("Why?", { exact: true });
+  assert.equal(await fontSize(originalReply), "14px");
+  for (const [name, expected] of [["大", "16px"], ["小", "12px"], ["中", "14px"]]) {
+    await button("聊天设置").first().click();
+    await sizes.getByRole("radio", { name, exact: true }).click();
+    assert.equal(await fontSize(originalReply), expected);
+    assert.equal(await fontSize(sideMessage), expected);
+  }
+  assert.equal(await inputs.first().inputValue(), "Keep this draft");
+
   // A provider without native forks still gets an editable quote in the adjacent pane.
   await inputs.first().click();
   const other = await client.call("chat.create", { projectId: project.id, providerId: "cursor", title: "Another" });
@@ -102,7 +134,7 @@ try {
   await button("添加到聊天").click();
   assert.equal(await inputs.first().inputValue(), "Current draft\n\n> Gamma\n\n");
   assert.equal(await side.inputValue(), "> Gamma\n\n");
-  console.log("Selected reply side chat, quote, focus, isolated send and non-forking agent passed");
+  console.log("Selected reply side chat, quote, focus, shared font size, isolated send and non-forking agent passed");
 } catch (error) {
   if (page) console.error((await page.locator("body").innerText()).slice(-1500));
   throw error;

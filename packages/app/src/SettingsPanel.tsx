@@ -13,7 +13,8 @@ import { ProjectParentSettings, setRecentCount, useRecentCount } from "./Project
 import { defaultRecentCount, maxRecentCount } from "./recentProjects";
 import { desktopBridge } from "./connectionStorage";
 import { setChatDiffVisible, setChatLinkPreviews, setChatLinksInApp, setChatMarkNewMessages, setChatScrollOnSend, setChatWorkspaceVisible,
-  useChatDiffVisible, useChatLinkPreviews, useChatLinksInApp, useChatMarkNewMessages, useChatScrollOnSend, useChatWorkspaceVisible } from "./chatDisplayPreferences";
+  useChatDiffVisible, useChatLinkPreviews, useChatLinksInApp, useChatMarkNewMessages, useChatScrollOnSend, useChatTextSize, useChatWorkspaceVisible } from "./chatDisplayPreferences";
+import { ChatLayoutChoices, ChatTextSizePicker } from "./ChatLayoutChoices";
 import { chatWidths, setChatWidth, useChatWidth } from "./chatWidthPreference";
 import { DictationSettings } from "./DictationSetup";
 
@@ -30,7 +31,7 @@ import { ReplyDetailPicker } from "./ReplyDetailPicker";
 import type { useFleet } from "./useFleet";
 
 type Fleet = ReturnType<typeof useFleet>;
-const installed = nativeApplicationVersion ?? "0.0.25";
+const installed = nativeApplicationVersion ?? "0.0.26";
 const ignoreKey = "agentboard2:update-ignore";
 
 export function useReleaseUpdates() {
@@ -296,6 +297,7 @@ function ChatSettings({ fleet }: { fleet: Fleet }) {
   const visible = useChatDiffVisible();
   const workspaceVisible = useChatWorkspaceVisible();
   const width = useChatWidth();
+  const textSize = useChatTextSize();
   const markNewMessages = useChatMarkNewMessages();
   const scrollOnSend = useChatScrollOnSend();
   const linksInApp = useChatLinksInApp();
@@ -303,10 +305,10 @@ function ChatSettings({ fleet }: { fleet: Fleet }) {
   const local = fleet.machines.find(({ key }) => key === "local");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
-  async function configureSearch(enabled: boolean) {
+  async function configure(method: "chat.resume.search.configure" | "chat.readRestriction.configure", enabled: boolean) {
     setSaving(true);
     setError(undefined);
-    try { await fleet.clientFor("local").call("chat.resume.search.configure", { enabled }); }
+    try { await fleet.clientFor("local").call(method, { enabled }); }
     catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setSaving(false); }
   }
@@ -314,26 +316,14 @@ function ChatSettings({ fleet }: { fleet: Fleet }) {
     <SettingsGroup title="回复显示" description="适用于本设备上的所有会话，可在会话菜单中随时切换。">
       <ReplyDetailPicker />
     </SettingsGroup>
-    {Platform.OS === "web" && <SettingsGroup title="布局">
-      <ChatSettingsRow title="聊天宽度" hint="设置宽窗格中消息和输入框的最大宽度。">
-        <View accessibilityRole="radiogroup" accessibilityLabel="聊天宽度" style={styles.widthChoices}>
-          {chatWidths.map(({ id, label }, index) => <button key={id} type="button" role="radio"
-            aria-checked={id === width} tabIndex={id === width ? 0 : -1}
-            style={{ padding: "5px 10px", cursor: "pointer", border: 0, borderRadius: 6, fontSize: 12,
-              color: id === width ? palette.accent : palette.secondary, background: id === width ? palette.paper : "transparent" }}
-            onClick={() => setChatWidth(id)} onKeyDown={(event) => {
-              const direction = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1
-                : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
-              const next = direction ? (index + direction + chatWidths.length) % chatWidths.length
-                : event.key === "Home" ? 0 : event.key === "End" ? chatWidths.length - 1 : undefined;
-              if (next === undefined) return;
-              event.preventDefault();
-              setChatWidth(chatWidths[next].id);
-              event.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
-            }}>{label}</button>)}
-        </View>
+    <SettingsGroup title="布局">
+      {Platform.OS === "web" && <ChatSettingsRow title="聊天宽度" hint="设置宽窗格中消息和输入框的最大宽度。">
+        <ChatLayoutChoices label="聊天宽度" options={chatWidths} value={width} onChange={setChatWidth} />
+      </ChatSettingsRow>}
+      <ChatSettingsRow title="消息字号" hint={`当前字号为 ${textSize}，适用于本设备上的所有会话。`}>
+        <ChatTextSizePicker size={textSize} />
       </ChatSettingsRow>
-    </SettingsGroup>}
+    </SettingsGroup>
     <SettingsGroup title="消息区">
       {Platform.OS === "web" && <>
         <ChatSettingsSwitch title="发送时滚动到最新消息" hint="发送后跳到最新消息并跟随回复。关闭后保持当前位置。"
@@ -352,12 +342,18 @@ function ChatSettings({ fleet }: { fleet: Fleet }) {
     {Platform.OS === "web" && <SettingsGroup title="输入框">
       <ChatSettingsSwitch title="显示工作区详情" value={workspaceVisible} onChange={setChatWorkspaceVisible} />
     </SettingsGroup>}
+    {local?.snapshot?.chatReadRestricted !== undefined && <SettingsGroup title="文件读取">
+      <ChatSettingsSwitch title="限制聊天文件读取范围"
+        hint="开启后，只能读取工作区或当前会话中 Agent 提供的文件。关闭后，已连接的设备也能通过绝对路径读取本机工作区外的普通文件。"
+        value={local.snapshot.chatReadRestricted} disabled={saving || local.status !== "online"}
+        onChange={(enabled) => void configure("chat.readRestriction.configure", enabled)} />
+    </SettingsGroup>}
     {local?.snapshot?.resumeSearch && <SettingsGroup title="会话历史">
       <ChatSettingsSwitch title="全文搜索" label="会话全文搜索" hint="为本机应用会话及支持的 CLI 会话建立索引，本人已连接的设备也可搜索。"
         value={local.snapshot.resumeSearch.enabled} disabled={saving || local.status !== "online"}
-        onChange={(enabled) => void configureSearch(enabled)} />
-      {error && <View style={styles.chatSettingsError}><ErrorText error={error} /></View>}
+        onChange={(enabled) => void configure("chat.resume.search.configure", enabled)} />
     </SettingsGroup>}
+    {error && <View style={styles.chatSettingsError}><ErrorText error={error} /></View>}
   </>;
 }
 
@@ -647,7 +643,6 @@ const styles = StyleSheet.create({
   chatSettingsRow: { flexWrap: "nowrap", gap: 16, paddingVertical: 10, minHeight: 46 },
   chatSettingCopy: { flex: 1, minWidth: 0, gap: 3 },
   chatSettingsError: { paddingHorizontal: 14, paddingBottom: 10 },
-  widthChoices: { flexDirection: "row", flexShrink: 0, gap: 2, borderRadius: 8, padding: 3, backgroundColor: palette.canvas },
   title: { fontSize: 14, fontWeight: "700", color: palette.ink },
   hint: { fontSize: 12, color: palette.secondary },
   editor: { padding: 12, gap: 8, backgroundColor: palette.canvas, borderRadius: 8 },

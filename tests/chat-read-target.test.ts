@@ -22,27 +22,27 @@ it("grants only a conversation's published files and passes the selected report 
     const path = join(dir, "报告 1.html");
     await writeFile(path, "hello");
     const row = message(href(path));
-    const target = await chatReadTarget(cwd, chatReadPath(path, cwd), createdAt, [row]);
+    const target = await chatReadTarget(cwd, chatReadPath(path, cwd), createdAt, [row], true);
     expect(target).toEqual({ cwd: dir, path: "报告 1.html" });
     const native = await workspaceNativePath(target.cwd, target.path);
     await expect(withWorkspaceShellTarget(native, path, "open", (item: unknown) => item))
       .resolves.toMatchObject({ action: "open", path });
-    await expect(chatReadTarget(cwd, path, createdAt, [message("!" + href(path))])).resolves.toEqual(target);
+    await expect(chatReadTarget(cwd, path, createdAt, [message("!" + href(path))], true)).resolves.toEqual(target);
     for (const messages of [[], [{ ...row, role: "user" as const }], [{ ...row, pending: true }],
       [message("`" + row.text + "`")], [message("~~~\n" + row.text + "\n~~~")]]) {
-      await expect(chatReadTarget(cwd, path, createdAt, messages)).rejects.toThrow();
+      await expect(chatReadTarget(cwd, path, createdAt, messages, true)).rejects.toThrow();
     }
-    await expect(chatReadTarget(cwd, path, new Date(Date.now() + 60000).toISOString(), [row])).rejects.toThrow();
-    await expect(chatReadTarget(cwd, join(dir, "other.txt"), createdAt, [row])).rejects.toThrow("Agent");
-    await expect(chatReadTarget(cwd, dir, createdAt, [message(href(dir))])).rejects.toThrow();
+    await expect(chatReadTarget(cwd, path, new Date(Date.now() + 60000).toISOString(), [row], true)).rejects.toThrow();
+    await expect(chatReadTarget(cwd, join(dir, "other.txt"), createdAt, [row], true)).rejects.toThrow("Agent");
+    await expect(chatReadTarget(cwd, dir, createdAt, [message(href(dir))], true)).rejects.toThrow();
     const alias = join(cwd, "alias");
     await symlink(dir, alias, process.platform === "win32" ? "junction" : "dir");
     const hidden = join(dir, ".env");
     await writeFile(hidden, "key");
-    await expect(chatReadTarget(cwd, hidden, createdAt, [message(href(hidden))])).rejects.toThrow();
+    await expect(chatReadTarget(cwd, hidden, createdAt, [message(href(hidden))], true)).rejects.toThrow();
     await expect(downloadWorkspaceFile(cwd, "alias/" + target.path, 0)).rejects.toThrow();
     await link(path, join(dir, "copy.html"));
-    await expect(chatReadTarget(cwd, path, createdAt, [row])).rejects.toThrow();
+    await expect(chatReadTarget(cwd, path, createdAt, [row], true)).rejects.toThrow();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -59,7 +59,7 @@ it("pauses between bounded blocks, resumes from disk and rejects changed remote 
     const client = { async call(method: string, args: { offset: number; revision?: string }) {
       expect(method).toBe("chat.workspace.download");
       requests.push(args.offset);
-      const target = await chatReadTarget(cwd, path, createdAt, [row]);
+      const target = await chatReadTarget(cwd, path, createdAt, [row], true);
       return downloadWorkspaceFile(target.cwd, target.path, args.offset, args.revision);
     } } as BoardClient;
     let written = Buffer.alloc(0);

@@ -48,6 +48,7 @@ export interface State {
   providers: Record<string, ProviderConfig>;
   projectParent?: string;
   defaultProvider?: string;
+  chatReadRestricted?: boolean;
   resumeSearchEnabled?: boolean;
   providerDefaults?: ProviderDefaults;
   providerAccounts?: Record<string, { selected?: string; accounts: ProviderAccount[] }>;

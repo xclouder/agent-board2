@@ -1,8 +1,7 @@
 import { parseChatFileLink, type ChatFileTarget } from "@agentboard2/protocol";
 export { parseChatFileLink, type ChatFileTarget };
 
-// Absolute paths outside the workspace are only candidates. The host checks
-// the exact file against the assistant's links in this conversation.
+// The host applies its chat read policy to absolute paths outside the workspace.
 export function chatReadPath(path: string, cwd: string) {
   const local = chatWorkspaceFilePath(path, cwd);
   if (local) return local.path;

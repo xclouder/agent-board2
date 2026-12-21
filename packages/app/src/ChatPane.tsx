@@ -1,6 +1,5 @@
 import { historyError, olderHistorySummary, phoneHistoryPlaceholder, previousQuestion, withHistoryTimeout } from "./phoneHistory";
 import { olderCursor, canPrepend as canPrependPage, prependPage, prependPages, visibleHistoryChanged, type HistoryCursor, type HistoryStep, type LoadedConversation } from "./chatPages";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Clipboard from "expo-clipboard";
 import { getRandomValues } from "expo-crypto";
 import { DaemonResponseError, ProtocolUpgradeError } from "@agentboard2/client";
@@ -28,7 +27,9 @@ import { chatBookmarkMessage, desktopChatBookmark, desktopChatBookmarkIndex, for
   type DesktopChatBookmark } from "./desktopChatViewMemory";
 import { useDesktopChatUnread } from "./useDesktopChatUnread";
 import { ReplyDetailPicker } from "./ReplyDetailPicker";
-import { useReplyDetail, setChatDiffVisible, useChatDiffVisible, useChatMarkNewMessages, useChatScrollOnSend, useChatWorkspaceVisible } from "./chatDisplayPreferences";
+import { chatTextSizes, setChatTextSize, useChatTextSize, useReplyDetail, setChatDiffVisible, useChatDiffVisible,
+  useChatMarkNewMessages, useChatScrollOnSend, useChatWorkspaceVisible } from "./chatDisplayPreferences";
+import { ChatTextSizePicker } from "./ChatLayoutChoices";
 import { DesktopChatWorkspaceFooter, type DesktopChatWorkspaceTarget } from "./DesktopChatWorkspaceFooter";
 import { DesktopChatAntigravityAuth } from "./DesktopChatAntigravityAuth";
 import { chatWidths, setChatWidth, useChatWidth } from "./chatWidthPreference";
@@ -64,7 +65,7 @@ import { copyMarkdownMathSelection } from "./chatMathSelection";
 import { insertDictationText, type DictationAnchor } from "./dictationText";
 import { ModelPicker } from "./ModelPicker";
 import { AndroidWorkingSpinner, ChatWorkingLine, MobileChatTurnStatus } from "./MobileChatTurnStatus";
-import { chatRowMessages, findMobileChatRow, isChatTurn, isDesktopChatWorkRun, isRunningChatTool, markMobileFork, mobileChatRows,
+import { chatRowMessages, findMobileChatRow, isChatTurn, isDesktopChatWorkRun, isRunningChatTool, markMobileFork, mobileChatRows, runningChatCommands,
   restoreRewoundDraft, rewindMessageIds, chatRowFindOrder, type DesktopChatWorkRun, type MobileChatMessage, type MobileChatRow } from "./mobileChatTurns";
 import { PromptField, type PromptFieldHandle } from "./PromptField";
 import { Button, Dialog, ErrorText, Field, palette, Pending, stageStyle, taskDisplayStage } from "./ui";
@@ -244,6 +245,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const contextCopyGeneration = useRef(0);
   const [handoff, setHandoff] = useState(false);
   const appearanceWidth = useChatWidth();
+  const textSize = useChatTextSize();
   const agentForms = useAgentForms();
   const chatMaxWidth = chatWidths.find(({ id }) => id === appearanceWidth)?.max;
   const desktopComposer = desktopLayout && !terminal && !blank;
@@ -282,7 +284,6 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     useChatDisclosures(desktopLayout ? key : undefined, desktopLayout ? conversation?.epoch : undefined);
   const bookmarkedReveal = useRef<string>(undefined);
   const [returningBookmark, setReturningBookmark] = useState<{ bookmark: DesktopChatBookmark; sequence: number }>();
-  const [textSize, setTextSize] = useState(phoneLayout ? 17 : 14);
   const reducedMotion = useChatReducedMotion();
   const [turnOnOpen] = useState(task.activeChatTurn);
   const watchedReplies = useMemo(() => task.activeChatTurn && task.activeChatTurn !== turnOnOpen
@@ -431,7 +432,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const steerAllowed = controls?.steer === true && currentTurnRows[0]?.command !== "compact";
   const runningTools = currentTurnRows.filter(({ timeline }) => isRunningChatTool(timeline) ||
     isRunningChatPlanDocument(timeline) || desktopLayout && timeline?.kind === "file" && toolOutcome(timeline) === "running");
-  const activeCommand = runningTools.some(({ timeline }) => timeline?.toolType === "command");
+  const commands = runningChatCommands(runningTools);
   const transcriptRows = useMemo(() => {
     if (!modern || terminalChatShown) return messages.filter(({ timeline }) => timeline?.kind !== "input");
     const rows = mobileChatRows(messages, turnWorking, { cwd: task.cwd, startsAtBeginning: pageStart === 0, endsAtLatest,
@@ -446,10 +447,9 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     ? lastTranscriptRow.work.findLast(({ timeline }) => timeline?.kind === "tool" || timeline?.kind === "file")?.timeline
     : undefined;
   const activeFileEdit = desktopLayout && runningTools.some(({ timeline }) => timeline?.kind === "file");
-  const runningCommand = activeCommand || desktopLayout && !activeFileEdit && trailingTool?.toolType === "command";
   const updatingPlanDocument = runningTools.some(({ timeline }) => isChatPlanDocument(timeline)) ||
     Boolean(turnWorking && lastTranscriptRow && "timeline" in lastTranscriptRow && isChatPlanDocument(lastTranscriptRow.timeline));
-  const runningFileEdit = desktopLayout && !runningCommand && (trailingTool?.kind === "file" || activeFileEdit);
+  const runningFileEdit = desktopLayout && !commands.length && (trailingTool?.kind === "file" || activeFileEdit);
   const bookmarkEpoch = conversation?.epoch;
   const readingMemoryEnabled = desktopComposer && modern && hasChatTranscript && !terminalChatShown;
   useLayoutEffect(() => {
@@ -646,7 +646,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   }, [railEnabled, railRows, pageStart, transcriptRows]);
   const resetScrollIntent = useCallback(() => { desktopScrollIntent.current = undefined; }, []);
   const rememberReaderPosition = useDesktopChatWidthAnchor({
-    getScroller: getDesktopScroller, following: follow, layout: `${appearanceWidth}/${railRows.length > 0}`,
+    getScroller: getDesktopScroller, following: follow, layout: `${appearanceWidth}/${textSize}/${railRows.length > 0}`,
     visible: visible && hasChatTranscript && desktopComposer, cancelScrollIntent: resetScrollIntent,
   });
   rowCount.current = transcriptRows.length;
@@ -867,10 +867,6 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         setCaret(restored.text.length);
       }
     }).catch(() => {}).finally(() => { if (live) setLoaded(true); });
-    void AsyncStorage.getItem("agentboard2:chat-text-size").then((saved) => {
-      const size = Number(saved);
-      if (live && size >= 12 && size <= 20) setTextSize(size);
-    }).catch(() => {});
     return () => { live = false; };
   }, [draftKey, desktopLayout]);
 
@@ -2091,13 +2087,22 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         onPress={() => setHandoff(true)} />}
       {split && <ComposerIconButton compact icon="splitRight" label="向右分屏" onPress={() => split("right")} />}
       <span title="聊天设置" style={{ display: "flex" }}>
-        {visible && <ComposerPopover label="聊天设置" width={178} height={170} preferBelow restoreFocus hasPopup="menu" triggerStyle={styles.paneMenuTrigger}
+        {visible && <ComposerPopover label="聊天设置" width={178} height={280} preferBelow restoreFocus hasPopup="menu" triggerStyle={styles.paneMenuTrigger}
           trigger={<ComposerIcon name="settings" size={14} />}>
           {(close) => <ResumeMenu focusSelected>
-            <Text style={styles.paneMenuHeading}>宽度</Text>
-            {chatWidths.map(({ id, label }) => <ResumeMenuRow key={id} label={label} checked={appearanceWidth === id} radio
-              onPress={() => { setChatWidth(id); close(); }} />)}
-            <ResumeMenuRow label="A2UI 交互界面" checked={agentForms} onPress={() => { setAgentForms(!agentForms); close(); }} />
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <Text style={styles.paneMenuHeading}>宽度</Text>
+              <View accessibilityRole="radiogroup" accessibilityLabel="聊天宽度">
+                {chatWidths.map(({ id, label }) => <ResumeMenuRow key={id} label={label} checked={appearanceWidth === id} radio
+                  onPress={() => { setChatWidth(id); close(); }} />)}
+              </View>
+              <Text style={styles.paneMenuHeading}>消息字号 · {textSize}</Text>
+              <View accessibilityRole="radiogroup" accessibilityLabel="消息字号">
+                {chatTextSizes.map(({ id, label }) => <ResumeMenuRow key={id} label={label} note={String(id)} checked={textSize === id} radio
+                  onPress={() => { setChatTextSize(id); close(); }} />)}
+              </View>
+              <ResumeMenuRow label="A2UI 交互界面" checked={agentForms} onPress={() => { setAgentForms(!agentForms); close(); }} />
+            </ScrollView>
           </ResumeMenu>}
         </ComposerPopover>}
       </span>
@@ -2357,7 +2362,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
             <Text style={styles.waitingText}>{task.permission.kind === "question" ? "等待你的回答" : "等待审批"}</Text></View>
           : task.active && !task.permission && phonePlaceholder !== "loading" ? modern && !terminalChatShown
             ? turnWorking && (phoneLayout || desktopLayout)
-              ? <ChatWorkingLine command={runningCommand} editing={runningFileEdit} planning={updatingPlanDocument} compacting={compacting} stopping={task.turnStopping} desktop={desktopLayout} maxWidth={chatMaxWidth} /> : null
+              ? <ChatWorkingLine commands={commands} editing={runningFileEdit} planning={updatingPlanDocument} compacting={compacting} stopping={task.turnStopping} desktop={desktopLayout} maxWidth={chatMaxWidth} /> : null
             : <Pending /> : null}
         renderItem={({ item, index }) => {
           const turn = isChatTurn(item);
@@ -2750,6 +2755,10 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           <Text style={styles.hint}>回复显示 · 本设备所有会话</Text>
           <ReplyDetailPicker dismiss={() => setMenu(false)} />
         </>}
+        <View style={styles.actions}>
+          <Text style={[styles.hint, { flex: 1 }]}>消息字号 · {textSize}</Text>
+          <ChatTextSizePicker size={textSize} />
+        </View>
         {phoneNavigation && <>
           <Button onPress={() => { setMenu(false); if (phoneLayout) setFind(!find); else if (find) closeDesktopFind(); else openDesktopFind(); }}>查找消息</Button>
           <Button onPress={() => { setMenu(false); setOutline(!outline); }}>消息导航</Button>
@@ -2785,13 +2794,6 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           <Button onPress={() => { setMenu(false); split("down"); }}>向下分屏</Button>
         </View>}
         {phoneLayout && <Button onPress={() => setAgentForms(!agentForms)}>A2UI 交互界面 · {agentForms ? "已开启" : "已关闭"}</Button>}
-        <View style={styles.actions}><Text style={[styles.hint, { flex: 1 }]}>消息字号</Text>
-          {[-1, 1].map((delta) => <Button key={delta} onPress={() => {
-            const next = Math.min(20, Math.max(12, textSize + delta));
-            setTextSize(next);
-            void AsyncStorage.setItem("agentboard2:chat-text-size", String(next));
-          }}>{delta < 0 ? "A−" : "A+"}</Button>)}
-        </View>
         <ErrorText error={error} />
       </ScrollView>
     </Dialog>}

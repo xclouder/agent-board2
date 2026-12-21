@@ -83,14 +83,17 @@ function WidgetView({ item }: { item: Widget }) {
 }
 
 export function AgentDashboard({ surface }: { surface: AgentSurface }) {
-  return <View style={styles.card}>
+  const diagramsOnly = surface.components.every(({ component }) =>
+    component === "SequenceDiagram" || component === "StateDiagram" || component === "FlowChart");
+  return <View style={[styles.container, !diagramsOnly && styles.card]}>
     <Text selectable style={styles.title}>{surface.title}</Text>
     {surface.components.map((item, index) => <WidgetView key={item.component + index} item={item} />)}
   </View>;
 }
 
 const styles = StyleSheet.create({
-  card: { marginVertical: 8, padding: 14, gap: 14, borderRadius: 14, borderWidth: 1, borderColor: palette.edge, backgroundColor: palette.paper },
+  container: { marginVertical: 8, gap: 14 },
+  card: { padding: 14, borderRadius: 14, borderWidth: 1, borderColor: palette.edge, backgroundColor: palette.paper },
   title: { color: palette.ink, fontWeight: "700", fontSize: 16 },
   label: { color: palette.ink, fontWeight: "600", fontSize: 14 },
   text: { color: palette.ink, fontSize: 14, lineHeight: 20 },

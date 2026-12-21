@@ -2,10 +2,28 @@ import { describe, expect, it } from "vitest";
 import { chatPlanChanges, precedingChatPlans, type ChatPlan, type Message } from "@agentboard2/protocol";
 import { describeDesktopToolRun } from "./desktopChatToolActivity";
 import { chatRowMessages, desktopChatWorkRuns, findMobileChatRow, isChatTurn, isDesktopChatWorkRun,
-  markMobileFork, mobileChatRows, restoreRewoundDraft, rewindMessageIds } from "./mobileChatTurns";
+  markMobileFork, mobileChatRows, restoreRewoundDraft, rewindMessageIds, runningChatCommands } from "./mobileChatTurns";
 
 const message = (id: string, role: Message["role"], seconds: number, options: Partial<Message> = {}): Message => ({
   id, role, text: id, at: new Date(seconds * 1000).toISOString(), ...options,
+});
+
+it("keeps parallel commands visible after a reply and removes each on exit", () => {
+  const command = (id: string, status: string, exitCode?: number) => message(id, "system", 2, {
+    timeline: { id, kind: "tool", toolType: "command", title: "git log " + id, status, exitCode },
+  });
+  const rows = [command("-S", "inProgress"), command("-G", "running"),
+    command("old", "completed"), command("done", "running", 0), command("stop", "interrupted"),
+    message("read", "system", 3, { timeline: { id: "read", kind: "tool", title: "read", status: "running" } }),
+    message("reply", "assistant", 4)];
+  expect(runningChatCommands(rows)).toEqual([
+    { id: "-S", title: "git log -S", startedAt: 2000 },
+    { id: "-G", title: "git log -G", startedAt: 2000 },
+  ]);
+  rows[0] = command("-S", "completed");
+  expect(runningChatCommands(rows).map(row => row.id)).toEqual(["-G"]);
+  rows[1] = command("-G", "failed");
+  expect(runningChatCommands(rows)).toEqual([]);
 });
 
 it("returns a rewound message to the composer without overwriting its draft or attachments", () => {

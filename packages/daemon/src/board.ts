@@ -8,7 +8,7 @@ import { mkdtemp, open as openFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { effortChoice, surfaceText } from "@agentboard2/protocol";
+import { effortChoice, surfaceText, workspaceFileLimit, workspaceSizeError } from "@agentboard2/protocol";
 import { setImmediate as yieldToDaemon } from "node:timers/promises";
 import type {
   AgentControls, AgentOption, AgentQuestion, ApprovalContext, ChatAttachment, Conversation, ConversationPage, DictationCleanupProvider, Message, Params, PermissionRequest, PluginItem, ProviderInfo, QueuedMessage, Results, ResumeHistoryDepth, ResumeSessionSource, ServerFrame, Snapshot, Task, TimelineItem,
@@ -228,7 +228,7 @@ export class Board {
         chatWorkspace: true, chatWorkspaceWrite: true, chatQueueActions: true, chatQueueEditReceipts: true,
         chatRewindReceipts: true, chatForkFromReply: true, chatCompaction: true, chatContextClear: true,
         chatResumeHistory: true, chatResumeScopes: true, chatResumeHostWide: true, chatResumePreview: true, chatResumeSummaries: true, chatResumeDepth: true, chatResumeActions: true, chatMessageOutline: true, chatFindOccurrences: true, chatFindOrdered: true, chatFindProse: true, chatFindFileEdits: true,
-        projectAssociations: true, projectRemoval: true, taskEditing: true, taskSettings: true, taskReviewActions: true, taskWorkspace: true, todoExecution: true, quickAsk: true, dictationVocabulary: true,
+        projectAssociations: true, projectRemoval: true, taskEditing: true, taskSettings: true, roleTaskOptions: true, taskReviewActions: true, taskWorkspace: true, todoExecution: true, quickAsk: true, dictationVocabulary: true,
         hostDictation: supportsHostDictation, workspaceDocuments: true, workspaceFileLinks: true, workspaceNativePaths: true, workspaceDownload: true,
         chatImages: true, taskAttachments: true, diagnostics: true, chatWorkers: true, chatLinkPreview: true, chatGitHubLinkPreview: true,
         remoteChatBrowser: this.remoteChatBrowser, remotePortPreview: this.remotePortPreview,
@@ -236,6 +236,7 @@ export class Board {
         workspacePullRequest: true, workspacePullRequestDiscussion: true, workspacePullRequestFiles: true, workspacePullRequestLines: true },
       projectParent: this.projectParent(),
       providerDefaults: this.store.state.providerDefaults,
+      chatReadRestricted: this.store.state.chatReadRestricted === true,
       resumeSearch: { enabled: this.store.state.resumeSearchEnabled === true, nativeProviders: nativeSearchProviders },
       defaultProvider: this.store.state.defaultProvider,
       projects,
@@ -509,11 +510,10 @@ export class Board {
     try {
       const info = fstatSync(fd);
       if (!info.isFile()) throw new Error("此路径不是普通文件");
-      const limit = mimeType ? 2_000_000 : 100_000;
-      if (info.size > limit) throw new Error("文件超过预览大小限制");
+      if (info.size > workspaceFileLimit) throw new Error(workspaceSizeError(info.size, "预览"));
       const buffer = Buffer.alloc(info.size + 1);
       const bytes = readSync(fd, buffer, 0, buffer.length, 0);
-      if (bytes > limit || bytes > info.size) throw new Error("文件正在变化，请重新打开");
+      if (bytes > info.size) throw new Error("文件正在变化，请重新打开");
       const data = buffer.subarray(0, bytes);
       if (mimeType) return { kind: "image", name, mimeType, data: data.toString("base64") };
       if (data.includes(0)) throw new Error("此文件无法按文本预览");
@@ -525,13 +525,21 @@ export class Board {
     return workspaceEntries(this.chatWorkspace(taskId), folder);
   }
 
+  configureChatReadRestriction(enabled: boolean) {
+    if (enabled !== (this.store.state.chatReadRestricted === true)) {
+      this.store.update(state => { state.chatReadRestricted = enabled; });
+      this.publishBoard();
+    }
+    return { enabled };
+  }
+
   private readTarget(taskId: string, path: string) {
     const cwd = this.chatWorkspace(taskId);
     if (isAbsolute(path) && !insideWorkspace(cwd, path) && insideWorkspace(this.home, path)) {
       throw new Error("Agent 文件不能指向主机内部数据目录");
     }
     const { task, messages } = this.entry(taskId);
-    return chatReadTarget(cwd, path, task.createdAt, messages);
+    return chatReadTarget(cwd, path, task.createdAt, messages, this.store.state.chatReadRestricted === true);
   }
 
   async previewImage({ taskId, path }: Params<"chat.image">) {
@@ -2404,15 +2412,16 @@ export class Board {
     return task;
   }
 
-  createRoleTask({ todo, orgVersions, roleId, projectId, title, description }: Params<"team.roleTask">) {
+  createRoleTask({ todo, orgVersions, roleId, projectId, title, description, execution }: Params<"team.roleTask">) {
     this.library.versions([roleId],orgVersions);
     const lock = this.library.lock(roleId,projectId);
     const { providerId, model, effort } = lock.role;
     if (!this.providerInfo(this.provider(providerId)).enabled) throw new Error("角色执行器未启用");
+    if (execution && execution.providerId !== providerId) throw new Error("角色执行器已变更，请重新选择模型");
+    const options = execution?.options ?? (model ? { model, effort } : undefined);
     if (todo) {
       this.executionTodo(todo);
       const workspace = this.taskWorkspace(projectId);
-      const options = model ? { model, effort } : undefined;
       const changed = this.change(todo.id, entry => {
         entry.roleLock = lock;
         Object.assign(entry.task, workspace, { title: title || description.slice(0,70), description, providerId,
@@ -2422,8 +2431,9 @@ export class Board {
       this.publishTask(todo.id);
       return this.visibleTask(changed);
     }
-    return this.create({ projectId, title:title || description.slice(0,70), description,
-      execution:{ providerId, options:model ? {model,effort} : undefined } }, undefined, undefined, lock);
+    const created = this.create({ projectId, title: title || description.slice(0,70), description,
+      execution: { providerId, options } }, undefined, undefined, lock);
+    return this.visibleTask(this.entry(created.id));
   }
 
   private applyRole(task: Task, roleLock: import("@agentboard2/protocol").RoleLock) {
@@ -2472,7 +2482,7 @@ export class Board {
     const providerId = input.providerId ?? task.providerId ?? task.execution?.providerId;
     if (!providerId) throw new Error("请先完成执行设置");
     const saved = task.execution;
-    if (task.roleLabel && !input.providerId && saved?.options) input = { ...input,options:saved.options };
+    if (task.roleLabel && input.options === undefined && saved?.options) input = { ...input,options:saved.options };
     if (!input.providerId && saved && !saved.options && (saved.model !== undefined || saved.effort !== undefined)) {
       if (saved.model === undefined || saved.effort === undefined) throw new Error("请先完成执行设置");
       const { model, effort } = saved;
@@ -3656,8 +3666,10 @@ export class Board {
     const terminal = this.terminals.state(task.id);
     const pendingTarget = entry.pendingRewind?.target;
     const pendingRewindMessageId = pendingTarget ? entry.messages.find((row) => row.nativeTurnId === pendingTarget)?.id : undefined;
-    return teamNode || permission || terminal || activeChatTurn || pendingRewindMessageId
-      ? { ...task, teamNode, permission, terminal, activeChatTurn, turnStopping, pendingRewindMessageId } : task;
+    const role = task.stage === "todo" && !task.teamId ? entry.roleLock?.role : undefined;
+    const roleDefaults = role ? { model: role.model, effort: role.effort } : undefined;
+    return roleDefaults || teamNode || permission || terminal || activeChatTurn || pendingRewindMessageId
+      ? { ...task, roleDefaults, teamNode, permission, terminal, activeChatTurn, turnStopping, pendingRewindMessageId } : task;
   }
 
   private publishTask(taskId: string, dirtyIndex?: number): void {

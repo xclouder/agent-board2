@@ -635,12 +635,12 @@ function TodoDetail({ selection, close, fleet, openChat, edit }: {
   if (!task || !machine) return null;
   const project = machine.snapshot?.projects.find((item) => item.id === task.projectId);
   async function start() {
-    if (!task || !machine || (!execution && !task.roleLabel)) return;
+    if (!task || !machine || !execution) return;
     setBusy(true);
     setError(undefined);
     try {
       const client = fleet.clientFor(machine.key);
-      openChat(await client.call("task.start", { taskId: task.id, ...(!task.roleLabel && execution && { ...execution, options: execution.options ?? null }) }));
+      openChat(await client.call("task.start", { taskId: task.id, ...execution, options: execution.options ?? null }));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -653,12 +653,12 @@ function TodoDetail({ selection, close, fleet, openChat, edit }: {
       <Text selectable style={styles.cardDescription}>{task.description}</Text>
       <TaskAttachments files={files} />
       <Text selectable style={styles.cardScope}>{task.cwd}</Text>
-      {task.roleLabel ? <Text style={styles.providerTag}>角色 · {task.roleLabel} · {task.providerId}</Text> : fields}
+      {fields}
     </ScrollView>
     <ErrorText error={error} />
     {machine.snapshot?.capabilities?.taskEditing && <Button disabled={busy || machine.status !== "online"}
       onPress={() => edit({ machine, task, project })}>编辑任务</Button>}
-    <Button kind="primary" loading={busy} disabled={machine.status !== "online" || (!task.roleLabel && !execution)}
+    <Button kind="primary" loading={busy} disabled={machine.status !== "online" || !execution}
       onPress={() => void start()}>启动任务</Button>
   </Dialog>;
 }

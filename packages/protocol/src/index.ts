@@ -26,6 +26,11 @@ export * from "./chat-link-preview.js";
 import type { GitHubLinkPreviewResult, GitHubLinkRepository } from "./github-link-preview.js";
 export * from "./github-link-preview.js";
 
+export const workspaceFileLimit = 2_000_000;
+export function workspaceSizeError(size: number, action: "预览" | "编辑") {
+  return `文件大小为 ${size.toLocaleString("en-US")} 字节，超过${action}上限 ${workspaceFileLimit / 1_000_000} MB`;
+}
+
 const id = z.string().min(1).max(256);
 const text = z.string().trim().min(1).max(100_000);
 const label = z.string().trim().min(1).max(180);
@@ -157,6 +162,7 @@ export interface TokenCounts {
 }
 export interface Task {
   roleLabel?: string;
+  roleDefaults?: { model?: string; effort?: string };
   teamMain?: { label: string; total: number; done: number; issue?: string };
   teamId?: string;
   teamNode?: { goal: string; name?: string; number: number; summary: boolean; historical: boolean };
@@ -625,7 +631,7 @@ export const rpcV2Methods: ReadonlySet<string> = new Set([
   "chat.workers", "chat.worker.stop", "chat.worker.respond",
   "project.associate", "chat.resume.workspaces", "chat.resume.history", "chat.resume.search", "chat.resume.nativeSearch", "chat.resume.nativeSearch.cancel", "chat.resume.search.configure", "chat.resume.preview", "chat.resume.summaries",
   "chat.resume.handoff.info", "chat.resume.handoff", "chat.resume.log",
-  "chat.fork", "chat.rewind", "chat.continue", "chat.session.info", "chat.file", "chat.image", "chat.approval", "chat.goal", "chat.handoff", "chat.switchProvider", "chat.terminal.history",
+  "chat.fork", "chat.rewind", "chat.continue", "chat.session.info", "chat.file", "chat.image", "chat.readRestriction.configure", "chat.approval", "chat.goal", "chat.handoff", "chat.switchProvider", "chat.terminal.history",
   "chat.workspace.entries", "chat.workspace.status", "chat.workspace.diff",
   "chat.workspace.createEntry", "chat.workspace.stage",
   "chat.workspace.gitActions", "chat.workspace.commit", "chat.workspace.push", "chat.workspace.history",
@@ -669,6 +675,7 @@ export type DictationCleanupResult = { status: "cleaned"; text: string } |
 export interface Snapshot {
   teamTasks?: Task[];
   chatSendStatus?: boolean;
+  chatReadRestricted?: boolean;
   resumeSearch?: { enabled: boolean; nativeProviders?: string[] };
   host: { id: string; name: string };
   rpc?: { version: number; supported: RpcVersionRange; relayMux?: 1; localBuild?: string };
@@ -676,7 +683,7 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { teamAccess?: TeamAccess; providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; personalWorkspaces?: boolean; singleHostBoard?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; taskReviewActions?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; todoExecution?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
+  capabilities?: { teamAccess?: TeamAccess; providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; personalWorkspaces?: boolean; singleHostBoard?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; roleTaskOptions?: boolean; taskReviewActions?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; todoExecution?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
   projectParent?: string;
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
@@ -886,6 +893,7 @@ export interface Team {
   projectId: string;
   goal: string;
   status: "running" | "paused" | "cancelled" | "completed";
+  manuallyCompleted?: boolean;
   members: TeamNode[];
   name?: string;
   archived?: boolean;
@@ -1024,7 +1032,8 @@ export const requests = {
     z.object({ op: z.literal("importShared"), host: id, name: z.string().min(1).max(200), config: sharedConfig })).or(
     z.object({ op: z.literal("roster"), roster: rosterConfig })).or(z.object({ op: z.literal("deleteRoster"), id })) }),
   "team.previewRole": z.object({ reference:id.optional(), role: roleConfig, projectId: id.optional() }),
-  "team.roleTask": z.object({ todo, orgVersions, roleId: id, projectId: id, title: z.string().trim().max(180), description: text }),
+  "team.roleTask": z.object({ todo, orgVersions, roleId: id, projectId: id, title: z.string().trim().max(180), description: text,
+    execution: z.object({ providerId: id, options: taskOptions }).optional() }),
 
   "team.list": z.object({}),
   "team.plan": z.object({ projectId: id, goal: z.string().trim().min(1).max(8000), model: id.optional() }),
@@ -1039,7 +1048,7 @@ export const requests = {
     members: z.array(teamMember).min(1).max(48),
   }),
   "team.control": z.object({ orgVersions,
-    id, action: z.enum(["pause", "resume", "cancel", "retry", "archive", "restore", "halt", "add", "amend", "remove", "assign", "release", "message", "claim", "dismiss"]),
+    id, action: z.enum(["pause", "resume", "cancel", "complete", "retry", "archive", "restore", "halt", "add", "amend", "remove", "assign", "release", "message", "claim", "dismiss"]),
     index: z.number().int().nonnegative().optional(), member: teamMember.optional(),
     revision: z.number().int().nonnegative().optional(), text: z.string().trim().min(1).max(4000).optional(),
   }),
@@ -1121,7 +1130,12 @@ export const requests = {
   "chat.workspace.download": z.object({ taskId: id, path: z.string().min(1).max(4096), stream: z.boolean().optional(),
     offset: z.number().int().nonnegative(), revision: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   }).refine(({ offset, revision }) => offset === 0 || revision !== undefined),
-  "chat.workspace.save": z.object({ taskId: id, path: z.string().min(1).max(4096), revision: z.string().regex(/^[a-f0-9]{64}$/u), text: z.string().max(100_000) }),
+  "chat.workspace.save": z.object({
+    taskId: id, path: z.string().min(1).max(4096), revision: z.string().regex(/^[a-f0-9]{64}$/u),
+    text: z.string().max(workspaceFileLimit, {
+      error: (issue) => workspaceSizeError(Buffer.byteLength(String(issue.input)), "编辑"),
+    }),
+  }),
   "chat.workspace.status": z.object({ taskId: id }),
   "chat.workspace.gitActions": z.object({ taskId: id }),
   "chat.workspace.commit": z.object({ taskId: id, branch: z.string().min(1).max(1000), head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u).optional(),
@@ -1239,6 +1253,7 @@ export const requests = {
   }).refine(({ taskId, projectIds, logicalId, scope }) => scope === "project" ?
     (projectIds ? !!logicalId : !!taskId && !logicalId) : !projectIds && !logicalId && (scope === "all" || !!taskId),
   { message: "Workspace and project scopes require a task or registered projects" }),
+  "chat.readRestriction.configure": z.object({ enabled: z.boolean() }),
   "chat.resume.search.configure": z.object({ enabled: z.boolean() }),
   "chat.resume.summaries": z.object({ taskIds: z.array(id).min(1).max(32) }),
   "chat.resume.preview": z.discriminatedUnion("source", [
@@ -1441,6 +1456,7 @@ export interface Results {
   "chat.resume.search": ResumeSearchHit[];
   "chat.resume.nativeSearch": { matches: NativeResumeSearchHit[]; partial?: boolean };
   "chat.resume.nativeSearch.cancel": boolean;
+  "chat.readRestriction.configure": { enabled: boolean };
   "chat.resume.search.configure": { enabled: boolean };
   "chat.resume.preview": ResumeConversationPreview;
   "chat.resume.handoff.info": { focused: boolean; complete: boolean };

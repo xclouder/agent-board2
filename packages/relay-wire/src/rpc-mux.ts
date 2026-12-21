@@ -22,7 +22,7 @@ const controls = new Set([
   "chat.queue.send", "chat.queue.resume", "chat.queue.edit", "chat.queue.editLease", "chat.queue.editStatus",
   "chat.queue.move", "chat.queue.remove", "chat.quick.save", "chat.quick.remove", "chat.quick.run",
   "chat.terminal.open", "chat.terminal.input", "chat.terminal.close", "chat.terminal.newChat",
-  "chat.resume.nativeSearch.cancel", "chat.resume.search.configure", "chat.workspace.search.cancel",
+  "chat.resume.nativeSearch.cancel", "chat.resume.search.configure", "chat.readRestriction.configure", "chat.workspace.search.cancel",
   "chat.workspace.save", "chat.workspace.createEntry", "chat.workspace.stage", "chat.workspace.commit",
   "chat.workspace.push", "chat.workspace.switchBranch", "chat.workspace.pr.ask", "chat.workspace.pr.fileViewed",
   "chat.workspace.pr.discussion", "chat.workspace.pr.lineComment",

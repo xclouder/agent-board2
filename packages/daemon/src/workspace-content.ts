@@ -2,11 +2,10 @@
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, readlink, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { Results, WorkspaceText } from "@agentboard2/protocol";
+import { workspaceFileLimit, workspaceSizeError, type Results, type WorkspaceText } from "@agentboard2/protocol";
 import { withWindowsWorkspaceHandles } from "../windows-workspace-handles.cjs";
 import { inspectionPath } from "./workspace-inspection.js";
 
-const textLimit = 100_000;
 const images = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" } as const;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const writes = new Map<string, Promise<unknown>>();
@@ -64,12 +63,12 @@ async function canonicalFile(cwd: string, path: string) {
   return canonical;
 }
 
-async function read(path: string, limit: number) {
+async function read(path: string, action: "预览" | "编辑" = "预览") {
   const fd = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const info = await fd.stat();
     if (!info.isFile()) throw new Error("此路径不是普通文件");
-    if (info.size > limit) throw new Error("文件超过预览大小限制");
+    if (info.size > workspaceFileLimit) throw new Error(workspaceSizeError(info.size, action));
     const buffer = Buffer.alloc(info.size + 1);
     let length = 0;
     while (length < buffer.length) {
@@ -96,7 +95,7 @@ function textFile(path: string, data: Buffer): WorkspaceText {
 export async function openWorkspaceFile(cwd: string, path: string): Promise<Results["chat.workspace.open"]> {
   const selected = await canonicalFile(cwd, path);
   const mimeType = images[extname(selected).toLowerCase() as keyof typeof images];
-  const { data } = await read(selected, mimeType ? 2_000_000 : textLimit);
+  const { data } = await read(selected);
   return mimeType ? { kind: "image", name: basename(path), mimeType, data: data.toString("base64") }
     : textFile(selected, data);
 }
@@ -160,7 +159,7 @@ export async function openWorkspaceImage(cwd: string, path: string): Promise<Res
     if ((await lstat(component)).isSymbolicLink()) throw new Error("图片路径不能经过符号链接");
   }
   const canonical = await canonicalFile(cwd, relative(cwd, selected));
-  const { data } = await read(canonical, 2_000_000);
+  const { data } = await read(canonical);
   const valid = mimeType === "image/png" ? data.subarray(0, 8).toString("hex") === "89504e470d0a1a0a"
     : mimeType === "image/jpeg" ? data.subarray(0, 3).toString("hex") === "ffd8ff"
       : mimeType === "image/gif" ? /^GIF8[79]a$/u.test(data.subarray(0, 6).toString("latin1"))
@@ -178,7 +177,7 @@ function encodeDraft(draft: string, original: WorkspaceText, bytes: Buffer): Buf
   const bom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? "\uFEFF" : "";
   const result = Buffer.from(bom + draft.replace(/\r\n?|\n/gu, ending), "utf8");
   if (result.includes(0)) throw new Error("文本不能包含空字符");
-  if (result.length > textLimit) throw new Error("文件超过 100 KB 编辑限制");
+  if (result.length > workspaceFileLimit) throw new Error(workspaceSizeError(result.length, "编辑"));
   return result;
 }
 
@@ -186,7 +185,7 @@ export async function saveWorkspaceFile(cwd: string, path: string, revision: str
   const selected = await canonicalFile(cwd, path);
   const job = (writes.get(selected) ?? Promise.resolve()).catch(() => {}).then(async (): Promise<Results["chat.workspace.save"]> => {
     if (await canonicalFile(cwd, path) !== selected) throw new Error("文件位置已变化，请重新打开");
-    const { data, mode } = await read(selected, textLimit);
+    const { data, mode } = await read(selected, "编辑");
     const original = textFile(selected, data);
     if (original.revision !== revision) return { outcome: "conflict", file: original };
     const next = encodeDraft(draft, original, data);
@@ -201,7 +200,7 @@ export async function saveWorkspaceFile(cwd: string, path: string, revision: str
         await fd.sync();
       } finally { await fd.close(); }
       if (await canonicalFile(cwd, path) !== selected) throw new Error("文件位置已变化，请重新打开");
-      const current = textFile(selected, (await read(selected, textLimit)).data);
+      const current = textFile(selected, (await read(selected, "编辑")).data);
       if (current.revision !== revision) return { outcome: "conflict", file: current };
       await rename(temp, selected);
       return { outcome: "saved", file: textFile(selected, next) };

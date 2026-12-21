@@ -1,10 +1,10 @@
 import { cachedLibrary, loadLibrary } from "./libraryCache";
 import { Definitions, ModeTabs, TaskPreview, resolveMembers, type Mode } from "./TaskPreview";
-import {organizationVersions} from "@agentboard2/protocol";
+import { SettingMenu } from "./ProviderSettings";
 import { canManageTeams, TeamNavigation } from "./teamNavigation";
 import { useContext, useEffect, useRef, useState } from "react";
 import { useWindowDimensions, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
-import { effortChoice, internalTaskProjectId, type ChatAttachment, type Params, type Project, type Results, type Task } from "@agentboard2/protocol";
+import { effortChoice, internalTaskProjectId, organizationVersions, type ChatAttachment, type Params, type Project, type Results, type Role, type Task, type TaskExecution } from "@agentboard2/protocol";
 import { TaskAttachments, TaskInput, useTaskAttachments } from "./TaskAttachments";
 import type { Machine } from "./useFleet";
 import { boardMachines } from "./boardMachines";
@@ -41,11 +41,15 @@ export function preferredProvider(machine: Machine) {
     available.find((provider) => provider.detection?.installed) ?? available[0];
 }
 
-export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, onEdit?: () => void) {
+export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, onEdit?: () => void, role?: Role) {
   const providers = machine?.snapshot?.providers.filter(canChat) ?? [];
   const [provider, setProvider] = useState(task?.providerId ?? task?.execution?.providerId);
-  const activeProvider = providers.find(({ id }) => id === provider) ?? (machine && preferredProvider(machine));
-  const providerId = activeProvider?.id;
+  const lockedProvider = role?.providerId ?? (task?.roleLabel ? task.providerId : undefined);
+  const activeProvider = lockedProvider ? providers.find(p => p.id === lockedProvider)
+    : providers.find(({ id }) => id === provider) ?? (machine && preferredProvider(machine));
+  const providerId = lockedProvider ?? activeProvider?.id;
+  const [roleModel, setRoleModel] = useState<string>();
+  useEffect(() => { setRoleModel(undefined); }, [machine?.key, role?.id, lockedProvider]);
   const providerSignature = providerModelSignature(activeProvider);
   const [model, setModel] = useState(task?.selectedOptions?.model ?? task?.execution?.model ?? undefined);
   const [effort, setEffort] = useState(task?.selectedOptions?.effort ?? task?.execution?.effort ?? undefined);
@@ -91,7 +95,46 @@ export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, o
     ).finally(() => { if (requestId.current === seq) setRefreshing(false); });
   }
 
+  function reset() {
+    setProvider(undefined);
+    setCatalog(undefined);
+    changeModel();
+  }
+
   const choices = catalog?.choices ?? [];
+  if (lockedProvider) {
+    const defaults = role ?? task?.roleDefaults ?? task?.selectedOptions;
+    const saved = role ? undefined : task?.execution?.options;
+    const inherited = defaults?.model ? { model: defaults.model, effort: defaults.effort } : undefined;
+    // Undefined keeps the saved choice. An empty selection restores the locked role's defaults.
+    const modelId = roleModel ?? saved?.model ?? "";
+    const override = modelId && modelId !== defaults?.model ? { model: modelId } : undefined;
+    const options: TaskExecution["options"] = roleModel === undefined && saved ? saved : override ?? inherited;
+    const defaultLabel = ["角色默认", defaults?.model || "执行器默认模型", defaults?.model && defaults.effort].filter(Boolean).join(" · ");
+    const label = override ? choices.find(item => item.id === modelId)?.label ?? modelId : defaultLabel;
+    const canChoose = machine?.snapshot?.capabilities?.roleTaskOptions && !task?.teamId;
+    const choose = (id: string) => { onEdit?.(); setRoleModel(id); };
+    const fields = <>
+      {task?.roleLabel && <Text style={style.choiceLabel}>角色 · {task.roleLabel} · {lockedProvider}</Text>}
+      {!canChoose ? <Text style={style.hint}>{label}{!task?.teamId && "（升级主机后可选择本次模型）"}</Text> :
+        <>
+          <View style={[style.row, { flexWrap: "wrap", justifyContent: "flex-start" }]}>
+            <Text style={[style.choiceLabel, { width: 66 }]}>本次模型</Text>
+            <SettingMenu label="本次模型" align="start" value={label}
+              options={[{ id: "", label: defaultLabel }, ...choices.filter(c => c.id !== defaults?.model)]}
+              onSelect={choose} />
+            <Button kind="ghost" label="刷新模型列表" disabled={refreshing || (!catalog && !error)} onPress={refreshModels}>
+              {refreshing || (!catalog && !error) ? "加载中…" : "刷新"}
+            </Button>
+          </View>
+          {error && <ErrorText error={error} />}
+          {!choices.length && (catalog || error) && <Field label="模型 ID（可选）" placeholder="留空沿用角色默认模型"
+            value={roleModel ?? override?.model ?? ""} onChange={id => choose(id.trim())} />}
+        </>}
+    </>;
+    return { fields, execution: { providerId: lockedProvider, options }, reset,
+      roleOverride: role && override ? { providerId: lockedProvider, options: override } : undefined };
+  }
   const selected = choices.find(({ id }) => id === model)?.id ??
     choices.find(({ id }) => id === (catalog?.current ?? catalog?.defaultModel))?.id ?? choices[0]?.id;
   const settings = selected ? catalog?.settings?.[selected] : undefined;
@@ -147,11 +190,6 @@ export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, o
         </View>}
       </>}
   </>;
-  function reset() {
-    setProvider(undefined);
-    setCatalog(undefined);
-    changeModel();
-  }
   return { execution, fields, reset };
 }
 
@@ -212,7 +250,8 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
   const [edited, setEdited] = useState(false);
   const [confirmExit, setConfirmExit] = useState(false);
   const markEdited = () => setEdited(true);
-  const { fields, execution, reset } = useTaskExecution(fleet, configured ? machine : undefined, draft, markEdited);
+  const role = mode === "role" ? catalog?.roles.find(r => r.id === choice) : undefined;
+  const { fields, execution, reset, roleOverride } = useTaskExecution(fleet, configured ? machine : undefined, draft, markEdited, role);
   const files = useTaskAttachments(fleet.connectedClient(key), draft);
   const [reading, setReading] = useState(false);
   const [fileError, setFileError] = useState<string>();
@@ -284,7 +323,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
     if (custom && draft?.draftAttachmentCount) throw new Error("请先移除附件并保存待办，再使用角色或团队");
     if (custom && !availableTeams) throw new Error("团队管理权限已关闭，请重新选择执行方式");
     if (custom && (!selectedProject || path.trim() || files.items.length)) throw new Error("角色和团队任务请选择主机上的项目，使用项目目录和纯文本描述");
-    if (custom && (!catalog || (mode==="role" ? !catalog.roles.some(r=>r.id===choice) : choice && !roster)))
+    if (custom && (!catalog || (mode==="role" ? !role : choice && !roster)))
       throw new Error("配置不可用，请重新选择");
     if (mode==="team" && start && roster && catalog) {
       const team=await fleet.clientFor(key).call("team.start",{
@@ -303,7 +342,10 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
     const client = fleet.clientFor(key);
     const supported = machine.snapshot?.capabilities?.taskSettings;
     const description = body.trim() || "请查看附件";
-    const task = custom ? await client.call("team.roleTask",{todo,projectId:selectedProject!.id,roleId:choice,title,description,orgVersions:organizationVersions(catalog)})
+    const task = custom ? await client.call("team.roleTask", {
+      todo, projectId: selectedProject!.id, roleId: choice, title, description,
+      execution: roleOverride, orgVersions: organizationVersions(catalog),
+    })
       : draft ? await client.call("task.update", {
       taskId: draft.id, title, description, attachments: files.changes, projectId: selectedProject?.id ?? null,
       cwd: path.trim() || null, execution: configured ? execution : undefined,
@@ -370,10 +412,10 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
 
   const previewing=kind==="task" && expanded && availableTeams;
   const split=previewing && width>=940;
-  const preview=previewing && <TaskPreview db={catalog} mode={mode} value={choice}
+  const preview=previewing && <TaskPreview db={catalog} mode={mode} value={choice} roleFields={role && fields}
     agent={[execution?.providerId??"自动",execution?.options?.model||"默认模型",execution?.options?.effort].filter(Boolean).join(" · ")}
     project={path||selectedProject?.path||""}/>;
-  const invalidChoice = custom && (!catalog || (mode==="role" ? !catalog.roles.some(r=>r.id===choice) : !!choice && !roster));
+  const invalidChoice = custom && (!catalog || (mode==="role" ? !role : !!choice && !roster));
   return <Dialog title={previewing?"执行设置":labels[kind]} close={requestClose}
     keyboardClose={kind === "task" && !draft ? () => { if (!busy && !reading) setConfirmExit(true); } : undefined}
     maxWidth={split ? 1100 : kind === "task" ? expanded ? 720 : 600 : undefined}>

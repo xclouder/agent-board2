@@ -546,7 +546,7 @@ export function ChatMessage({ entry, highlighted, searchMatch, searchQuery, reve
         {showSource && <Text style={styles.subtle}><ChatFindText enabled>{row.title}</ChatFindText></Text>}
         {row.text && (row.kind === "tool" ? <DesktopChatToolOutput text={row.text} failed={false} searchMatch={revealSearchMatch}
           totalBytes={row.toolOutputBytes} running={runningTool} />
-          : <ChatMarkdown text={row.text} openFile={openFile} nativeChat={nativeChat} />)}
+          : <ChatMarkdown text={row.text} openFile={openFile} fontSize={fontSize} nativeChat={nativeChat} />)}
       </View>);
     }
     if (insideToolRun && (row.kind === "tool" || row.kind === "file")) {
@@ -606,7 +606,7 @@ export function ChatMessage({ entry, highlighted, searchMatch, searchQuery, reve
         {expanded && visibleCommand && <DesktopChatToolOutput text={visibleCommand} failed={false} command />}
         {searchMatch && !indexedTitle && <Text style={styles.subtle}><ChatFindText enabled>{row.title}</ChatFindText></Text>}
         {expanded && row.text && (row.kind === "file" && !findFileEdits
-          ? <ChatMarkdown text={row.text} openFile={openFile} nativeChat={nativeChat} />
+          ? <ChatMarkdown text={row.text} openFile={openFile} fontSize={fontSize} nativeChat={nativeChat} />
           : <DesktopChatToolOutput text={row.text} failed={failed} searchMatch={revealSearchMatch}
             totalBytes={row.toolOutputBytes} running={runningTool} />)}
         {expanded && !row.text && pendingFiles?.length ? <div aria-label="计划变更的文件"
@@ -661,13 +661,13 @@ export function ChatMessage({ entry, highlighted, searchMatch, searchQuery, reve
           <ChatFindText enabled={desktopTranscript}><Text style={styles.link}>{path}</Text></ChatFindText></Pressable>)}
         {row.plan && (!desktopTranscript || acceptedChatPlan(entry)) ? <ChatPlanSteps plan={row.plan} searchable={desktopTranscript} /> : row.text ? desktopTranscript && row.toolType === "command" ? <AndroidChatCode text={row.text} language="命令输出" desktop
           fontSize={fontSize ?? 14} streaming={runningTool === true} blockKey={`${nativeChat?.key ?? entry.id}:output`}
-          wrapChoices={nativeChat?.wrapChoices} /> : <ChatMarkdown text={row.text} openFile={openFile} nativeChat={nativeChat} /> :
+          wrapChoices={nativeChat?.wrapChoices} /> : <ChatMarkdown text={row.text} openFile={openFile} fontSize={fontSize} nativeChat={nativeChat} /> :
           !fileEdits && !row.paths?.length && <Text style={styles.subtle}>暂无详细输出</Text>}
       </>}
     </View>);
   }
   const images = entry.attachments?.filter((attachment): attachment is ChatImage => attachment.kind === "image") ?? [];
-  const foldedHeight = desktopTranscript ? 176 : ((fontSize ?? 17) + 8) * 8;
+  const foldedHeight = ((fontSize ?? (desktopTranscript ? 14 : 17)) + 8) * 8;
   const folds = mayFold && (desktopTranscript ? proseHeight > foldedHeight : proseHeight >= foldedHeight - 1);
   const timestamp = new Date(entry.at);
   const time = timestamp.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });

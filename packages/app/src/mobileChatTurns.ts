@@ -112,7 +112,13 @@ export function isDesktopToolWork(item: Message["timeline"]) {
 }
 
 export function isRunningChatTool(item: Message["timeline"]) {
-  return item?.kind === "tool" && /^(?:inprogress|running|started|pending)$/iu.test(item.status ?? "");
+  return item?.kind === "tool" && /^(?:in_?progress|running|started|pending)$/iu.test(item.status ?? "");
+}
+
+export function runningChatCommands(rows: readonly Message[]) {
+  return rows.flatMap(({ id, at, timeline }) =>
+    timeline?.toolType === "command" && isRunningChatTool(timeline) && timeline.exitCode === undefined
+      ? [{ id, startedAt: Date.parse(at), title: timeline.title.trim() || "命令详情暂不可用" }] : []);
 }
 
 export function findMobileChatRow(rows: readonly MobileChatRow[], id: string, query?: string) {

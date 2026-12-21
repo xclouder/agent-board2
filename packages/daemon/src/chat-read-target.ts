@@ -26,9 +26,8 @@ function assistantFiles(message: Message) {
   return files;
 }
 
-// Only read operations use this exception. Never grant a directory, sibling,
-// write access or a path inferred from a user message or a tool's output.
-export async function chatReadTarget(cwd: string, path: string, createdAt: string, messages: readonly Message[]) {
+// External paths grant read access to one ordinary file only.
+export async function chatReadTarget(cwd: string, path: string, createdAt: string, messages: readonly Message[], restricted: boolean) {
   if (!isAbsolute(path)) return { cwd, path };
   const denied = () => new Error("只能读取工作区或当前会话中 Agent 提供的文件");
   if (/^[/\\]{2}/u.test(path) || path.includes("\0") || path.split(/[/\\]/u).includes("..")) throw denied();
@@ -41,11 +40,11 @@ export async function chatReadTarget(cwd: string, path: string, createdAt: strin
   if (components.some(part => part.startsWith(".") || /[:\x00-\x1f]/u.test(part) ||
       /^(?:credentials?|auth|secrets?|tokens?|id_rsa|id_ed25519)(?:\.|$)/iu.test(part)) ||
       /\.(?:pem|key|p12|pfx|kdbx|jks|keystore)$/iu.test(target)) throw denied();
-  if (!messages.findLast(message => message.role === "assistant" && !message.timeline && !message.pending &&
+  if (restricted && !messages.findLast(message => message.role === "assistant" && !message.timeline && !message.pending &&
       assistantFiles(message).has(target))) throw denied();
 
   const info = await lstat(target);
   if (!info.isFile() || info.nlink !== 1 || relative(target, await realpath(target)) !== "") throw denied();
-  if (Math.max(info.mtimeMs, info.birthtimeMs) < Date.parse(createdAt) - 2000) throw denied();
+  if (restricted && Math.max(info.mtimeMs, info.birthtimeMs) < Date.parse(createdAt) - 2000) throw denied();
   return { cwd: dirname(target), path: basename(target) };
 }

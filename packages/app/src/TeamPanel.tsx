@@ -224,7 +224,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
       <View style={{ flex: 1 }} />
       {!stage && !!teams.length && <Button onPress={() => browse(!overview)}>{overview ? "返回团队" : "团队控制台"}</Button>}
       {!stage && !!teams.length && <SettingMenu label="团队记录" value={creating ? "团队记录" : team.goal.slice(0, 22)}
-        options={teams.map(t => ({ id: t.id, label: (t.staged ? "待审批" : labels[t.status]) + " · " + t.goal.slice(0, 36) }))}
+        options={teams.map(t => ({ id: t.id, label: (t.staged ? "待审批" : t.manuallyCompleted ? "手动完成" : labels[t.status]) + " · " + t.goal.slice(0, 36) }))}
         disabled={busy} onSelect={id => { setTodo(undefined); select(id); setDraft(false); browse(false); setError(undefined); }} />}
       {!creating && <Button kind="primary" disabled={busy} onPress={() => { setDraft(true); browse(false); setError(undefined); }}>新建团队</Button>}
     </View>
@@ -239,7 +239,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
           .map(({ t, project }) => <View key={t.id} style={s.row}>
             <View style={{ flex: 1 }}>
               <Text numberOfLines={2} style={s.body}>{t.taskTitle || t.goal}</Text>
-              <Text style={s.hint}>{project} · {t.name || "临时团队"} · {t.staged ? "待审批" : labels[t.status]} · {t.members.filter(m => m.submitted).length}/{t.members.filter(m => !m.removed).length}
+              <Text style={s.hint}>{project} · {t.name || "临时团队"} · {t.staged ? "待审批" : t.manuallyCompleted ? "手动完成" : labels[t.status]} · {t.members.filter(m => m.submitted).length}/{t.members.filter(m => !m.removed).length}
                 {t.createdAt ? " · " + new Date(t.createdAt).toLocaleString() : ""}</Text>
             </View>
             <Button onPress={() => { setTodo(undefined); select(t.id); setDraft(false); browse(false); }}>查看团队</Button>

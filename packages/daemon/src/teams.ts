@@ -108,7 +108,7 @@ export class Teams {
       const tasks = rows.flatMap(r => r ? [r.task] : []);
       const done = nodes.filter(n => this.result(n)).length;
       const last = tasks.find(task => task.id === nodes.at(-1)?.taskId);
-      const issue = t.staged ? "待批准" : t.status === "paused" ? "调度已暂停" :
+      const issue = t.status === "completed" ? undefined : t.staged ? "待批准" : t.status === "paused" ? "调度已暂停" :
         tasks.some(task => task.permission) ? "等待授权" :
         nodes.some((n,i) => n.error || n.taskId && !rows[i] || n.released && n.pool) || tasks.some(task => task.error) ? "需要处理" :
         tasks.some(task => task.stage === "running" && !task.active) ? "等待继续" : undefined;
@@ -328,10 +328,10 @@ export class Teams {
     const last = team.members.length - 1;
     const closed = team.status === "cancelled" || team.status === "completed";
     if (revision !== undefined && revision !== (team.revision ?? 0)) throw new Error("团队已更新，请刷新后重试");
-    if (team.staged && ["resume", "pause", "halt", "message", "retry"].includes(action)) throw new Error("请先批准团队计划");
+    if (team.staged && ["resume", "pause", "halt", "message", "retry", "complete"].includes(action)) throw new Error("请先批准团队计划");
     if (team.archived && action !== "restore") throw new Error("归档团队只读");
     if (closed && !["archive", "restore"].includes(action)) throw new Error("团队已结束");
-    if (team.frozen && !["archive", "resume", "cancel", "dismiss"].includes(action)) throw new Error("请先显式恢复团队");
+    if (team.frozen && !["archive", "resume", "cancel", "complete", "dismiss"].includes(action)) throw new Error("请先显式恢复团队");
     const stop: string[] = [];
     if (action === "retry" && node && entry && !node.failedReply && entry.task.stage === "running" && !node.error) {
       if (team.status !== "running" || entry.task.active || entry.queued?.length || (node.write && this.writerBusy(team.projectId)))
@@ -358,13 +358,16 @@ export class Teams {
         delete t.notes;
         for (const n of t.members) { delete n.tokens; delete n.evidence; delete n.submitted; }
         logEvent(t, "移出归档");
-      } else if (["pause", "resume", "cancel", "archive", "halt"].includes(action)) {
+      } else if (["pause", "resume", "cancel", "complete", "archive", "halt"].includes(action)) {
         if (action === "resume" && t.frozen && !text) throw new Error("请填写恢复原因");
-        if (!closed) t.status = action === "resume" ? "running" : action === "cancel" || action === "archive" ? "cancelled" : "paused";
+        if (action === "complete") {
+          t.status = "completed";
+          t.manuallyCompleted = true;
+        } else if (!closed) t.status = action === "resume" ? "running" : action === "cancel" || action === "archive" ? "cancelled" : "paused";
         t.frozen = action === "halt";
         delete t.pendingDecision;
         if (action === "archive") Object.assign(t, this.view(t), { archived: true });
-        if (["halt", "cancel", "archive"].includes(action) && !closed) {
+        if (["halt", "cancel", "complete", "archive"].includes(action) && !closed) {
           if (t.captainTaskId) stop.push(t.captainTaskId);
           if (t.staged) t.staged = false;
           for (const n of t.members) {
@@ -372,7 +375,7 @@ export class Teams {
             if (current && current.task.active) stop.push(current.task.id);
           }
         }
-        logEvent(t, ({ pause: "暂停调度", resume: "恢复调度", cancel: "终止团队", archive: "归档团队", halt: "停止全队" } as Record<string,string>)[action] + (text ? " · " + text : ""));
+        logEvent(t, ({ pause: "暂停调度", resume: "恢复调度", cancel: "终止团队", complete: "手动完成团队任务（未验收）", archive: "归档团队", halt: "停止全队" } as Record<string,string>)[action] + (text ? " · " + text : ""));
       } else if (action === "release") {
         if (!m || index === last || m.removed || m.released || summary.taskId) throw new Error("无法移除该成员");
         const role = m.role;

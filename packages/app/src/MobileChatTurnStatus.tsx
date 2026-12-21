@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Animated, Easing, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle } from "react-native-svg";
 import { ComposerIcon } from "./ComposerIcons";
-import { chatDuration, isDesktopChatWorkRun, isRunningChatTool, type DesktopChatWorkRun, type MobileChatMessage, type MobileChatTurn } from "./mobileChatTurns";
+import { chatDuration, isDesktopChatWorkRun, isRunningChatTool, type DesktopChatWorkRun, type MobileChatMessage,
+  type MobileChatTurn, type runningChatCommands } from "./mobileChatTurns";
 import { palette } from "./ui";
 
 // Match the rotating arc in react-native-web's ActivityIndicator.
@@ -25,16 +26,48 @@ export function AndroidWorkingSpinner() {
   </Animated.View>;
 }
 
-export function ChatWorkingLine({ command, editing, planning, compacting, stopping, desktop, maxWidth }: {
-  command: boolean; editing?: boolean; planning?: boolean; compacting?: boolean; stopping?: boolean; desktop?: boolean; maxWidth?: number;
+type RunningCommands = ReturnType<typeof runningChatCommands>;
+
+function CommandList({ commands }: { commands: RunningCommands }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <View style={styles.commands}>{commands.map(command =>
+    <CommandLine key={command.id} command={command} now={now} />)}</View>;
+}
+
+function CommandLine({ command, now }: { command: RunningCommands[number]; now: number }) {
+  const [open, setOpen] = useState(false);
+  const elapsed = Math.max(0, Math.floor((now - command.startedAt) / 1000));
+  return <View>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
+      onPress={() => setOpen(!open)} style={styles.commandRow}>
+      <ComposerIcon name="command" size={15} />
+      <Text numberOfLines={1} style={styles.preview}>{command.title.replace(/\s+/gu, " ")}</Text>
+      {Number.isFinite(elapsed) && <Text style={styles.label}>{chatDuration(elapsed)}</Text>}
+      <View style={{ transform: [{ rotate: open ? "0deg" : "-90deg" }] }}>
+        <ComposerIcon name="chevron" size={14} />
+      </View>
+    </Pressable>
+    {open && <Text selectable style={styles.fullCommand}>{command.title}</Text>}
+  </View>;
+}
+
+export function ChatWorkingLine({ commands, editing, planning, compacting, stopping, desktop, maxWidth }: {
+  commands: RunningCommands; editing?: boolean; planning?: boolean; compacting?: boolean; stopping?: boolean; desktop?: boolean; maxWidth?: number;
 }) {
-  const activity = stopping ? "正在停止…" : compacting ? "正在压缩对话上下文" : planning ? "正在更新计划" : command ? "正在运行命令"
+  const activity = stopping ? "正在停止…" : compacting ? "正在压缩对话上下文" : planning ? "正在更新计划" : commands.length ? `正在运行 ${commands.length} 条命令`
     : editing ? "正在编辑文件" : "处理中…";
-  return <View style={[styles.working, desktop && styles.desktopWorking, desktop && { maxWidth }]}
-    role={desktop ? "status" : undefined} accessibilityLiveRegion="polite">
-    {Platform.OS === "android" ? <AndroidWorkingSpinner />
-      : <ActivityIndicator size={desktop ? 16 : "small"} color={desktop ? palette.muted : "#696969"} />}
-    <Text style={styles.label}>{activity}</Text>
+  return <View style={desktop && { maxWidth, width: "100%", alignSelf: "center" }}>
+    <View style={[styles.working, desktop && styles.desktopWorking]}
+      role={desktop ? "status" : undefined} accessibilityLiveRegion="polite">
+      {Platform.OS === "android" ? <AndroidWorkingSpinner />
+        : <ActivityIndicator size={desktop ? 16 : "small"} color={desktop ? palette.muted : "#696969"} />}
+      <Text style={styles.label}>{activity}</Text>
+    </View>
+    {commands.length > 0 && <CommandList commands={commands} />}
   </View>;
 }
 
@@ -117,6 +150,10 @@ function ToolRun({ run, working, renderEntry, highlight, searchMatch }: {
 }
 
 const styles = StyleSheet.create({
+  commands: { paddingHorizontal: 5, paddingBottom: 6 },
+  commandRow: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: Platform.OS === "web" ? 28 : 40 },
+  preview: { flex: 1, minWidth: 0, fontFamily: "monospace", fontSize: 12, color: palette.ink },
+  fullCommand: { padding: 8, fontFamily: "monospace", fontSize: 12, lineHeight: 18, color: palette.ink, backgroundColor: "#f5f5f5", borderRadius: 6 },
   working: { minHeight: 40, flexDirection: "row", alignItems: "center", paddingHorizontal: 4, gap: Platform.OS === "android" ? 6 : 11 },
   desktopWorking: { minHeight: 24, width: "100%", alignSelf: "center", gap: 6, paddingHorizontal: 5 },
   bar: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 32, marginHorizontal: -16,

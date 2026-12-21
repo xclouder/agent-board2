@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { Catalog, Role, Roster } from "@agentboard2/protocol";
 import { ComposerIcon } from "./ComposerIcons";
@@ -64,10 +64,11 @@ function line(name:string, text:string) {
   return <View style={[s.row,{alignItems:"flex-start"}]}><Text style={[s.hint,{width:66}]}>{name}</Text>
     <Text selectable style={[s.body,{flex:1}]}>{text}</Text></View>;
 }
-function roleInfo(r: Role) {
+function roleInfo(r: Role, fields?: ReactNode) {
   const tools=r.servers.map(v=>v.alias+" ("+(v.tools.join("、")||"已授权工具")+")").join("、");
   return <View key={r.id} style={s.stack}>
-    {line("执行器",[r.providerId,r.model||"默认模型",r.effort].filter(Boolean).join(" · "))}
+    {line("执行器",fields ? r.providerId : [r.providerId,r.model||"默认模型",r.effort].filter(Boolean).join(" · "))}
+    {fields}
     {line("审批",r.manual?"手动审批":"沿用主机审批")}
     {!!r.persona && line("职责",r.persona)}
     {line("技能",r.skills.map(v=>v.name+(v.invocation==="verify"?"（验收命令 "+v.check+"）":"")).join("、")||"无")}
@@ -75,8 +76,8 @@ function roleInfo(r: Role) {
   </View>;
 }
 
-export function TaskPreview({db,mode,value,agent,project}:{
-  db?:Catalog;mode:Mode;value:string;agent:string;project:string;
+export function TaskPreview({db,mode,value,agent,project,roleFields}:{
+  db?:Catalog;mode:Mode;value:string;agent:string;project:string;roleFields?:ReactNode;
 }) {
   const role=mode==="role"?db?.roles.find(r=>r.id===value):undefined;
   const team=mode==="team"?db?.rosters.find(t=>t.id===value):undefined;
@@ -90,7 +91,7 @@ export function TaskPreview({db,mode,value,agent,project}:{
       <>
         <View style={s.row}><Text style={[s.bold,{flex:1}]}>{item.name}</Text><Text style={s.tag}>{origin(db,item.id)}</Text></View>
         {ref && <Text style={s.hint}>@{ref.scope} · {ref.commit?.slice(0,8)} · 只读</Text>}
-        {role && roleInfo(role)}
+        {role && roleInfo(role,roleFields)}
         {team && <>
           <Text style={s.hint}>{members.length} 项分工　·　并行上限 {team.maxParallel}　·　最多修复 {team.maxRepairs} 次</Text>
           <TeamGraph key={team.id} compact members={[...members,{...team.captain,title:"负责人汇总",write:false,needs:members.map((_,i)=>i),instruction:"核对成员交付并汇总结果。"}]}/>

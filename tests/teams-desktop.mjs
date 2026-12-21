@@ -105,8 +105,7 @@ try {
   await button("Skills").click();
   await page.getByText(/包大小.*预计新增/u).first().waitFor();
   await button("查看版本与引用").click();
-  await button("批准引用").click();
-  await button("重新获取").waitFor();
+  await button("重新同步").waitFor();
   await shot("skills");
   await button("角色").click();
   await button("＋ 新建角色").click();
@@ -170,9 +169,22 @@ try {
   await button("客户端开发 · 个人").click();
   await page.getByRole("heading",{name:"角色预览"}).waitFor();
   await page.getByText("@android/trace-review",{exact:true}).first().waitFor();
+  await page.getByRole("button", { name: "刷新模型列表", disabled: false }).waitFor();
+  await button("本次模型").click();
+  await menu("Fixture alternate").click();
   await shot("create-role-task");
   await button("保存修改").click();
   await button("首帧时间核对").waitFor();
+  const savedRole = (await client.call("board.get", {})).tasks.find(t => t.title === "首帧时间核对");
+  assert.equal(savedRole.execution.options.model, "fixture-alternate");
+  await button("首帧时间核对").click();
+  assert.match(await button("本次模型").innerText(), /Fixture alternate/u);
+  await button("本次模型").click();
+  await menu("角色默认 · 执行器默认模型").click();
+  await button("启动任务").click();
+  await page.getByText(/fixture session .*客户端开发/u).first().waitFor();
+  assert.equal((await client.call("task.get", { taskId: savedRole.id })).task.selectedOptions?.model, undefined);
+  await button("全局看板").click();
   await shot("objectives");
   const active = (await client.call("team.list",{})).find(t=>t.goal==="分析首页启动卡顿");
   assert.ok(active?.rosterId);
@@ -229,7 +241,7 @@ try {
   assert.equal(db.rosters[0].members[0].roleId,db.roles[0].id);
   assert.equal(db.sources.length,0);
   await button("角色").click();
-  await page.getByText(/缺少已批准的能力 @android/u).waitFor();
+  await page.getByText(/缺少能力 @android/u).waitFor();
   await shot("shared-role");
   await admin.call("team.start",{goal:"Submit 远端团队测试",projectId:remoteProject.id,captain:{providerId:"codex"},
     members:[{title:"远端验证",instruction:"核对",providerId:"codex",write:false,needs:[]}]});

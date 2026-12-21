@@ -591,6 +591,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             }
             return;
           }
+          if (method === "chat.readRestriction.configure") {
+            if (protectedRelay) throw new Error("请在会话所在主机上设置文件读取限制");
+            const { enabled } = requests[method].parse(params);
+            send({ id, result: board.configureChatReadRestriction(enabled) });
+            return;
+          }
           if (method === "chat.resume.search.configure") {
             if (protectedRelay) throw new Error("请在运行 daemon 的电脑上设置会话全文搜索");
             const { enabled } = requests[method].parse(params);

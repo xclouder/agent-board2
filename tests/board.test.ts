@@ -153,6 +153,25 @@ test("teams deliver a direct note once to a waiting parallel member", async () =
   expect(messages.filter(m => m.role === "user" && m.text.includes("test note"))).toHaveLength(1);
 }, 20000);
 
+test("manually completing a stopped team keeps its card without accepting unfinished work", async () => {
+  const server = await start({ home: scratch() });
+  const client = await connect(server.connection.direct);
+  const project = await client.call("project.add", { path: scratch() });
+  const providerId = "codex";
+  await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  const { id } = await client.call("team.start", { projectId: project.id, goal: "Stop early", captain: { providerId },
+    members: [{ providerId, title: "Inspect", instruction: "Inspect files", write: false, needs: [] }] });
+  await expect.poll(async () => (await client.call("team.list", {}))[0].members[0].taskId).toBeTruthy();
+  await client.call("team.control", { id, action: "halt" });
+  const result = await client.call("team.control", { id, action: "complete" });
+  expect(result).toMatchObject({ status: "completed", manuallyCompleted: true, frozen: false });
+  expect(result.members.at(-1)?.taskId).toBeUndefined();
+  const card = (await client.call("board.get", {})).teamTasks?.find(t => t.teamId === id);
+  expect(card).toMatchObject({ stage: "done", active: false, teamMain: { done: 0, total: 2 } });
+  expect(card?.teamMain?.issue).toBeUndefined();
+  await expect(client.call("team.control", { id, action: "resume" })).rejects.toThrow();
+});
+
 test("teams preserve paused dependencies across restart and can resume, retry and cancel", async () => {
   const home = scratch();
   const first = await start({ home });
@@ -880,6 +899,61 @@ test("workspace Git commits the reviewed staged tree and publishes exactly the s
   expect(current).toMatchObject({ total: 1,
     files: [{ path: "renamed note.txt", previousPath: "note.txt", status: "R", added: 0, removed: 0 }] });
 }, 90_000);
+
+test("chat reads outside the workspace are enabled by default and the restriction persists", async () => {
+  const home = scratch();
+  const daemon = await start({ home });
+  const client = await connect(daemon.connection.direct);
+  const root = scratch();
+  const workspace = join(root, "project");
+  mkdirSync(workspace);
+  const path = join(root, "outside.md");
+  writeFileSync(path, "external");
+  const project = await client.call("project.add", { path: workspace });
+  const { id: taskId } = await client.call("chat.create", { projectId: project.id, providerId: "codex" });
+  expect((await client.call("board.get", {})).chatReadRestricted).toBe(false);
+  await expect(client.call("chat.workspace.open", { taskId, path })).resolves.toMatchObject({ text: "external" });
+  await client.call("chat.readRestriction.configure", { enabled: true });
+  await expect(client.call("chat.workspace.open", { taskId, path })).rejects.toThrow("Agent");
+  client.close();
+  await daemon.close();
+
+  const reopened = await connect((await start({ home })).connection.direct);
+  expect((await reopened.call("board.get", {})).chatReadRestricted).toBe(true);
+  await expect(reopened.call("chat.workspace.download", { taskId, path, offset: 0 })).rejects.toThrow("Agent");
+  await reopened.call("chat.readRestriction.configure", { enabled: false });
+  await expect(reopened.call("chat.workspace.open", { taskId, path })).resolves.toMatchObject({ text: "external" });
+});
+
+test("workspace text preview and editing enforce a 2 MB byte limit", async () => {
+  const daemon = await start();
+  const client = await connect(daemon.connection.direct);
+  const root = scratch();
+  const path = "DefaultEngine.ini";
+  const fullPath = join(root, path);
+  writeFileSync(fullPath, "a".repeat(105_108));
+  const project = await client.call("project.add", { path: root });
+  const { id: taskId } = await client.call("chat.create", { projectId: project.id, providerId: "codex" });
+  const input = { taskId, path };
+  const opened = await client.call("chat.workspace.open", input);
+  if (opened.kind !== "text") throw new Error("Expected an editable text file");
+  const text = "a".repeat(2_000_000);
+  const saved = await client.call("chat.workspace.save", { ...input, revision: opened.revision, text });
+  expect(saved.outcome).toBe("saved");
+  for (const method of ["chat.file", "chat.workspace.open"] as const) {
+    const file = await client.call(method, input);
+    expect(file.kind === "text" && file.text === text).toBe(true);
+  }
+  for (const draft of [text + "a", text.slice(2) + "中"]) {
+    await expect(client.call("chat.workspace.save", { ...input, revision: saved.file.revision, text: draft }))
+      .rejects.toThrow("2,000,001 字节，超过编辑上限 2 MB");
+  }
+  expect(readFileSync(fullPath, "utf8") === text).toBe(true);
+  writeFileSync(fullPath, text + "a");
+  for (const method of ["chat.file", "chat.workspace.open"] as const) {
+    await expect(client.call(method, input)).rejects.toThrow("2,000,001 字节，超过预览上限 2 MB");
+  }
+});
 
 test("workspace documents search nested folders and detect conflicting edits without overwriting them", async () => {
   const daemon = await start();
@@ -2748,6 +2822,43 @@ test("supports a separately configured provider module and recovers interrupted 
   expect((await after.call("task.get", { taskId: interrupted.id })).task.error).toContain("中断");
   await after.call("task.message", { taskId: interrupted.id, text: "Submit recovered result" });
   await waitTask(after, interrupted.id, "review");
+});
+
+test("role models default from the lock and can be overridden when saving or launching a task", async () => {
+  const client = await connect((await start()).connection.direct);
+  const project = await client.call("project.add", { path: scratch() });
+  const providerId = "codex";
+  await client.call("provider.set", { providerId, config: {
+    command: process.execPath, args: [fixture, providerId], env: { FIXTURE_TASK_OPTIONS: "1" },
+  } });
+  const defaults = { model: "fixture-model", effort: "high" };
+  const { roles: [role] } = await client.call("team.manage", { revision: 0, change: { op: "role", role: {
+    name: "Reviewer", providerId, ...defaults, persona: "Review", manual: true, skills: [], servers: [], mode: "inherit",
+  } } });
+  const request = { roleId: role.id, projectId: project.id, title: "Review", description: "Check login" };
+  const options = { model: "fixture-alternate", effort: "low" };
+  const execution = { providerId, options };
+  const draft = await client.call("task.create", { description: "idea" });
+  const todo = { id: draft.id, updatedAt: draft.updatedAt };
+  await expect(client.call("team.roleTask", { ...request, todo, execution: { providerId: "other", options } }))
+    .rejects.toThrow("角色执行器");
+  const assigned = await client.call("team.roleTask", { ...request, todo, execution });
+  expect(assigned).toMatchObject({ id: draft.id, roleDefaults: defaults, execution, selectedOptions: options, chatApproval: "manual" });
+  const modelOnly = { providerId, options: { model: options.model } };
+  const created = await client.call("team.roleTask", { ...request, execution: modelOnly });
+  expect(created.execution).toEqual(modelOnly);
+  expect(created.roleDefaults).toEqual(defaults);
+  const inherited = await client.call("team.roleTask", request);
+  expect(inherited.selectedOptions).toEqual(defaults);
+  await expect(client.call("task.start", { taskId: inherited.id, providerId: "other", options })).rejects.toThrow("角色指定");
+  for (const input of [{ taskId: assigned.id }, { taskId: inherited.id, options }]) {
+    await client.call("task.start", input);
+    const result = await waitTask(client, input.taskId, "running");
+    expect(result.task.selectedOptions).toEqual(options);
+    expect(result.messages.some(m => m.text.includes("当前专业角色：Reviewer"))).toBe(true);
+    expect(JSON.parse(readFileSync(join(project.path, ".task-options"), "utf8"))).toMatchObject(options);
+  }
+  expect((await client.call("team.library", {})).roles[0]).toMatchObject(defaults);
 });
 
 test("existing todos adopt roles or become team objectives once, only after validation", async () => {
