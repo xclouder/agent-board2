@@ -2486,6 +2486,31 @@ test.each([
   expect(snapshot.chats).toEqual([]);
 });
 
+test.each([
+  ["boolean", "fast_mode", true, false],
+  ["select", "speed", "fast", "normal"],
+] as const)("maps ACP %s Fast controls for tasks and live changes", async (type, key, on, off) => {
+  const daemon = await start();
+  const client = await connect(daemon.connection.direct);
+  const project = await client.call("project.add", { path: scratch() });
+  const providerId = "codebuddy";
+  await client.call("provider.set", { providerId, config: {
+    command: process.execPath, args: [fixture, providerId], env: { FIXTURE_MODEL_CATALOG: "1", FIXTURE_SPEED: type },
+  } });
+  const catalog = await client.call("provider.models", { providerId });
+  expect(catalog.settings?.["fixture-model"].fast).toBe(true);
+  expect(catalog.settings?.another.fast).toBe(false);
+  const task = await client.call("task.create", { projectId: project.id, description: "Draft",
+    execution: { providerId, options: { model: "fixture-model", speed: "priority" } } });
+  await client.call("task.start", { taskId: task.id });
+  await waitTask(client, task.id, "running");
+  const wire = () => JSON.parse(readFileSync(join(project.path, ".speed-option"), "utf8"));
+  expect(wire()).toEqual([key, on]);
+  const controls = await client.call("chat.option", { taskId: task.id, option: "speed", value: "default" });
+  expect(controls.options).toContainEqual(expect.objectContaining({ id: "speed", current: "default" }));
+  expect(wire()).toEqual([key, off]);
+});
+
 test("caches provider.models until refresh or provider configuration changes, and never caches failures", async () => {
   const daemon = await start();
   const client = await connect(daemon.connection.direct);

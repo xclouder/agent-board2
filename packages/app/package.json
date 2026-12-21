@@ -1,6 +1,6 @@
 {
   "name": "@agentboard2/app",
-  "version": "0.0.26",
+  "version": "0.0.27",
   "private": true,
   "main": "index.js",
   "scripts": {
@@ -10,8 +10,8 @@
   "dependencies": {
     "@a2ui/react": "^0.17.1",
     "@a2ui/web_core": "^0.18.0",
-    "@agentboard2/client": "0.0.26",
-    "@agentboard2/protocol": "0.0.26",
+    "@agentboard2/client": "0.0.27",
+    "@agentboard2/protocol": "0.0.27",
     "@dagrejs/dagre": "1.1.5",
     "@expo/metro-runtime": "~57.0.0",
     "@react-native-async-storage/async-storage": "^2.2.0",

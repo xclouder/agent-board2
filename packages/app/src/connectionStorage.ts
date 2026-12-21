@@ -8,6 +8,7 @@ export interface WorkspaceDownload {
     { action: "cancel" | "open"; id: string }): Promise<void>;
 }
 
+export type ReplyExportFormat = "pdf" | "png" | "html";
 export interface DesktopBridge {
   video?: import("./workspaceVideo").VideoBridge;
   loginStart?(enabled?:boolean):Promise<boolean|null>;
@@ -15,6 +16,7 @@ export interface DesktopBridge {
   localConnection(workspace?:import("@agentboard2/protocol").Params<"workspace.open">): Promise<Connection>;
   pickFolder(): Promise<string | null>;
   writeClipboardText?(text: string): Promise<void>;
+  exportReply?(request: { format: ReplyExportFormat; question: string; answer: string }): Promise<{ path: string; copied: boolean }>;
   openExternal(url: string): Promise<void>;
   openPortPreview?(request: { connection: Extract<Connection,{kind:"relayGroup"}>; taskId: string; url: string }):
     Promise<{ url: string; remotePort: number; localPort: number; created: boolean }>;

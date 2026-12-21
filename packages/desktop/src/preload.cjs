@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld("agentboard2", {
   localConnection: workspace => ipcRenderer.invoke("agentboard2:local",workspace),
   pickFolder: () => ipcRenderer.invoke("agentboard2:folder"),
   writeClipboardText: (text) => ipcRenderer.invoke("agentboard2:clipboard-text", text),
+  exportReply: (request) => ipcRenderer.invoke("agentboard2:export-reply", request),
   openExternal: (url) => ipcRenderer.invoke("agentboard2:external", url),
   openPortPreview: (request) => ipcRenderer.invoke("agentboard2:open-port-preview", request),
   revokePortPreviews: (serverId) => ipcRenderer.invoke("agentboard2:revoke-port-previews", serverId),

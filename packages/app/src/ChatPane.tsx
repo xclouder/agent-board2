@@ -53,7 +53,7 @@ import { copyChatContextText, DesktopChatContextMenu, type ChatContextAction, ty
 import { chatFileRequestPath, chatReadPath, chatWorkspaceFilePath, isHtmlReport, isMarkdownFile, type ChatFileTarget } from "./desktopChatFileLink";
 import { AndroidFileTransfer } from "./AndroidFileTransfer";
 import { HtmlReportPreview } from "./HtmlReportPreview";
-import { desktopBridge } from "./connectionStorage";
+import { desktopBridge, type ReplyExportFormat } from "./connectionStorage";
 import { downloadChatWorkspaceFile } from "./downloadChatWorkspaceFile";
 import { DesktopChatToast } from "./DesktopChatToast";
 import { createChatFileLookup } from "./desktopChatFileLookup";
@@ -172,6 +172,23 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const [openingSideChat, setOpeningSideChat] = useState(false);
   const [error, setError] = useState<string>();
   const [download, setDownload] = useState<{ id: string; name: string }>();
+  const [replyExport, setReplyExport] = useState<{ title: string; detail?: string; busy?: boolean; copied?: boolean }>();
+  useEffect(() => {
+    if (!replyExport?.copied) return;
+    const timer = setTimeout(() => setReplyExport(undefined), 5000);
+    return () => clearTimeout(timer);
+  }, [replyExport]);
+  async function exportReply(format: ReplyExportFormat, content: NonNullable<MobileChatMessage["exportContent"]>) {
+    if (!desktopBridge?.exportReply || replyExport?.busy) return;
+    setDownload(undefined);
+    setReplyExport({ title: `正在导出 ${format.toUpperCase()}…`, busy: true });
+    try {
+      const { path, copied } = await desktopBridge.exportReply({ format, ...content });
+      setReplyExport({ title: copied ? "已导出并复制文件" : "已导出，复制文件失败", detail: path, copied });
+    } catch (error) {
+      setReplyExport({ title: "导出失败", detail: String(error).replace(/^.*Error: /u, "") });
+    }
+  }
   const [caret, setCaret] = useState(0);
   const dictationAnchor = useRef<DictationAnchor>(undefined);
   const inputSelection = useRef<DictationAnchor>(undefined);
@@ -1974,6 +1991,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const findOpens = (id: string, entries: readonly MobileChatMessage[]) =>
     !!desktopFind.revealId && !desktopFind.collapsedDetails?.has(id) && entries.some((entry) => findItemId(entry) === desktopFind.revealId);
   const renderMessage = (entry: MobileChatMessage, insideToolRun?: boolean) => {
+    const { exportContent } = entry;
     const forkReply = entry.nativeTurnId && forkReplies.get(entry.nativeTurnId);
     const messageId = entry.sourceMessageId ?? entry.id;
     const findId = findItemId(entry);
@@ -2012,6 +2030,8 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     phoneLayout={phoneLayout} desktopTranscript={!phoneLayout && !terminalChatShown} fontSize={textSize} reducedMotion={reducedMotion}
     alignDesktopRow={desktopLayout && modern && !terminalChatShown ? alignTranscriptMessage : undefined}
     desktopResponseFooter={entry.desktopResponseFooter}
+    exportReply={exportContent && desktopBridge?.exportReply ? (format) => void exportReply(format, exportContent) : undefined}
+    exporting={replyExport?.busy}
     runningTool={runningTools.some(({ id }) => id === entry.id)}
     nativeChat={!terminalChatShown ? { key: `${key}/${entry.markdownKey ?? entry.id}`,
       wrapChoices: phoneLayout ? phoneNavigation?.codeWrapChoices : desktopCodeWrap, streaming: entry.pending, desktop: !phoneLayout,
@@ -2185,7 +2205,9 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       [data-chat-jump-latest][data-shown="false"] { opacity: 0; translate: -50% 4px; pointer-events: none; }
       @media (prefers-reduced-motion: reduce) { [data-chat-jump-latest] { transition: none; } }
     `}</style>}
-    {desktopLayout && visible && download && saveRemoteFile && <DesktopChatToast icon="download"
+    {desktopLayout && visible && replyExport && <DesktopChatToast icon={replyExport.copied ? "check" : replyExport.busy ? "download" : "warning"}
+      title={replyExport.title} detail={replyExport.detail} closeLabel="关闭导出提示" close={() => setReplyExport(undefined)} />}
+    {desktopLayout && visible && !replyExport && download && saveRemoteFile && <DesktopChatToast icon="download"
       title={`已下载 ${download.name}`} closeLabel="关闭下载提示" close={() => setDownload(undefined)}>
       <Button onPress={() => void act(() => saveRemoteFile({ action: "open", id: download.id }))}>打开</Button>
     </DesktopChatToast>}

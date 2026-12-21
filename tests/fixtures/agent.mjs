@@ -316,6 +316,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       respond(id, { thread: { id: sessionId, turns: [], historyMode: "paginated" } });
       break;
     case "session/set_config_option":
+      if (process.env.FIXTURE_SPEED) {
+        writeFileSync(".speed-option", JSON.stringify([params.configId, params.value]));
+        respond(id, {});
+        break;
+      }
       if (agyCatalog) {
         if (params.configId === "model") { agyModel = params.value; agyLevel = "low"; }
         if (params.configId === "thought_level") agyLevel = params.value;
@@ -335,7 +340,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         sessionId, ...(agyCatalog ? agyOptions() : cursorOptions()),
         ...(process.env.FIXTURE_MODEL_CATALOG === "1" && { configOptions: [
           { id: "engine", name: "Engine", category: "model", type: "select", currentValue: "fixture-model",
-            options: [{ value: "fixture-model", name: "Fixture ACP model" }] },
+            options: [{ value: "fixture-model", name: "Fixture ACP model" }, { value: "another", name: "Other" }] },
+          ...(process.env.FIXTURE_SPEED === "boolean"
+            ? [{ id: "fast_mode", type: "boolean", currentValue: false }]
+            : process.env.FIXTURE_SPEED === "select"
+              ? [{ id: "speed", type: "select", currentValue: "normal", options: [{ value: "normal" }, { value: "fast" }] }]
+              : []),
         ] }),
       });
       break;

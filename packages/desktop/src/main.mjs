@@ -13,6 +13,7 @@ import { desktopUpdates } from "./updates.mjs";
 import { withWorkspaceShellTarget } from "./workspace-shell.mjs";
 import { workspaceDownloadHandler } from "./workspace-download.mjs";
 import { previewReport } from "./html-report.mjs";
+import { exportReply } from "./reply-export.mjs";
 import { chatBrowserPartition, installChatBrowser, prepareChatBrowser } from "./chat-browser.mjs";
 
 const appUrl = "agentboard2://desktop";
@@ -261,6 +262,10 @@ if (ownsInstance) void app.whenReady().then(() => {
     assertRenderer(event);
     if (typeof value !== "string" || value.length > 100_000) throw new Error("无法复制这段文本");
     clipboard.writeText(value);
+  });
+  ipcMain.handle("agentboard2:export-reply", (event, request) => {
+    assertRenderer(event);
+    return exportReply(event.sender, request);
   });
   const broadcast = (channel, value) => {
     for (const window of BrowserWindow.getAllWindows()) window.webContents.send(channel, value);

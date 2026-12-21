@@ -10,9 +10,9 @@ import { ErrorText, palette } from "./ui";
 
 const isModel = ({ category, id }: AgentOption) => category === "model" || id === "model";
 
-function fastOption(provider: ProviderInfo, options: AgentOption[]) {
-  return provider.id === "codex" ? options.find(option => option.id === "speed" &&
-    ["priority", "default"].every(value => option.choices.some(choice => choice.id === value))) : undefined;
+function fastOption(options: AgentOption[]) {
+  return options.find(option => option.id === "speed" && option.choices.length === 2 &&
+    ["priority", "default"].every(value => option.choices.some(choice => choice.id === value)));
 }
 
 function FastToggle({ option, disabled, select }: {
@@ -74,7 +74,7 @@ export function ModelPicker(props: PickerProps) {
   const selected = model?.current ?? props.selectedModel;
   const persistent = props.provider.id === "codex" && props.options.some(o => o.id === "effort" && o.current === "persistent");
   const label = (persistent ? "∞ " : "") + (model?.choices.find(({ id }) => id === selected)?.label ?? selected ?? "选择模型");
-  const fastEnabled = fastOption(props.provider, props.options)?.current === "priority";
+  const fastEnabled = fastOption(props.options)?.current === "priority";
   if (Platform.OS === "android") return <AndroidModelPicker {...props} modelLabel={label} />;
   return <ComposerPopover label="选择模型" width={416} height={360} disabled={props.disabled}
     triggerStyle={styles.trigger} trigger={<>
@@ -93,7 +93,7 @@ function AndroidModelPicker(props: PickerProps & { modelLabel: string }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const adjustments = props.options.filter(({ id, choices }) => id !== "model" && id !== "interactionMode" && choices.length);
-  const fast = fastOption(props.provider, adjustments);
+  const fast = fastOption(adjustments);
   const option = adjustments.find(({ id }) => id === page);
   const close = () => { setPage(undefined); props.onOpenChange?.(false); };
   const home = () => { Keyboard.dismiss(); setPage("home"); };
@@ -212,8 +212,8 @@ function ModelMenu({ provider, providers, options, selectedModel, client, canLis
   const matches = models?.choices.filter(({ id, label }) => !term || id.toLowerCase().includes(term) || label.toLowerCase().includes(term)) ?? [];
   const visible = term || expanded ? matches : matches.slice(0, 4);
   const adjustments = currentProvider && Platform.OS !== "android" ? options.filter((option) => !isModel(option) && option.choices.length) : [];
-  const fast = fastOption(target, adjustments);
-  const effort = adjustments.find(option => option.id === "effort");
+  const fast = fastOption(adjustments);
+  const effort = adjustments.find(option => ["effort", "thought_level", "reasoning_effort", "reasoning"].includes(option.id));
   const searchLabel = `搜索 ${target.name} 模型`;
 
   function refreshModels() {

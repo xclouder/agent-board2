@@ -16,8 +16,8 @@ export function ReplyDetailPicker({ dismiss }: { dismiss?: () => void }) {
       return <Pressable key={id} accessibilityRole="radio" accessibilityLabel={title} aria-checked={checked} accessibilityState={{ checked }}
         onPress={() => { setReplyDetail(id); dismiss?.(); }}
         style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 10, padding: 10,
-          borderRadius: 9, borderWidth: 1, borderColor: checked ? palette.accent : palette.edge,
-          backgroundColor: checked || pressed ? "#f1f3ff" : palette.paper })}>
+          borderRadius: 9, borderWidth: dismiss ? 1 : 0, borderColor: checked ? palette.accent : palette.edge,
+          backgroundColor: pressed || (dismiss && checked) ? "#f1f3ff" : palette.paper })}>
         <View style={{ width: 16, height: 16, borderRadius: 8, borderColor: checked ? palette.accent : palette.muted,
           borderWidth: checked ? 5 : 1, backgroundColor: palette.paper }} />
         <View style={{ flex: 1, gap: 3 }}>

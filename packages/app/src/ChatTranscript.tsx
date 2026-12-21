@@ -9,6 +9,7 @@ import { approvalKindLabel } from "./chatApprovalLabels";
 import { androidCodeStillGrowing, androidMarkdownCode, androidTableColumnWidths, readAndroidMarkdownTable } from "./androidChatMarkdown";
 import { ComposerIcon, ComposerIconButton } from "./ComposerIcons";
 import { ComposerPopover } from "./ComposerPopover";
+import type { ReplyExportFormat } from "./connectionStorage";
 import { ChatPlanSteps, workerStatus } from "./ChatWorkDock";
 import { DesktopChatImageTile, DesktopSingleChatImage } from "./DesktopChatImageGallery";
 import { ChatMediaContext, ChatMediaTile } from "./ChatMediaPreview";
@@ -385,12 +386,14 @@ export function AttachmentPreview({ attachment, close, links, actions }: {
 }
 
 export function ChatMessage({ entry, highlighted, searchMatch, searchQuery, revealSearchMatch, findFileEdits, findRenderedDetails, quote, fork, forkDisabled, rewind, rewindDisabledReason, openFile, fontSize, phoneLayout, desktopTranscript,
-  alignDesktopRow, desktopResponseFooter, runningTool, waitingForPermission, nativeChat, renderFileEdits, renderPlan, openWorker, reducedMotion, insideToolRun, eventOpen, userMessageOpen, setDisclosureOpen }: {
+  alignDesktopRow, desktopResponseFooter, exportReply, exporting, runningTool, waitingForPermission, nativeChat, renderFileEdits, renderPlan, openWorker, reducedMotion, insideToolRun, eventOpen, userMessageOpen, setDisclosureOpen }: {
   entry: Message; fontSize?: number; highlighted?: boolean; searchMatch?: boolean; searchQuery?: string; revealSearchMatch?: boolean; findFileEdits?: boolean; findRenderedDetails?: boolean; quote(text: string): void; fork?(): void; rewind?(): void; openFile(path: string): void;
   phoneLayout?: boolean;
   desktopTranscript?: boolean;
   alignDesktopRow?(element: HTMLElement, onlyIfAbove?: boolean): void;
   desktopResponseFooter?: "latest" | "previous";
+  exportReply?(format: ReplyExportFormat): void;
+  exporting?: boolean;
   reducedMotion?: boolean;
   runningTool?: boolean;
   insideToolRun?: boolean;
@@ -756,6 +759,15 @@ export function ChatMessage({ entry, highlighted, searchMatch, searchQuery, reve
       style={desktopMessageActions}>
       {canCopyDesktop && <DesktopMessageButton icon={copied ? "check" : "copy"} label={copied ? "已复制消息" : "复制消息"} onPress={copyReply} />}
       {fork && <DesktopMessageButton icon="fork" label="从这条回复创建分支" disabled={forkDisabled} onPress={fork} />}
+      {exportReply && <ComposerPopover label="导出问答" hoverTip="导出问答" align="start" width={188} height={142}
+        disabled={exporting} restoreFocus triggerStyle={styles.messageButton} trigger={<ComposerIcon name="download" size={15} />}>
+        {(close) => <View style={styles.desktopMenu}>
+          <Text style={styles.exportHint}>仅含提问、关键分析和结论</Text>
+          {([["pdf", "file", "导出 PDF"], ["png", "photo", "导出图片（PNG）"], ["html", "globe", "导出 HTML"]] as const)
+            .map(([format, icon, label]) => <DesktopMessageButton key={format} menu icon={icon} label={label}
+              onPress={() => { close(); exportReply(format); }} />)}
+        </View>}
+      </ComposerPopover>}
       <DesktopMessageButton icon="send" label="滚动到这条回复开头" onPress={() => { if (desktopRow.current) alignDesktopRow(desktopRow.current); }} />
       <DesktopMessageTime value={timestamp} />
     </div>}
@@ -794,7 +806,7 @@ function DesktopMessageTime({ value, focusable }: { value: Date; focusable?: boo
 }
 
 function DesktopMessageButton({ icon, label, menu, disabled, disabledReason, onPress }: {
-  icon: "check" | "copy" | "comment" | "branch" | "fork" | "rewind" | "send"; label: string; menu?: boolean;
+  icon: "check" | "copy" | "comment" | "branch" | "fork" | "rewind" | "send" | "file" | "photo" | "globe"; label: string; menu?: boolean;
   disabled?: boolean; disabledReason?: string; onPress(): void;
 }) {
   const hintId = useId();
@@ -843,6 +855,7 @@ const styles = StyleSheet.create({
   desktopRewind: { alignSelf: "flex-end", flexDirection: "row", marginTop: 2 },
   desktopEvent: { borderColor: palette.edge, backgroundColor: palette.canvas },
   desktopMenu: { padding: 4 },
+  exportHint: { fontSize: 12, color: palette.muted, paddingHorizontal: 8, paddingVertical: 6 },
   desktopMenuRow: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 32, paddingHorizontal: 8, borderRadius: 5 },
   desktopMenuText: { fontSize: 13, color: palette.ink },
   messageButton: { width: 27, height: 27, minHeight: 27, alignItems: "center", justifyContent: "center", borderRadius: 6 },

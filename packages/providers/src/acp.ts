@@ -37,8 +37,34 @@ function approvalContext(tool: Record<string, unknown>) {
   }
 }
 
-function controlsFromOptions(data: unknown): AgentOption[] {
-  return (Array.isArray(data) ? data : []).map(record).flatMap((option) => {
+// Preserve native values for set_config_option. Leave multi-tier selectors intact.
+function speedBinding(rows: Record<string, unknown>[]) {
+  const row = rows.find(({ id }) => id === "speed") ??
+    rows.find(({ id }) => typeof id === "string" && /^(service_?tier|fast_?mode|fast)$/i.test(id));
+  if (!row || typeof row.id !== "string" || row.category === "model") return;
+  const configId = row.id;
+  if (row.type === "boolean" && typeof row.currentValue === "boolean") {
+    return { configId, priority: true, default: false };
+  }
+  if (row.type !== "select" || !Array.isArray(row.options) || row.options.length !== 2) return;
+  const ids = row.options.map(item => record(item).value);
+  for (const [priority, normal] of [["priority", "default"], ["fast", "default"], ["fast", "normal"],
+    ["fast", "standard"], ["on", "off"], ["true", "false"], ["enabled", "disabled"]] as const) {
+    if (ids.includes(priority) && ids.includes(normal)) return { configId, priority, default: normal };
+  }
+}
+
+function controlsFromOptions(data: unknown) {
+  const rows = (Array.isArray(data) ? data : []).map(record);
+  const speed = speedBinding(rows);
+  const options = rows.flatMap<AgentOption>((option) => {
+    if (speed && option.id === speed.configId) {
+      return [{
+        id: "speed", label: "Fast",
+        current: option.currentValue === speed.priority ? "priority" : option.currentValue === speed.default ? "default" : undefined,
+        choices: [{ id: "default", label: "关闭" }, { id: "priority", label: "开启" }],
+      }];
+    }
     if (typeof option.id !== "string" || option.type !== "select") return [];
     const choices = (Array.isArray(option.options) ? option.options : []).map(record)
       .flatMap((row) => Array.isArray(row.options) ? row.options.map(record) : [row])
@@ -50,6 +76,7 @@ function controlsFromOptions(data: unknown): AgentOption[] {
       current: typeof option.currentValue === "string" ? option.currentValue : undefined, choices,
     }] : [];
   });
+  return { options, speed };
 }
 
 function nativeModelChoices(data: unknown): AgentOption["choices"] {
@@ -74,20 +101,18 @@ export async function listAcpModels(providerId: string, launch: Launch, signal: 
     const { sessionId } = result;
     if (typeof sessionId !== "string" || !sessionId) throw new Error("Provider 未返回探测会话 ID");
     try {
-      const options = controlsFromOptions(result.configOptions);
+      const { options, speed } = controlsFromOptions(result.configOptions);
       const configured = options.find(({ id, category }) => id === "model" || category === "model");
-      if (configured) {
-        const effort = options.find(({ id }) => ["effort", "thought_level", "reasoning_effort", "reasoning"].includes(id));
-        const settings = effort && Object.fromEntries(configured.choices.map(({ id }) => [id, {
-          efforts: effort.choices.map((choice) => choice.id), defaultEffort: effort.current, fast: false,
-        }]));
-        return { current: configured.current, choices: configured.choices, settings };
-      }
       const models = record(result.models);
-      return {
-        current: typeof models.currentModelId === "string" ? models.currentModelId : undefined,
-        choices: nativeModelChoices(models.availableModels),
-      };
+      const current = configured?.current ?? (typeof models.currentModelId === "string" ? models.currentModelId : undefined);
+      const choices = configured?.choices ?? nativeModelChoices(models.availableModels);
+      const effort = options.find(({ id }) => ["effort", "thought_level", "reasoning_effort", "reasoning"].includes(id));
+      // ACP reports speed for the active model only.
+      const settings = (effort || speed) && Object.fromEntries(choices.map(({ id }) => [id, {
+        efforts: effort?.choices.map((choice) => choice.id) ?? [], defaultEffort: effort?.current,
+        fast: Boolean(speed) && id === current,
+      }]));
+      return { current, choices, settings };
     } finally { await rpc.request("session/delete", { sessionId }, 3000); }
   } finally { await rpc.close(); }
 }
@@ -110,13 +135,14 @@ export async function acpSession(
   let currentSession: string | undefined;
   const controls: AgentControls = { options: [], commands: [] };
   let piAdapter = false;
+  let speed: ReturnType<typeof speedBinding>;
   const optionMethods = new Map<string, string>();
   const history = launch.captureHistory && previousId ? new AcpHistory() : undefined;
   let replaying = false;
   let opening: Record<string, unknown>[] | undefined;
   function optionsFrom(result: Record<string, unknown>) {
     if (Array.isArray(result.configOptions)) {
-      controls.options = controlsFromOptions(result.configOptions);
+      ({ options: controls.options, speed } = controlsFromOptions(result.configOptions));
       for (const option of controls.options) optionMethods.set(option.id, "session/set_config_option");
     }
     const modes = record(result.modes);
@@ -266,7 +292,9 @@ export async function acpSession(
         const method = optionMethods.get(id);
         const entry = controls.options.find((option) => option.id === id);
         if (!method || !entry?.choices.some((choice) => choice.id === value)) throw new Error("Agent 不支持该选项");
-        const valueParam = method === "session/set_config_option" ? { configId: id, value }
+        const valueParam = id === "speed" && speed
+          ? { configId: speed.configId, value: value === "priority" ? speed.priority : speed.default }
+          : method === "session/set_config_option" ? { configId: id, value }
           : method === "session/set_mode" ? { modeId: value } : { modelId: value };
         optionsFrom(record(await rpc.request(method, { sessionId: currentSession, ...valueParam })));
         const current = controls.options.find((option) => option.id === id);

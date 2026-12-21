@@ -63,6 +63,24 @@ it("attaches desktop controls only to the last visible answer of each settled tu
     .toEqual([["final", "previous"], ["image", "previous"]]);
 });
 
+it.each(["summary", "key", "full"] as const)("exports only the current question and settled prose in %s mode", detail => {
+  const rows = [
+    message("previous", "user", 1), message("old", "assistant", 2),
+    message("question", "user", 3, { nativeTurnId: "t" }),
+    message("progress", "assistant", 4, { nativeTurnId: "t", text: "检查中\n**关键分析**：请求超时\n正在运行测试" }),
+    message("tool", "system", 5, { nativeTurnId: "t", timeline: { id: "tool", kind: "tool", title: "关键分析：不可分享" } }),
+    message("follow-up", "user", 6, { nativeTurnId: "t" }),
+    message("reply", "assistant", 8, { nativeTurnId: "t", text: "working\n\nanswer",
+      replyParts: [{ offset: 0, at: new Date(7000).toISOString() }, { offset: 9, at: new Date(8000).toISOString() }] }),
+  ];
+  const exported = (messages: Message[], active = false) => mobileChatRows(messages, active, { detail, desktopFooters: true })
+    .flatMap(row => "exportContent" in row && row.exportContent ? [[row.exportContent.question, row.exportContent.answer]] : []);
+  expect(exported(rows)).toEqual([["previous", "old"], ["question\n\nfollow-up", "**关键分析**\n\n请求超时\n\nanswer"]]);
+  expect(exported(rows, true)).toEqual([["previous", "old"]]);
+  expect(exported(rows.slice(3))).toEqual([]);
+  expect(exported([...rows, message("本轮已停止", "system", 9)])).toEqual([["previous", "old"]]);
+});
+
 it("restores saved Codex compaction markers outside the turn disclosure", () => {
   const legacy = (id: string, seconds: number, status: string) => message(id, "system", seconds, {
     text: "", timeline: { id, kind: "tool", title: "contextCompaction", status, text: "" },

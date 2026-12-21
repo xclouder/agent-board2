@@ -15,7 +15,11 @@ export type MobileChatTurn = {
   turnDiff?: ChatTurnDiff;
 };
 
-export type MobileChatMessage = ChatMessagePart & { turnDiff?: ChatTurnDiff; desktopResponseFooter?: "latest" | "previous" };
+export type MobileChatMessage = ChatMessagePart & {
+  turnDiff?: ChatTurnDiff;
+  desktopResponseFooter?: "latest" | "previous";
+  exportContent?: { question: string; answer: string };
+};
 export type DesktopChatWorkRun = {
   id: string;
   work: readonly MobileChatMessage[];
@@ -135,6 +139,31 @@ export function findMobileChatRow(rows: readonly MobileChatRow[], id: string, qu
 
 export type ReplyDetail = "summary" | "key" | "full";
 
+// Only pick explicitly labelled findings from public prose. Never include an
+// entire progress message, a thought, or a tool result in the shared answer.
+function replyExportContent(opener: Message, entries: ChatMessagePart[], footer: ChatMessagePart) {
+  const questions = [opener.text];
+  const findings = new Set<string>();
+  const analysis = /^(?:#{1,6}\s+)?(?:\*\*)?(?:关键分析|关键发现|核心分析|根因分析|主要发现|Key findings)(?:\*\*)?\s*(?:[:：](?:\*\*)?|$)/iu;
+  for (const row of entries) {
+    if (row === footer) break;
+    if (row.timeline || row.pending || row.ui || row.command) continue;
+    if (row.role === "user") questions.push(row.text);
+    if (row.role !== "assistant") continue;
+    const lines = row.text.trim().split(/\r?\n/u);
+    for (const [i, line] of lines.entries()) {
+      const label = analysis.exec(line);
+      if (!label) continue;
+      const finding = line.slice(label[0].length).trim() || lines.slice(i + 1).find(text => text.trim())?.trim();
+      if (finding && !footer.text.includes(finding)) findings.add(finding);
+    }
+  }
+  const question = questions.map(text => text.trim()).filter(Boolean).join("\n\n");
+  if (!question) return;
+  const answer = findings.size ? `**关键分析**\n\n${[...findings].join("\n\n")}\n\n${footer.text}` : footer.text;
+  return { question, answer };
+}
+
 function keyEvent(entry: MobileChatMessage) {
   const item = entry.timeline;
   return !!entry.ui || !!entry.attachments?.length || !!item && (
@@ -163,9 +192,15 @@ export function mobileChatRows(messages: readonly Message[], active: boolean, {
       const assistant = (row: ChatMessagePart) => row.role === "assistant" && !row.timeline && !row.pending;
       const footer = desktopFooters && !working && (!trailingPartial || end || stopped) ? messages.findLast((row) => assistant(row) && row.text.trim()) ??
         messages.findLast((row) => assistant(row) && row.attachments?.some(({ kind }) => kind === "image")) : undefined;
+      // Use the turn boundary, even when the visible rows include tools or hide follow-ups.
+      const exportContent = footer?.text.trim() && opener && !opener.command && !opener.pending &&
+        outcome !== "failed" && outcome !== "interrupted"
+        ? replyExportContent(opener, parentEntries, footer)
+        : undefined;
       const decorated = messages.map((row): MobileChatMessage => {
         if (row === footer || row === tail && turnDiff) return { ...row,
           ...(row === footer && { desktopResponseFooter: latest && endsAtLatest ? "latest" as const : "previous" as const }),
+          ...(row === footer && exportContent && { exportContent }),
           ...(row === tail && turnDiff && { turnDiff }),
         };
         return row;
