@@ -31,7 +31,7 @@ import { ReplyDetailPicker } from "./ReplyDetailPicker";
 import type { useFleet } from "./useFleet";
 
 type Fleet = ReturnType<typeof useFleet>;
-const installed = nativeApplicationVersion ?? "0.0.27";
+const installed = nativeApplicationVersion ?? "0.0.28";
 const ignoreKey = "agentboard2:update-ignore";
 
 export function useReleaseUpdates() {
