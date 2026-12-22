@@ -58,6 +58,18 @@ export function prependPages<T extends LoadedConversation>(current: T, steps: re
   return next;
 }
 
+export function appendPage(current: ConversationPage, page: ConversationPage): ConversationPage {
+  // An around request can also return rows before its target. Keep the loaded
+  // prefix, but refresh overlapping live rows (a streamed draft can move).
+  const end = current.start + current.messages.length;
+  if (current.epoch !== page.epoch || page.start > end || page.start + page.messages.length <= end) return current;
+  const join = Math.max(current.start, page.start, Math.min(end, current.persistedTotal ?? end));
+  if (join > current.start && join > page.start &&
+    current.messages[join - current.start - 1].id !== page.messages[join - page.start - 1].id) return current;
+  return { ...page, start: current.start, precedingPlans: current.precedingPlans,
+    messages: [...current.messages.slice(0, join - current.start), ...page.messages.slice(join - page.start)] };
+}
+
 function visibleRowSignature(rows: readonly MobileChatRow[]) {
   const items: string[] = [];
   let turnCount = 0;
@@ -83,7 +95,7 @@ function turnDetailSize(row: Extract<MobileChatRow, { details: unknown }>) {
 }
 
 /**
- * Returns true when prepending older pages actually exposes new visible content on screen
+ * Returns true when paging in either direction exposes new visible content on screen
  * (new top-level message/turn/work run, longer visible text, or more details inside an
  * already-expanded turn). Pages that only append folded records into collapsed turns return false.
  */

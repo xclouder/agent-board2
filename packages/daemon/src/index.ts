@@ -524,6 +524,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
             enableMux();
             return;
           }
+          // Short-lived desktop RPCs need host metadata but no board or event subscription.
+          if (!protectedRelay && auth.metadataOnly === true) {
+            const { host, capabilities } = board.connectionInfo();
+            send({ id, result: { host, capabilities: { ...capabilities, personalWorkspaces: true, singleHostBoard: true }, rpc } });
+            return;
+          }
           peers.add(forward);
           const initial = board.snapshot();
           if (version >= 2 && auth.boardDelta === true) updates = boardUpdates(initial);

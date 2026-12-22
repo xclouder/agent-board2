@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, readdirSync, existsSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, readdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
@@ -11,6 +11,30 @@ import { startDaemon } from "@agentboard2/daemon";
 import { accountRequest, type AccountLogin, type AccountDirectory, type Connection } from "@agentboard2/protocol";
 import { accountServer } from "../packages/daemon/src/account-server.js";
 import { teamRelay } from "./fixtures/team-relay.mjs";
+import { daemonRequest } from "../packages/desktop/src/daemon-request.mjs";
+
+test("desktop file RPC verifies the host without fetching the board", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ab2-file-rpc-"));
+  const daemon = await startDaemon({ home: join(root, "home"), desktopBoard: true, port: 0 });
+  const direct = daemon.connection.direct;
+  try {
+    const info = await daemonRequest(direct);
+    expect(info.host.id).toBeTruthy();
+    expect(info.capabilities).toMatchObject({ workspaceNativePaths: true, singleHostBoard: true });
+    expect(info).not.toHaveProperty("tasks");
+    expect(info).not.toHaveProperty("chats");
+    const project = await daemonRequest(direct, "project.add", { path: root });
+    const task = await daemonRequest(direct, "task.create", { projectId: project.id, description: "report" });
+    const input = { taskId: task.id, path: "report.html" };
+    writeFileSync(join(root, input.path), "<h1>Report</h1>");
+    await expect(daemonRequest(direct, "chat.workspace.nativePath", input, "wrong-host")).rejects.toThrow("当前个人空间");
+    await expect(daemonRequest(direct, "chat.workspace.nativePath", input, info.host.id))
+      .resolves.toMatchObject({ path: join(root, input.path) });
+  } finally {
+    await daemon.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("desktop login shares a single board, scopes libraries and requires explicit host transfer", async () => {
   const root = mkdtempSync(join(tmpdir(), "ab2-desktop-account-"));

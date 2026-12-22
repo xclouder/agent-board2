@@ -72,7 +72,7 @@ export class AntigravityAccount {
   };
   revision = 0;
 
-  constructor(private readonly store: Store, private readonly home: string) {}
+  constructor(private readonly store: Store, private readonly home: string, private readonly onAuthChange?: () => void) {}
 
   get busy(): boolean { return this.current?.exited === false; }
 
@@ -106,6 +106,7 @@ export class AntigravityAccount {
       };
     });
     this.revision++;
+    this.onAuthChange?.();
     return this.status(owner);
   }
 
@@ -184,6 +185,7 @@ export class AntigravityAccount {
       if (this.current?.child === child) this.current.exited = true;
       if (code === 0 && this.current?.state === state) {
         this.revision++;
+        this.onAuthChange?.();
         ended("signedIn");
       }
       else ended("failed", "Google 登录未完成，请重试");

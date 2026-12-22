@@ -2535,7 +2535,8 @@ test.each([
 });
 
 test("caches provider.models until refresh or provider configuration changes, and never caches failures", async () => {
-  const daemon = await start();
+  const home = scratch();
+  const daemon = await start({ home });
   const client = await connect(daemon.connection.direct);
   const counterFile = join(scratch(), "agy-models.count");
   await client.call("provider.set", { providerId: "antigravity", config: {
@@ -2563,12 +2564,23 @@ test("caches provider.models until refresh or provider configuration changes, an
   expect(refreshed.choices).toEqual([{ id: "gemini-4-neon-v3", label: "Gemini 4 Neon v3" }]);
   expect(readFileSync(counterFile, "utf8")).toBe("3");
 
-  const cachedAfterRefresh = await client.call("provider.models", { providerId: "antigravity" });
-  expect(cachedAfterRefresh.choices).toEqual(refreshed.choices);
+  client.close();
+  await daemon.close();
+  const restored = await connect((await start({ home })).connection.direct);
+  await restored.call("provider.detect", { providerId: "antigravity" });
+  const cachedAfterRefresh = await restored.call("provider.models", { providerId: "antigravity" });
+  expect(cachedAfterRefresh).toEqual(refreshed);
   expect(readFileSync(counterFile, "utf8")).toBe("3");
+  expect(readFileSync(join(home, "provider-models.json"), "utf8")).not.toContain("FIXTURE_AGY_MODELS");
 
-  await client.call("provider.environment", { providerId: "antigravity", name: "EXTRA_FLAG", value: "1" });
-  const afterConfigChange = await client.call("provider.models", { providerId: "antigravity" });
+  writeFileSync(counterFile, "0");
+  await expect(restored.call("provider.models", { providerId: "antigravity", refresh: true })).rejects.toThrow("无法查询 Antigravity 模型");
+  expect(await restored.call("provider.models", { providerId: "antigravity" })).toEqual(refreshed);
+  expect(readFileSync(counterFile, "utf8")).toBe("1");
+
+  writeFileSync(counterFile, "3");
+  await restored.call("provider.environment", { providerId: "antigravity", name: "EXTRA_FLAG", value: "1" });
+  const afterConfigChange = await restored.call("provider.models", { providerId: "antigravity" });
   expect(afterConfigChange.choices).toEqual([{ id: "gemini-4-neon-v4", label: "Gemini 4 Neon v4" }]);
   expect(readFileSync(counterFile, "utf8")).toBe("4");
 });

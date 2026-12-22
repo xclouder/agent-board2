@@ -363,10 +363,26 @@ try {
   const disposableCard = page.getByRole("button", { name: disposable.title, exact: true });
   const runningTasks = page.getByTestId("task-column-running");
   const waitingTasks = page.getByTestId("task-column-waiting");
+  const keyFilter = page.getByRole("checkbox", { name: "只看关键任务" });
+  const taskSearch = page.getByRole("textbox", { name: "筛选任务" });
+  await page.getByRole("button", { name: "标为关键任务 · Disposable task" }).click();
+  await keyFilter.click();
+  await workflowCard.waitFor({ state: "hidden" });
+  await wait(disposableCard);
+  await taskSearch.fill("Desktop workflow");
+  await disposableCard.waitFor({ state: "hidden" });
+  assert.equal(await workflowCard.count(), 0);
+  await taskSearch.clear();
+  await wait(disposableCard);
   await client.call("task.start", { taskId: disposable.id, providerId: "codex" });
   await wait(runningTasks.getByRole("button", { name: disposable.title, exact: true }));
   await client.call("task.cancel", { taskId: disposable.id });
   await wait(waitingTasks.getByRole("button", { name: disposable.title, exact: true }));
+  await waitingTasks.getByRole("button", { name: "取消关键标记 · Disposable task" }).click();
+  await disposableCard.waitFor({ state: "hidden" });
+  await keyFilter.click();
+  await wait(workflowCard);
+  await wait(disposableCard);
   // A long unbroken description must not push the last column off screen.
   for (const width of [860, 1200, 1440]) {
     await app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, 800), width);

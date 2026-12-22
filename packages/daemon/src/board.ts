@@ -8,7 +8,7 @@ import { mkdtemp, open as openFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { effortChoice, surfaceText, workspaceFileLimit, workspaceSizeError } from "@agentboard2/protocol";
+import { effortChoice, providerModels, surfaceText, workspaceFileLimit, workspaceSizeError } from "@agentboard2/protocol";
 import { setImmediate as yieldToDaemon } from "node:timers/promises";
 import type {
   AgentControls, AgentOption, AgentQuestion, ApprovalContext, ChatAttachment, Conversation, ConversationPage, DictationCleanupProvider, Message, Params, PermissionRequest, PluginItem, ProviderInfo, QueuedMessage, Results, ResumeHistoryDepth, ResumeSessionSource, ServerFrame, Snapshot, Task, TimelineItem,
@@ -27,7 +27,7 @@ import { findChatOccurrences } from "./chat-find.js";
 import { chatContextTranscript } from "./chat-context.js";
 import { openResumeLog, resumeLogCheckpoint, resumeLogIdentity, resumeLogPage, snapshotResumeLogs } from "./resume-log.js";
 import { AntigravityAccount } from "./antigravity-account.js";
-import { Store, type StoredTask } from "./store.js";
+import { readJson, Store, type StoredTask, writeJson } from "./store.js";
 import { Accounts } from "./accounts.js";
 import type { DictationCleanupTarget } from "./dictation-cleanup.js";
 import { TerminalSessions } from "./terminal.js";
@@ -219,17 +219,14 @@ export class Board {
   ) {
     this.localLibrary = new LibraryService(home, store);
     this.accounts = new Accounts(home, store);
-    this.antigravity = new AntigravityAccount(store, home);
+    this.antigravity = new AntigravityAccount(store, home, () => this.invalidateModelCatalog("antigravity"));
+    this.restoreModelCatalogs();
     this.terminals = new TerminalSessions((id) => this.publishTask(id));
   }
 
-  snapshot(): Snapshot {
-    const projects = this.registeredProjects();
-    const entries = this.store.state.tasks.filter(({ task }) => !this.store.state.removedProjectIds?.includes(task.projectId));
+  connectionInfo(): Pick<Snapshot, "host" | "capabilities"> {
     return {
       host: this.host,
-      ...(this.store.state.teams?.length && { teamTasks:this.teamRuntime?.mainTasks() }),
-      chatSendStatus: true,
       capabilities: { teamAccess: this.store.state.teamAccess ?? "off", providerDetection: true, providerSettings: true, providerModels: true, chatProviderSwitch: true,
         chatContextCopy: true, chatQuickCommands: true, chatQuickCommandToolbar: true,
         chatWorkspace: true, chatWorkspaceWrite: true, chatQueueActions: true, chatQueueEditReceipts: true,
@@ -241,6 +238,16 @@ export class Board {
         remoteChatBrowser: this.remoteChatBrowser, remotePortPreview: this.remotePortPreview,
         workspaceGitActions: true, workspaceBranchCompare: true, workspaceBranchSwitch: true, workspaceComposer: true, workspaceReview: true,
         workspacePullRequest: true, workspacePullRequestDiscussion: true, workspacePullRequestFiles: true, workspacePullRequestLines: true },
+    };
+  }
+
+  snapshot(): Snapshot {
+    const projects = this.registeredProjects();
+    const entries = this.store.state.tasks.filter(({ task }) => !this.store.state.removedProjectIds?.includes(task.projectId));
+    return {
+      ...this.connectionInfo(),
+      ...(this.store.state.teams?.length && { teamTasks:this.teamRuntime?.mainTasks() }),
+      chatSendStatus: true,
       projectParent: this.projectParent(),
       providerDefaults: this.store.state.providerDefaults,
       chatReadRestricted: this.store.state.chatReadRestricted === true,
@@ -1153,7 +1160,6 @@ export class Board {
 
   async detect(providerId?: string): Promise<ProviderInfo[]> {
     const selected = providerId ? [this.provider(providerId)] : [...this.providers.values()];
-    for (const plugin of selected) this.invalidateModelCatalog(plugin.id);
     const detection = Promise.all(selected.map(async (plugin) => {
       const info = this.providerInfo(plugin);
       const request = Symbol();
@@ -1176,23 +1182,37 @@ export class Board {
   private modelCatalogSignature(plugin: ProviderPlugin, provider: ProviderInfo): string {
     const env = this.store.state.providers[plugin.id]?.env ?? {};
     const sortedEnv = Object.keys(env).sort().map((key) => [key, env[key]]);
-    return JSON.stringify({
+    // Only persist the digest. Launch arguments and environment values can contain secrets.
+    return createHash("sha256").update(JSON.stringify({
       command: provider.command,
       args: provider.args,
       env: sortedEnv,
       accountId: this.accounts.status(plugin).selected ?? null,
-      antigravityRevision: plugin.id === "antigravity" ? this.antigravity.revision : null,
-    });
+      antigravity: plugin.id === "antigravity" ? this.store.state.antigravityChat : undefined,
+    })).digest("hex");
   }
 
-  private invalidateModelCatalog(providerId?: string) {
-    if (providerId) {
-      this.modelCatalogs.delete(providerId);
-      this.modelQueries.delete(providerId);
-      return;
-    }
-    this.modelCatalogs.clear();
-    this.modelQueries.clear();
+  private restoreModelCatalogs() {
+    try {
+      const saved = readJson<Record<string, { signature: string; catalog: unknown }>>(
+        join(this.home, "provider-models.json"), () => ({}));
+      for (const id of this.providers.keys()) {
+        const entry = saved?.[id];
+        if (typeof entry?.signature !== "string") continue;
+        const catalog = providerModels.safeParse(entry.catalog);
+        if (catalog.success) this.modelCatalogs.set(id, { signature: entry.signature, catalog: catalog.data });
+      }
+    } catch { /* A missing or damaged cache can be rebuilt on demand. */ }
+  }
+
+  private saveModelCatalogs() {
+    try { writeJson(join(this.home, "provider-models.json"), Object.fromEntries(this.modelCatalogs)); }
+    catch { /* Keep serving the in-memory catalog if the cache cannot be written. */ }
+  }
+
+  private invalidateModelCatalog(providerId: string) {
+    this.modelQueries.delete(providerId);
+    if (this.modelCatalogs.delete(providerId)) this.saveModelCatalogs();
   }
 
   private awaitWithPeer<T>(promise: Promise<T>, peer: AbortSignal): Promise<T> {
@@ -1218,14 +1238,13 @@ export class Board {
       }
       const active = this.modelQueries.get(providerId);
       if (active?.signature === signature) return this.awaitWithPeer(active.promise, peer);
-    } else {
-      this.modelCatalogs.delete(providerId);
     }
     const token = Symbol();
     const listing = this.queryModels(plugin, provider).then((catalog) => {
       if (!this.stopping && this.modelQueries.get(providerId)?.token === token &&
           this.modelCatalogSignature(plugin, this.providerInfo(plugin)) === signature) {
         this.modelCatalogs.set(providerId, { signature, catalog });
+        this.saveModelCatalogs();
       }
       return catalog;
     }).finally(() => {

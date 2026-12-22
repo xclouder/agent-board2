@@ -193,8 +193,8 @@ export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, o
   return { execution, fields, reset };
 }
 
-export function BoardForm({ kind, fleet, machine: requested, project, task: input, launch = false, close, openChat }: {
-  kind: FormName; fleet: Fleet; machine?: Machine; project?: Project; task?: Task; launch?: boolean; close(): void; openChat(machine: string, task: Task): void;
+export function BoardForm({ kind, fleet, machine: requested, project, task: input, launch = false, close }: {
+  kind: FormName; fleet: Fleet; machine?: Machine; project?: Project; task?: Task; launch?: boolean; close(): void;
 }) {
   const [draft] = useState(input);
   const online = boardMachines(fleet.machines, fleet.account.directory?.preferredHostId);
@@ -355,7 +355,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
     });
     if (start && (execution || custom)) {
       try {
-        openChat(key, await client.call("task.start", { taskId: task.id, ...(custom ? {} : execution) }));
+        await client.call("task.start", { taskId: task.id, ...(custom ? {} : execution) });
       } catch (failure) {
         setEdited(false);
         if (!draft) { setBody(""); files.setChanges([]); }

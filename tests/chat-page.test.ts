@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { chatOutlineEntries, requests, type ConversationPage, type Message, type Params, type Task } from "@agentboard2/protocol";
 import { historyProgress, previousQuestion } from "../packages/app/src/phoneHistory";
 import { chatPageBytes, chatWindow } from "../packages/daemon/src/chat-page.js";
-import { mergeConversationPage, olderCursor, prependPage, prependPages, visibleHistoryChanged, type HistoryStep, type LoadedConversation } from "../packages/app/src/chatPages";
+import { appendPage, mergeConversationPage, olderCursor, prependPage, prependPages, visibleHistoryChanged, type HistoryStep, type LoadedConversation } from "../packages/app/src/chatPages";
 import { isChatTurn, mobileChatRows } from "../packages/app/src/mobileChatTurns";
 
 const at = "2026-01-01T00:00:00Z";
@@ -92,7 +92,44 @@ test("pushes slide the tail until explicit paging and an overtaken opening never
   expect(mergeConversationPage(expanded, reset)).toBe(reset);
 });
 
-test("older paging skips collapsed tool-only pages until a visible message appears, unless the turn is expanded", () => {
+test("a rail jump can page in both directions without gaps or repeated overlap", () => {
+  const rows = Array.from({ length: 155 }, (_, i) => row(i));
+  rows[56].role = "user";
+  const jump = page(rows, { around: 56, aroundMessageId: "56" });
+  const cursor = olderCursor(jump)!;
+  let current = prependPage(jump, page(rows, cursor), cursor);
+  const start = current.start;
+  expect(start).toBeLessThan(jump.start);
+  while (current.start + current.messages.length < current.total) {
+    const end = current.start + current.messages.length;
+    const newer = page(rows, { around: end });
+    expect(newer.start).toBeLessThan(end);
+    const appended = appendPage(current, newer);
+    expect(appended).not.toBe(current);
+    expect(appendPage(appended, newer)).toBe(appended);
+    expect(appended.messages).toEqual(rows.slice(start, newer.start + newer.messages.length));
+    current = appended;
+  }
+  const first = olderCursor(current)!;
+  expect(prependPage(current, page(rows, first), first).messages).toEqual(rows);
+});
+
+test("forward paging rejects gaps and stale pages and refreshes a moving draft", () => {
+  const rows = Array.from({ length: 100 }, (_, i) => row(i));
+  const jump = page(rows, { around: 0 });
+  const end = jump.messages.length;
+  const next = page(rows, { around: end });
+  expect(appendPage(jump, { ...next, epoch: 2 })).toBe(jump);
+  expect(appendPage(jump, page(rows, { around: end + 10 }))).toBe(jump);
+  const draft = row(101, "draft");
+  const live = { ...page([...rows, draft]), persistedTotal: rows.length };
+  const updated = [...rows, row(100), { ...draft, text: "continued" }];
+  const merged = appendPage(live, page(updated, { around: live.total }));
+  expect(merged.messages).toEqual(updated.slice(live.start));
+  expect(merged.total).toBe(updated.length);
+});
+
+test("paging skips collapsed tool-only pages until a visible message appears, unless the turn is expanded", () => {
   const opener: Message = { id: "u0", role: "user", text: "优化 puerts", at };
   const tools: Message[] = Array.from({ length: 241 }, (_, i) => ({
     id: "t" + (i + 1),
@@ -148,4 +185,16 @@ test("older paging skips collapsed tool-only pages until a visible message appea
   const afterFirst = prependPage(initial, firstPage, firstCursor);
   expect(visibleHistoryChanged(beforeRows, render(afterFirst), new Set())).toBe(false);
   expect(visibleHistoryChanged(beforeRows, render(afterFirst), new Set([collapsedTurn.id]))).toBe(true);
+
+  // Starting at the first question must work even without an older cursor.
+  let forward = page(rows, { around: 0 });
+  expect(olderCursor(forward)).toBeUndefined();
+  const firstRows = render(forward);
+  while (forward.messages.length < rows.length) {
+    const next = appendPage(forward, page(rows, { around: forward.messages.length }));
+    expect(next).not.toBe(forward);
+    expect(visibleHistoryChanged(firstRows, render(next), new Set())).toBe(next.messages.length === rows.length);
+    forward = next;
+  }
+  expect(forward.messages).toEqual(rows);
 });

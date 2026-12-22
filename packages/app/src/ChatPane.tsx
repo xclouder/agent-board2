@@ -1,5 +1,5 @@
 import { historyError, olderHistorySummary, phoneHistoryPlaceholder, previousQuestion, withHistoryTimeout } from "./phoneHistory";
-import { olderCursor, canPrepend as canPrependPage, prependPage, prependPages, visibleHistoryChanged, type HistoryCursor, type HistoryStep, type LoadedConversation } from "./chatPages";
+import { appendPage, olderCursor, canPrepend as canPrependPage, prependPage, prependPages, visibleHistoryChanged, type HistoryCursor, type HistoryStep, type LoadedConversation } from "./chatPages";
 import * as Clipboard from "expo-clipboard";
 import { getRandomValues } from "expo-crypto";
 import { DaemonResponseError, ProtocolUpgradeError } from "@agentboard2/client";
@@ -84,6 +84,8 @@ function requestId() {
 
 type Fleet = ReturnType<typeof useFleet>;
 type Split = "right" | "down";
+type HistoryAction = "older" | "question" | "newer";
+const historyLoadDistance = 600;
 const emptyMessages: Message[] = [];
 const emptyOutline: ChatOutlineEntry[] = [];
 const unconfirmedSend = "未收到主机的发送确认。草稿已保留，可以重试。";
@@ -285,8 +287,8 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const findNavigation = useRef(0);
   const [atBottom, setAtBottom] = useState(true);
   const [outline, setOutline] = useState(false);
-  const [historyLoadKey, setHistoryLoadKey] = useState<string>();
-  const [olderFailure, setOlderFailure] = useState<{ key: string; reason: string; question: boolean }>();
+  const [historyLoad, setHistoryLoad] = useState<{ key: string; action: HistoryAction }>();
+  const [pagingFailure, setPagingFailure] = useState<{ key: string; reason: string; action: HistoryAction }>();
   const [historyNotice, setHistoryNotice] = useState<{ key: string; text: string }>();
   const [historyAnchorPending, setHistoryAnchorPending] = useState<string>();
   const historyNavigation = useRef(0);
@@ -431,8 +433,11 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const historyKey = `${key}:${machine.connectionEpoch}:${windowData?.epoch}:${historyEnd}`;
   const currentHistoryKey = useRef(historyKey);
   useLayoutEffect(() => { currentHistoryKey.current = historyKey; }, [historyKey]);
-  const loadingHistory = historyLoadKey === historyKey;
-  const failedToLoadHistory = olderFailure?.key === historyKey;
+  const loadingHistory = historyLoad?.key === historyKey;
+  const loadingOlder = loadingHistory && historyLoad.action !== "newer";
+  const loadingNewer = loadingHistory && historyLoad.action === "newer";
+  const olderFailure = pagingFailure?.key === historyKey && pagingFailure.action !== "newer" ? pagingFailure : undefined;
+  const newerFailure = pagingFailure?.key === historyKey && pagingFailure.action === "newer" ? pagingFailure : undefined;
   const cursor = olderCursor(windowData);
   const phoneHistoryEnabled = phoneLayout && modern && !terminalChatShown && !!cursor;
   const cursorKey = cursor?.beforeText ? cursor.beforeText.id + ":" + cursor.beforeText.offset : String(cursor?.before);
@@ -1403,10 +1408,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     element.setAttribute("aria-label", "对话记录");
     if (!terminalChatShown) element.dataset.chatTranscriptScroll = "";
     element.style.overflowAnchor = "none";
-    const markReader = (direction: number) => {
-      markDesktopReader(element, direction);
-      if (direction < 0 && element.scrollTop <= 600) requestHistoryAtTop();
-    };
+    const markReader = (direction: number) => onDesktopGesture(element, direction);
     const wheel = (event: WheelEvent) => {
       if (event.deltaY && !event.ctrlKey && gestureReachesChatTranscript(event.target, element, event.deltaY, event.deltaX)) {
         markReader(Math.sign(event.deltaY));
@@ -1470,8 +1472,9 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       delete element.dataset.chatTranscriptScroll;
       element.style.overflowAnchor = before;
     };
-  }, [desktopLayout, getDesktopScroller, hasChatTranscript, phoneLayout, historyWindow, terminalChatShown]);
+  }, [desktopLayout, getDesktopScroller, hasChatTranscript, phoneLayout, terminalChatShown]);
 
+  const onDesktopGesture = useEffectEvent(markDesktopReader);
   function markDesktopReader(element: HTMLElement, direction: number) {
     setReturningBookmark(undefined);
     const { scrollTop, scrollHeight, clientHeight } = element;
@@ -1481,6 +1484,9 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     currentJump.current = undefined;
     desktopScrollIntent.current = { direction, until: performance.now() + 350, start: { scrollTop, scrollHeight, clientHeight } };
     if (direction <= 0 && scrollTop > 0) follow.current = false;
+    // A wheel or key press at the boundary may not produce a scroll event.
+    if (direction < 0 && scrollTop <= historyLoadDistance) loadHistory("older");
+    if (direction > 0 && historyWindow && distanceFromChatTail(element) <= historyLoadDistance) loadHistory("newer");
     if (direction > 0 && !historyWindow && distanceFromChatTail(element) <= desktopChatFollowDistance) {
       follow.current = true;
       forgetDesktopChatBookmark(key);
@@ -1603,17 +1609,18 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     }
   }
 
-  function loadOlder(manual = false, question = false) {
+  function loadHistory(action: HistoryAction, manual = false) {
+    const newer = action === "newer";
     const navigation = historyNavigation.current;
-    if (!modern || !online || !visible || !cursor || !windowData || terminalChatShown ||
-      (!manual && (failedToLoadHistory || historyAnchorPending === historyKey || returningBookmark)) ||
+    if (!modern || !online || !visible || !windowData || terminalChatShown || (newer ? endsAtLatest : !cursor) ||
+      (!manual && ((newer ? newerFailure : olderFailure) || historyAnchorPending === historyKey || returningBookmark)) ||
       activeHistoryLoad.current?.key === historyKey && activeHistoryLoad.current.navigation === navigation) return;
     follow.current = false;
     desktopScrollIntent.current = undefined;
-    const request = { key: historyKey, navigation };
+    const request = { key: historyKey, navigation, action };
     activeHistoryLoad.current = request;
-    setHistoryLoadKey(historyKey);
-    setOlderFailure(undefined);
+    setHistoryLoad(request);
+    setPagingFailure(undefined);
     setHistoryNotice(undefined);
     const sameHistory = () => activeHistoryLoad.current === request && currentHistoryKey.current === historyKey &&
       historyNavigation.current === navigation;
@@ -1633,7 +1640,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       const rows = mobileChatRows(state.messages, turnWorking, {
         cwd: task.cwd,
         startsAtBeginning: start === 0,
-        endsAtLatest: !historyWindow || start + state.messages.length >= Math.max(historyWindow.total, conversation?.total ?? 0),
+        endsAtLatest: !historyWindow || start + state.messages.length >= Math.max(state.total ?? 0, conversation?.total ?? 0),
         showDiffs: diffVisible, detail,
         desktopFooters: desktopLayout,
       });
@@ -1641,7 +1648,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     };
     const load = async () => {
       const peer = client();
-      if (question) {
+      if (action === "question") {
         const outline = await (phoneLayout
           ? withHistoryTimeout(() => peer.call("chat.outline", { taskId: task.id }))
           : peer.call("chat.outline", { taskId: task.id }));
@@ -1671,6 +1678,31 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       }
       const maxPages = phoneLayout ? 8 : 12;
       const beforeRows = transcriptRows;
+      if (newer) {
+        if (!historyWindow) return;
+        let next = historyWindow;
+        for (let i = 0; i < maxPages; i++) {
+          const end = next.start + next.messages.length;
+          if (end >= Math.max(next.total, conversation?.total ?? 0)) break;
+          // Hosts without around support can safely advance one row at a time.
+          const target = outlineSupport ? { around: end } : { before: end + 1 };
+          const read = () => peer.call("chat.page", { taskId: task.id, ...target });
+          let page: ConversationPage;
+          try {
+            page = await (phoneLayout ? withHistoryTimeout(read) : read());
+          } catch (error) {
+            if (next === historyWindow) throw error;
+            break;
+          }
+          if (!sameHistory()) return;
+          const appended = appendPage(next, page);
+          if (appended === next) throw new Error("历史记录已变化，请重新打开会话");
+          next = appended;
+          if (visibleHistoryChanged(beforeRows, rowsFor(next), openTurns)) break;
+        }
+        if (sameHistory()) setAnchor(current => current === historyWindow ? next : current);
+        return;
+      }
       let accumulated: LoadedConversation = windowData;
       let stepCursor: HistoryCursor | undefined = cursor;
       const steps: HistoryStep[] = [];
@@ -1713,15 +1745,23 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       }
     };
     void load().catch(error => {
-      if (sameHistory()) setOlderFailure({ key: historyKey, reason: historyError(error, phoneLayout), question });
+      if (sameHistory()) setPagingFailure({ key: historyKey, reason: historyError(error, phoneLayout), action });
     }).finally(() => {
       if (activeHistoryLoad.current !== request) return;
       activeHistoryLoad.current = undefined;
-      setHistoryLoadKey(undefined);
+      setHistoryLoad(undefined);
     });
   }
   useLayoutEffect(() => () => { activeHistoryLoad.current = undefined; }, []);
-  const requestHistoryAtTop = useEffectEvent(() => loadOlder());
+  const fillShortHistory = useEffectEvent(() => {
+    const scroller = getDesktopScroller();
+    if (scroller?.clientHeight && scroller.scrollHeight <= scroller.clientHeight) loadHistory("newer");
+  });
+  useEffect(() => {
+    if (!desktopLayout || endsAtLatest || !visible || !online || returningBookmark || historyAnchorPending) return;
+    const frame = requestAnimationFrame(fillShortHistory);
+    return () => cancelAnimationFrame(frame);
+  }, [desktopLayout, endsAtLatest, historyKey, visible, online, returningBookmark, historyAnchorPending]);
   useEffect(() => {
     if (!loadingHistory || phoneLayout) return;
     const timer = setTimeout(() => setShowHistoryLoading(true), 200);
@@ -2233,7 +2273,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         // Keep native pull feedback only during the gesture. The header animates for every load path.
         refreshControl={phoneLayout ? <RefreshControl enabled={phoneHistoryEnabled && online && !loadingHistory}
           colors={[palette.accent]} refreshing={false}
-          onRefresh={() => { phoneHistoryRequested.current = true; loadOlder(true); }} /> : undefined}
+          onRefresh={() => { phoneHistoryRequested.current = true; loadHistory("older", true); }} /> : undefined}
         data={transcriptRows} keyExtractor={(item) => ("markdownKey" in item && item.markdownKey) || item.id}
         initialNumToRender={40} maxToRenderPerBatch={20} windowSize={9}
         onScrollToIndexFailed={({ index, averageItemLength }) => {
@@ -2282,12 +2322,15 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
           const nearEnd = contentSize.height - contentOffset.y - layoutMeasurement.height < 16;
           const movingUp = contentOffset.y < previousOffset.current;
+          const movingDown = contentOffset.y > previousOffset.current;
           previousOffset.current = contentOffset.y;
           if (phoneLayout) {
             setAtBottom(nearEnd || follow.current);
             if (scrollingByTouch.current && movingUp && contentOffset.y < 60 && !phoneHistoryRequested.current) {
               phoneHistoryRequested.current = true;
-              loadOlder();
+              loadHistory("older");
+            } else if (scrollingByTouch.current && movingDown && nearEnd && !endsAtLatest) {
+              loadHistory("newer");
             }
             return;
           }
@@ -2310,8 +2353,12 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
             returningBookmark?.sequence !== jumpSequence.current && !restoringOffset) {
             if (!follow.current && scroller) rememberDesktopChatBookmark(key, bookmarkEpoch, scroller);
           }
-          if (!follow.current && position.scrollTop <= 600 && intent && intent.direction <= 0 &&
-            intent.until >= performance.now() && position.scrollTop < intent.start.scrollTop) loadOlder();
+          if (!follow.current && intent && intent.until >= performance.now()) {
+            if (intent.direction <= 0 && position.scrollTop < intent.start.scrollTop && position.scrollTop <= historyLoadDistance)
+              loadHistory("older");
+            if (intent.direction >= 0 && position.scrollTop > intent.start.scrollTop && distanceFromChatTail(position) <= historyLoadDistance)
+              loadHistory("newer");
+          }
         }} scrollEventThrottle={32}
         onContentSizeChange={(_width, height) => {
           transcriptSize.current.content = height;
@@ -2334,12 +2381,12 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           </View>
           : !terminalChatShown && cursor ? (desktopLayout ? <div data-chat-older-history=""
             style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 4, minHeight: 36, padding: "4px 0" }}>
-            {failedToLoadHistory ? <View style={styles.olderHistoryStatus}>
+            {olderFailure ? <View style={styles.olderHistoryStatus}>
               <Text accessibilityRole="alert" style={styles.hint}>{olderFailure.reason}</Text>
-              <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true, olderFailure.question)}>
-                {olderFailure.question ? "重试跳转" : "重试"}
+              <Button kind="ghost" disabled={!online} onPress={() => loadHistory(olderFailure.action, true)}>
+                {olderFailure.action === "question" ? "重试跳转" : "重试"}
               </Button>
-            </View> : loadingHistory ? (showHistoryLoading &&
+            </View> : loadingOlder ? (showHistoryLoading &&
               <View style={styles.olderHistoryStatus}>
                 <ActivityIndicator size={16} color={palette.muted} accessibilityLabel="正在加载更早的消息" />
                 <Text style={styles.hint}>正在加载更早的消息…</Text>
@@ -2348,14 +2395,14 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
                 {historyNotice?.key === historyKey &&
                   <Text accessibilityLiveRegion="polite" style={styles.hint}>{historyNotice.text}</Text>}
                 <View style={styles.olderHistoryStatus}>
-                  <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true)}>加载更早的消息</Button>
+                  <Button kind="ghost" disabled={!online} onPress={() => loadHistory("older", true)}>加载更早的消息</Button>
                   {outlineSupport && pageStart > 0 &&
-                    <Button kind="ghost" disabled={!online} onPress={() => loadOlder(true, true)}>跳到更早提问</Button>}
+                    <Button kind="ghost" disabled={!online} onPress={() => loadHistory("question", true)}>跳到更早提问</Button>}
                 </View>
               </>}
           </div> : <View style={styles.phoneHistory}>
             {!online ? <Text accessibilityRole="alert" style={styles.hint}>主机离线</Text>
-              : loadingHistory ? <View style={styles.olderHistoryStatus}>
+              : loadingOlder ? <View style={styles.olderHistoryStatus}>
                 <AndroidWorkingSpinner />
                 <Text accessibilityLiveRegion="polite" style={styles.hint}>加载中</Text>
               </View>
@@ -2363,10 +2410,10 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
                 {historyNotice?.key === historyKey &&
                   <Text accessibilityLiveRegion="polite" style={styles.hint}>{historyNotice.text}</Text>}
                 <View style={[styles.olderHistoryStatus, { flexWrap: "wrap" }]}>
-                  {failedToLoadHistory && <Text accessibilityRole="alert" style={styles.historyError}>{olderFailure.reason}</Text>}
-                  <Button kind="ghost" onPress={() => loadOlder(true)}>{failedToLoadHistory && !olderFailure.question ? "重试" : "加载更多"}</Button>
-                  {outlineSupport && pageStart > 0 && <Button kind="ghost" onPress={() => loadOlder(true, true)}>
-                    {failedToLoadHistory && olderFailure.question ? "重试跳转" : "上一问"}
+                  {olderFailure && <Text accessibilityRole="alert" style={styles.historyError}>{olderFailure.reason}</Text>}
+                  <Button kind="ghost" onPress={() => loadHistory("older", true)}>{olderFailure?.action === "older" ? "重试" : "加载更多"}</Button>
+                  {outlineSupport && pageStart > 0 && <Button kind="ghost" onPress={() => loadHistory("question", true)}>
+                    {olderFailure?.action === "question" ? "重试跳转" : "上一问"}
                   </Button>}
                 </View>
               </>}
@@ -2379,7 +2426,16 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
                 <Text accessibilityLiveRegion="polite" style={styles.hint}>{historyNotice.text}</Text>
               </View> : null)
             : null}
-        ListFooterComponent={phoneLayout && promptCollapsed && task.permission
+        ListFooterComponent={!terminalChatShown && !endsAtLatest
+          ? <View style={[styles.olderHistoryStatus, { minHeight: 36, marginBottom: desktopLayout ? 32 : 0 }]}>
+            {loadingNewer ? (phoneLayout || showHistoryLoading) && <Text accessibilityLiveRegion="polite" style={styles.hint}>正在加载后续消息…</Text>
+              : <>
+                {newerFailure && <Text accessibilityRole="alert" style={styles.historyError}>{newerFailure.reason}</Text>}
+                <Button kind="ghost" disabled={!online || loadingHistory} onPress={() => loadHistory("newer", true)}>
+                  {newerFailure ? "重试" : "加载后续消息"}
+                </Button>
+              </>}
+          </View> : phoneLayout && promptCollapsed && task.permission
           ? <View style={styles.waiting}><ComposerIcon name={task.permission.kind === "question" ? "question" : "shield"} size={15} />
             <Text style={styles.waitingText}>{task.permission.kind === "question" ? "等待你的回答" : "等待审批"}</Text></View>
           : task.active && !task.permission && phonePlaceholder !== "loading" ? modern && !terminalChatShown

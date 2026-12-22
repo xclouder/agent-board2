@@ -1312,6 +1312,15 @@ export const teamDraft = requests["team.start"].extend({
 });
 
 export type Params<M extends Method> = z.input<(typeof requests)[M]>;
+export const providerModels = z.object({
+  choices: z.array(z.object({ id: z.string(), label: z.string() })),
+  current: z.string().optional(),
+  defaultModel: z.string().optional(),
+  settings: z.record(z.string(), z.object({
+    efforts: z.array(z.string()), defaultEffort: z.string().optional(), fast: z.boolean(),
+  })).optional(),
+});
+
 export interface Results {
   "team.plan": Task;
   "team.list": Team[];
@@ -1352,10 +1361,7 @@ export interface Results {
   "project.dictation.terms": Project;
   "provider.set": ProviderInfo;
   "provider.detect": ProviderInfo[];
-  "provider.models": Pick<AgentOption, "choices" | "current"> & {
-    defaultModel?: string;
-    settings?: Record<string, { efforts: string[]; defaultEffort?: string; fast: boolean }>;
-  };
+  "provider.models": z.infer<typeof providerModels>;
   "provider.default": ProviderInfo[];
   "provider.defaults": ProviderDefaults;
   "provider.environment": ProviderInfo;

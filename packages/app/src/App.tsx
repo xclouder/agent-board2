@@ -21,6 +21,7 @@ import { QuickAskDialog, QuickAskSettings } from "./QuickAsk";
 import { SidebarAction } from "./SidebarAction";
 import { Button, Dialog, ErrorText, Field, palette, stageStyle, taskDisplayStage, type TaskDisplayStage } from "./ui";
 import { useFleet, type Machine } from "./useFleet";
+import { preference } from "./preference";
 
 type ProjectScope = Required<Scope>;
 type Selection = { machine: string; task: string };
@@ -29,6 +30,10 @@ type Fleet = ReturnType<typeof useFleet>;
 
 const date = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const startupProjectKey = "agentboard2:last-desktop-project";
+const keyTasks = preference<ReadonlySet<string>>("agentboard2:key-tasks", new Set(), new Set(), raw => {
+  const entries: unknown = JSON.parse(raw);
+  return new Set(Array.isArray(entries) ? entries.filter(key => typeof key === "string") : []);
+}, keys => JSON.stringify([...keys]));
 const boardColumns = ["todo", "running", "waiting", "review", "done"] as const satisfies readonly TaskDisplayStage[];
 
 function conversationProjects(snapshot: Machine["snapshot"]) {
@@ -145,6 +150,13 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
     setAccountServer(undefined);
   }
   const [filter, setFilter] = useState("");
+  const [keyOnly, setKeyOnly] = useState(false);
+  const marked = keyTasks.useVisible();
+  function toggleKeyTask(key: string) {
+    const next = new Set(marked);
+    if (!next.delete(key)) next.add(key);
+    keyTasks.setVisible(next);
+  }
   const updates = useReleaseUpdates();
   const openAsk = useCallback(() => {
     setShowProjects(false);
@@ -212,14 +224,16 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
     if (scope && scope.machine !== machine.key) return [];
     return visible.flatMap((task) => {
       if (scope?.project && scope.project !== task.projectId) return [];
+      const key = JSON.stringify([machine.snapshot?.host.id ?? machine.key, task.id]);
+      if (keyOnly && !marked.has(key)) return [];
       const project = machine.snapshot?.projects.find((item) => item.id === task.projectId);
       const searchable = [task.title, task.description, task.teamMain?.label, task.roleLabel, task.teamNode?.name, task.teamNode?.goal, project?.name, machine.name]
         .filter(Boolean).join(" ").toLowerCase();
-      return searchable.includes(filter.trim().toLowerCase()) ? [{ task, machine, project }] : [];
+      return searchable.includes(filter.trim().toLowerCase()) ? [{ task, machine, project, key }] : [];
     });
-  }).sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt)), [taskIndex, scope, filter]);
+  }).sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt)), [taskIndex, scope, filter, keyOnly, marked]);
   const cardsByColumn = useMemo(() => {
-    const columns: Record<TaskDisplayStage, Card[]> = { todo: [], running: [], waiting: [], review: [], done: [] };
+    const columns: Record<TaskDisplayStage, typeof cards> = { todo: [], running: [], waiting: [], review: [], done: [] };
     for (const card of cards) columns[taskDisplayStage(card.task)].push(card);
     return columns;
   }, [cards]);
@@ -280,6 +294,12 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
   function openChat(machine: string, task: Pick<Task, "projectId" | "id">) {
     changeScope({ machine, project: task.projectId }, { task: task.id });
   }
+
+  const keyFilter = <Pressable accessibilityRole="checkbox" accessibilityLabel="只看关键任务" accessibilityState={{ checked: keyOnly }}
+    onPress={() => setKeyOnly(value => !value)}
+    style={[styles.keyFilter, keyOnly && { backgroundColor: palette.accentSoft, borderColor: palette.accent }]}>
+    <Text style={[styles.searchLabel, keyOnly && { color: palette.accent }]}>{keyOnly ? "★" : "☆"} 只看关键任务</Text>
+  </Pressable>;
 
   const navigation = <View style={[styles.rail, compact && styles.compactRail]}>
       <View style={[styles.brand, compact && styles.drawerBrand]}>
@@ -404,12 +424,13 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
           </Text>
           <Text style={styles.summary}>{cards.length} 项任务</Text>
         </View>
+        {!compact && keyFilter}
         {compact ? (
           fleet.machines.length === 0
             ? <Button kind="primary" onPress={openAccount}>多设备互联</Button>
             : <Button kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>
         ) : <View style={styles.searchRow}>
-          <Text style={styles.searchLabel}>筛选任务</Text>
+          {!denseBoard && <Text style={styles.searchLabel}>筛选任务</Text>}
           <View style={styles.searchBox}>
             <TextInput accessibilityLabel="筛选任务" value={filter} onChangeText={setFilter} placeholder="标题或项目"
               autoCapitalize="none" placeholderTextColor={palette.muted} style={styles.searchInput} />
@@ -419,6 +440,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
           </View>
         </View>}
       </View>
+      {compact && <View style={{ alignSelf: "flex-start", marginLeft: 13, marginBottom: 10 }}>{keyFilter}</View>}
       {compact && <View style={styles.tabs}>
         {boardColumns.map((stage) => <Pressable key={stage} accessibilityRole="button" accessibilityLabel={stageStyle[stage].title}
           accessibilityState={{ selected: stage === column }} onPress={() => setColumn(stage)}
@@ -442,12 +464,21 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
               </View>
             </View>
             <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.columnBody, denseBoard && { paddingHorizontal: 4 }]}>
-              {items.length ? items.map((item) => <TaskCard dense={denseBoard} key={`${item.machine.key}/${item.task.id}`} item={item}
-                act={(kind) => setTaskAction({ kind, item })}
-                open={() => item.task.stage === "todo"
-                  ? setSelection({ machine: item.machine.key, task: item.task.id })
-                  : openChat(item.machine.key, item.task)} />)
-                : <View style={styles.empty}><Text style={styles.emptyText}>{theme.empty}</Text></View>}
+              {items.length ? items.map((item) => {
+                const active = marked.has(item.key);
+                return <View key={item.key}>
+                  <TaskCard dense={denseBoard} item={item}
+                    act={(kind) => setTaskAction({ kind, item })}
+                    open={() => item.task.stage === "todo"
+                      ? setSelection({ machine: item.machine.key, task: item.task.id })
+                      : openChat(item.machine.key, item.task)} />
+                  <Pressable accessibilityRole="button"
+                    accessibilityLabel={`${active ? "取消关键标记" : "标为关键任务"} · ${item.task.title || item.task.description}`}
+                    onPress={() => toggleKeyTask(item.key)} style={[styles.star, denseBoard && { width: 28, height: 28 }]}>
+                    <Text style={{ fontSize: 19, color: active ? "#b46b00" : palette.muted }}>{active ? "★" : "☆"}</Text>
+                  </Pressable>
+                </View>;
+              }) : <View style={styles.empty}><Text style={styles.emptyText}>{keyOnly ? "无匹配项" : theme.empty}</Text></View>}
             </ScrollView>
           </View>;
         })}
@@ -465,19 +496,19 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
     {taskAction && (taskAction.kind === "edit" && taskAction.item.task.stage === "todo" &&
       taskAction.item.machine.snapshot?.capabilities?.taskWorkspace
       ? <BoardForm kind="task" fleet={fleet} machine={taskAction.item.machine} task={taskAction.item.task}
-          project={taskAction.item.project} close={() => setTaskAction(undefined)} openChat={openChat} />
+          project={taskAction.item.project} close={() => setTaskAction(undefined)} />
       : <TaskActionDialog action={taskAction} fleet={fleet} close={() => setTaskAction(undefined)} />)}
     {selection && (todo && todo.stage === "todo" && !todo.roleLabel && !todo.teamId &&
       todoMachine?.status === "online" && todoMachine.snapshot?.capabilities?.taskWorkspace
       ? <BoardForm key={todo.id} kind="task" fleet={fleet} machine={todoMachine} task={todo} launch
           project={todoMachine.snapshot.projects.find(p => p.id === todo.projectId)}
-          close={() => setSelection(undefined)} openChat={openChat} />
+          close={() => setSelection(undefined)} />
       : <TodoDetail key={`${selection.machine}/${selection.task}`} selection={selection}
       fleet={fleet} close={() => setSelection(undefined)} edit={(item) => {
         setSelection(undefined);
         setTaskAction({ kind: "edit", item });
-      }} openChat={(task) => openChat(selection.machine, task)} />)}
-    {form && <BoardForm key={form} kind={form} openChat={openChat} fleet={fleet} machine={scopedMachine} project={scopedProject}
+      }} />)}
+    {form && <BoardForm key={form} kind={form} fleet={fleet} machine={scopedMachine} project={scopedProject}
       close={() => setForm(undefined)} />}
     {asking && <QuickAskDialog fleet={fleet} close={() => setAsking(false)}
       configure={() => { setAsking(false); setSettings("ask"); }} />}
@@ -604,7 +635,7 @@ function TaskCard({ item: { task, machine, project }, dense, open, act }: {
     const { label, done, total, issue } = task.teamMain;
     return <Pressable accessibilityRole="button" accessibilityLabel={"团队任务 · " + task.title}
       onPress={()=>navigateTeam?.({machineKey:machine.key,id:task.teamId})} style={({pressed})=>[styles.card,dense&&{padding:7},pressed&&{backgroundColor:palette.accentSoft}]}>
-      <Text style={styles.cardScope} numberOfLines={1}>{[machine.name,project?.name].filter(Boolean).join(" / ")}</Text>
+      <Text style={styles.cardOrigin} numberOfLines={1}>{[machine.name,project?.name].filter(Boolean).join(" / ")}</Text>
       <Text style={styles.cardTitle} numberOfLines={2}>{task.title}</Text>
       <View style={styles.teamLine}><ComposerIcon name="fork" size={16} color={palette.accent}/>
         <Text style={styles.teamGoal} numberOfLines={1}>{label}</Text></View>
@@ -631,7 +662,7 @@ function TaskCard({ item: { task, machine, project }, dense, open, act }: {
   ] : undefined;
   return <ContextMenuButton options={options} accessibilityLabel={node ? `${badge} · ${goal} · ${title}` : task.title || task.description} onPress={open}
     style={({ pressed }) => [styles.card, dense && { padding: 7 }, pressed && { backgroundColor: palette.accentSoft }]}>
-    <Text style={styles.cardScope} numberOfLines={1}>{[machine.name, project?.name].filter(Boolean).join(" / ")}</Text>
+    <Text style={styles.cardOrigin} numberOfLines={1}>{[machine.name, project?.name].filter(Boolean).join(" / ")}</Text>
     {node && <View style={styles.teamLine}>
       <Text style={styles.teamBadge}>{badge}</Text>
       <Text style={styles.teamGoal} numberOfLines={2}>{goal}</Text>
@@ -649,8 +680,8 @@ function TaskCard({ item: { task, machine, project }, dense, open, act }: {
   </ContextMenuButton>;
 }
 
-function TodoDetail({ selection, close, fleet, openChat, edit }: {
-  selection: Selection; close(): void; fleet: Fleet; edit(item: Card): void; openChat(task: Task): void;
+function TodoDetail({ selection, close, fleet, edit }: {
+  selection: Selection; close(): void; fleet: Fleet; edit(item: Card): void;
 }) {
   const machine = fleet.machines.find(({ key }) => key === selection.machine);
   const task = machine?.snapshot?.tasks.find(({ id }) => id === selection.task);
@@ -666,7 +697,8 @@ function TodoDetail({ selection, close, fleet, openChat, edit }: {
     setError(undefined);
     try {
       const client = fleet.clientFor(machine.key);
-      openChat(await client.call("task.start", { taskId: task.id, ...execution, options: execution.options ?? null }));
+      await client.call("task.start", { taskId: task.id, ...execution, options: execution.options ?? null });
+      close();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -730,6 +762,10 @@ const styles = StyleSheet.create({
   summary: { fontSize: 13, marginTop: 4, color: palette.secondary },
   searchRow: { flexDirection: "row", alignItems: "center", gap: 10, alignSelf: "center" },
   searchLabel: { color: palette.secondary, fontWeight: "600", fontSize: 13 },
+  keyFilter: { alignSelf: "center", justifyContent: "center", height: 40, paddingHorizontal: 10,
+    borderWidth: 1, borderColor: palette.edge, borderRadius: 8, backgroundColor: palette.paper },
+  star: { position: "absolute", right: 0, top: 0, width: 40, height: 40, alignItems: "center", justifyContent: "center" },
+  cardOrigin: { color: palette.muted, fontSize: 12, paddingRight: 24 },
   searchBox: { justifyContent: "center" },
   searchIcon: { position: "absolute", left: 11 },
   searchInput: { width: 210, height: 40, paddingLeft: 36, paddingRight: 10, borderRadius: 8, borderWidth: 1,

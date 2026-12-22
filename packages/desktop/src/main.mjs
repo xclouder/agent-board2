@@ -12,6 +12,7 @@ import { installVideoStreams } from "./video-stream.mjs";
 import { desktopUpdates } from "./updates.mjs";
 import { withWorkspaceShellTarget } from "./workspace-shell.mjs";
 import { workspaceDownloadHandler } from "./workspace-download.mjs";
+import { daemonRequest } from "./daemon-request.mjs";
 import { previewReport } from "./html-report.mjs";
 import { copyFileToClipboard, exportReply } from "./reply-export.mjs";
 import { chatBrowserPartition, installChatBrowser, prepareChatBrowser } from "./chat-browser.mjs";
@@ -67,44 +68,19 @@ function createWindow() {
   return window;
 }
 
-async function findDaemon() {
+async function findDaemon({ required = false } = {}) {
   try {
     const saved = JSON.parse(await readFile(join(home, "connection.json"), "utf8"));
     if (!Number.isSafeInteger(saved.pid) || saved.pid <= 0 || !saved.direct) return undefined;
     process.kill(saved.pid, 0);
-    const snapshot = await daemonRequest(saved.direct).catch(() => undefined);
+    const snapshot = await daemonRequest(saved.direct).catch((error) => {
+      if (required) throw error;
+    });
     if (snapshot?.host?.id) return { ...saved, snapshot };
   } catch (error) {
     if (!["ENOENT", "ESRCH"].includes(error.code)) throw error;
   }
   return undefined;
-}
-
-function daemonRequest({ url, token }, method, params = {}) {
-  const endpoint = new URL(url);
-  if (endpoint.protocol !== "ws:" || endpoint.hostname !== "127.0.0.1" || endpoint.pathname !== "/ws") {
-    return Promise.reject(new Error("本机 daemon 地址无效"));
-  }
-  return new Promise((done, fail) => {
-    const socket = new WebSocket(url);
-    const timeout = setTimeout(() => finish(undefined, new Error("本机 daemon 无响应")), method==="workspace.open"?15000:1500);
-    function finish(result, error) {
-      clearTimeout(timeout);
-      if (socket.readyState < 2) socket.close();
-      if (error) fail(error);
-      else done(result);
-    }
-    socket.onopen = () => socket.send(JSON.stringify({ id: 0, method: "auth", params: { token, rpc: { min: 1, max: 2 } } }));
-    socket.onmessage = ({ data }) => {
-      try {
-        const reply = JSON.parse(data);
-        if (reply.error) finish(undefined, new Error(reply.error));
-        else if (reply.id === 0 && reply.result?.host?.id && method) socket.send(JSON.stringify({ id: 1, method, params }));
-        else if (reply.id === (method ? 1 : 0)) finish(reply.result);
-      } catch (error) { finish(undefined, error); }
-    };
-    socket.onerror = socket.onclose = () => finish(undefined, new Error("无法连接本机 daemon"));
-  });
 }
 
 let installingUpdate = false;
@@ -330,14 +306,13 @@ if (ownsInstance) void app.whenReady().then(() => {
         typeof path !== "string" || path.length > 4096 || !["open", "reveal", "copy", "prefer-editor"].includes(action)) {
       throw new Error("文件操作参数无效");
     }
-    const local = await findDaemon();
+    const local = await findDaemon({ required: true });
     const workspace=activeWorkspaces.get(event.sender);
     if(!local)throw new Error("本机服务未连接");
     if (!workspace && hostId !== local.snapshot.host.id) throw new Error("本机无法打开其他主机上的文件");
     if (!local.snapshot.capabilities?.workspaceNativePaths) throw new Error("本机 daemon 版本过旧，请更新后重试");
-    const open=()=>daemonRequest(local.direct,"workspace.open",workspace);
-    if(workspace&&(await daemonRequest(await open())).host?.id!==hostId)throw new Error("当前个人空间无法访问该文件");
-    const source = await daemonRequest(workspace?await open():local.direct, "chat.workspace.nativePath", { taskId, path });
+    const direct = workspace ? await daemonRequest(local.direct, "workspace.open", workspace) : local.direct;
+    const source = await daemonRequest(direct, "chat.workspace.nativePath", { taskId, path }, hostId);
     return withWorkspaceShellTarget(source, path, action, async (target) => {
       assertRenderer(event);
       if (target.action === "editor") return false;
