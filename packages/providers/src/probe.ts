@@ -70,7 +70,7 @@ export async function probeProvider(
   try {
     const init = record(await rpc.request("initialize", {
       ...(native === "acp" && { protocolVersion: 1, clientCapabilities: {} }),
-      clientInfo: { name: "agentboard2", title: "AgentBoard2", version: "0.0.30" },
+      clientInfo: { name: "agentboard2", title: "AgentBoard2", version: "0.0.31" },
     }, 28_000));
     chat = native === "codex" || init.protocolVersion === 1;
     const agentVersion = record(init.agentInfo).version;
