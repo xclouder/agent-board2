@@ -30,7 +30,7 @@ type Fleet = ReturnType<typeof useFleet>;
 
 const date = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const startupProjectKey = "agentboard2:last-desktop-project";
-const keyTasks = preference<ReadonlySet<string>>("agentboard2:key-tasks", new Set(), new Set(), raw => {
+const localKeyTasks = preference<ReadonlySet<string>>("agentboard2:key-tasks", new Set(), new Set(), raw => {
   const entries: unknown = JSON.parse(raw);
   return new Set(Array.isArray(entries) ? entries.filter(key => typeof key === "string") : []);
 }, keys => JSON.stringify([...keys]));
@@ -151,11 +151,21 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
   }
   const [filter, setFilter] = useState("");
   const [keyOnly, setKeyOnly] = useState(false);
-  const marked = keyTasks.useVisible();
-  function toggleKeyTask(key: string) {
-    const next = new Set(marked);
-    if (!next.delete(key)) next.add(key);
-    keyTasks.setVisible(next);
+  const marked = localKeyTasks.useVisible();
+  const [markError, setMarkError] = useState<string>();
+  async function toggleKeyTask({ machine, task, key, active }: Card & { key: string; active: boolean }) {
+    setMarkError(undefined);
+    if (!machine.snapshot?.capabilities?.keyTasks) {
+      const next = new Set(marked);
+      if (!next.delete(key)) next.add(key);
+      localKeyTasks.setVisible(next);
+      return;
+    }
+    try {
+      await fleet.clientFor(machine.key).call("task.setKey", { taskId: task.id, keyTask: !active });
+    } catch {
+      setMarkError("关键标记同步失败，请检查连接后重试");
+    }
   }
   const updates = useReleaseUpdates();
   const openAsk = useCallback(() => {
@@ -220,16 +230,35 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
     for (const task of visible) counts.set(task.projectId, (counts.get(task.projectId) ?? 0) + 1);
     return { machine, visible, counts };
   }), [fleet.machines]);
+  const imported = useRef(new WeakMap<object, Set<string>>());
+  useEffect(() => {
+    if (!marked.size) return;
+    for (const { machine, visible } of taskIndex) {
+      if (machine.status !== "online" || !machine.snapshot?.capabilities?.keyTasks) continue;
+      const client = fleet.connectedClient(machine.key);
+      if (!client) continue;
+      const attempted = imported.current.get(client) ?? new Set<string>();
+      imported.current.set(client, attempted);
+      for (const task of visible) {
+        if (task.keyTask !== undefined || attempted.has(task.id) ||
+            !marked.has(JSON.stringify([machine.snapshot.host.id, task.id]))) continue;
+        attempted.add(task.id);
+        void client.call("task.setKey", { taskId: task.id, keyTask: true, ifUnset: true })
+          .catch(() => setMarkError("旧关键标记同步失败，请重新连接看板"));
+      }
+    }
+  }, [taskIndex, marked]);
   const cards = useMemo(() => taskIndex.flatMap(({machine, visible}) => {
     if (scope && scope.machine !== machine.key) return [];
     return visible.flatMap((task) => {
       if (scope?.project && scope.project !== task.projectId) return [];
       const key = JSON.stringify([machine.snapshot?.host.id ?? machine.key, task.id]);
-      if (keyOnly && !marked.has(key)) return [];
+      const active = task.keyTask ?? marked.has(key);
+      if (keyOnly && !active) return [];
       const project = machine.snapshot?.projects.find((item) => item.id === task.projectId);
       const searchable = [task.title, task.description, task.teamMain?.label, task.roleLabel, task.teamNode?.name, task.teamNode?.goal, project?.name, machine.name]
         .filter(Boolean).join(" ").toLowerCase();
-      return searchable.includes(filter.trim().toLowerCase()) ? [{ task, machine, project, key }] : [];
+      return searchable.includes(filter.trim().toLowerCase()) ? [{ task, machine, project, key, active }] : [];
     });
   }).sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt)), [taskIndex, scope, filter, keyOnly, marked]);
   const cardsByColumn = useMemo(() => {
@@ -300,6 +329,19 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
     style={[styles.keyFilter, keyOnly && { backgroundColor: palette.accentSoft, borderColor: palette.accent }]}>
     <Text style={[styles.searchLabel, keyOnly && { color: palette.accent }]}>{keyOnly ? "★" : "☆"} 只看关键任务</Text>
   </Pressable>;
+
+  const taskSearch = <View style={[styles.searchBox, compact && { flex: 1, minWidth: 0 }]}>
+    <TextInput accessibilityLabel="筛选任务" value={filter} onChangeText={setFilter} placeholder="标题或项目"
+      autoCapitalize="none" autoCorrect={false} returnKeyType="search" placeholderTextColor={palette.muted}
+      style={[styles.searchInput, compact && { width: "100%", fontSize: 16 }, compact && !!filter && { paddingRight: 38 }]} />
+    <View pointerEvents="none" style={styles.searchIcon}>
+      <ComposerIcon name="search" color={palette.muted} size={17} />
+    </View>
+    {compact && !!filter && <Pressable accessibilityRole="button" accessibilityLabel="清除任务搜索"
+      onPress={() => setFilter("")} style={styles.clearSearch}>
+      <ComposerIcon name="close" color={palette.muted} size={17} />
+    </Pressable>}
+  </View>;
 
   const navigation = <View style={[styles.rail, compact && styles.compactRail]}>
       <View style={[styles.brand, compact && styles.drawerBrand]}>
@@ -431,16 +473,11 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
             : <Button kind="primary" label="新建任务" onPress={() => openForm("task")}>＋ 新建任务</Button>
         ) : <View style={styles.searchRow}>
           {!denseBoard && <Text style={styles.searchLabel}>筛选任务</Text>}
-          <View style={styles.searchBox}>
-            <TextInput accessibilityLabel="筛选任务" value={filter} onChangeText={setFilter} placeholder="标题或项目"
-              autoCapitalize="none" placeholderTextColor={palette.muted} style={styles.searchInput} />
-            <View pointerEvents="none" style={styles.searchIcon}>
-              <ComposerIcon name="search" color={palette.muted} size={17} />
-            </View>
-          </View>
+          {taskSearch}
         </View>}
       </View>
-      {compact && <View style={{ alignSelf: "flex-start", marginLeft: 13, marginBottom: 10 }}>{keyFilter}</View>}
+      {compact && <View style={styles.compactFilters}>{taskSearch}{keyFilter}</View>}
+      <ErrorText error={markError} />
       {compact && <View style={styles.tabs}>
         {boardColumns.map((stage) => <Pressable key={stage} accessibilityRole="button" accessibilityLabel={stageStyle[stage].title}
           accessibilityState={{ selected: stage === column }} onPress={() => setColumn(stage)}
@@ -465,7 +502,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
             </View>
             <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.columnBody, denseBoard && { paddingHorizontal: 4 }]}>
               {items.length ? items.map((item) => {
-                const active = marked.has(item.key);
+                const { active } = item;
                 return <View key={item.key}>
                   <TaskCard dense={denseBoard} item={item}
                     act={(kind) => setTaskAction({ kind, item })}
@@ -474,11 +511,12 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
                       : openChat(item.machine.key, item.task)} />
                   <Pressable accessibilityRole="button"
                     accessibilityLabel={`${active ? "取消关键标记" : "标为关键任务"} · ${item.task.title || item.task.description}`}
-                    onPress={() => toggleKeyTask(item.key)} style={[styles.star, denseBoard && { width: 28, height: 28 }]}>
+                    disabled={item.machine.status !== "online" && !!item.machine.snapshot?.capabilities?.keyTasks}
+                    onPress={() => toggleKeyTask(item)} style={[styles.star, denseBoard && { width: 28, height: 28 }]}>
                     <Text style={{ fontSize: 19, color: active ? "#b46b00" : palette.muted }}>{active ? "★" : "☆"}</Text>
                   </Pressable>
                 </View>;
-              }) : <View style={styles.empty}><Text style={styles.emptyText}>{keyOnly ? "无匹配项" : theme.empty}</Text></View>}
+              }) : <View style={styles.empty}><Text style={styles.emptyText}>{keyOnly || filter.trim() ? "无匹配项" : theme.empty}</Text></View>}
             </ScrollView>
           </View>;
         })}
@@ -767,6 +805,8 @@ const styles = StyleSheet.create({
   star: { position: "absolute", right: 0, top: 0, width: 40, height: 40, alignItems: "center", justifyContent: "center" },
   cardOrigin: { color: palette.muted, fontSize: 12, paddingRight: 24 },
   searchBox: { justifyContent: "center" },
+  compactFilters: { flexDirection: "row", gap: 8, paddingHorizontal: 13, marginBottom: 10 },
+  clearSearch: { position: "absolute", right: 0, width: 40, height: 40, alignItems: "center", justifyContent: "center" },
   searchIcon: { position: "absolute", left: 11 },
   searchInput: { width: 210, height: 40, paddingLeft: 36, paddingRight: 10, borderRadius: 8, borderWidth: 1,
     borderColor: palette.edge, backgroundColor: palette.paper, color: palette.ink, fontSize: 14 },

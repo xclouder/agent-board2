@@ -161,6 +161,7 @@ export interface TokenCounts {
   total: number;
 }
 export interface Task {
+  keyTask?: boolean;
   roleLabel?: string;
   roleDefaults?: { model?: string; effort?: string };
   teamMain?: { label: string; total: number; done: number; issue?: string };
@@ -683,7 +684,7 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { teamAccess?: TeamAccess; providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; personalWorkspaces?: boolean; singleHostBoard?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; taskSettings?: boolean; roleTaskOptions?: boolean; taskReviewActions?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; todoExecution?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
+  capabilities?: { teamAccess?: TeamAccess; providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; personalWorkspaces?: boolean; singleHostBoard?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; keyTasks?: boolean; taskSettings?: boolean; roleTaskOptions?: boolean; taskReviewActions?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; todoExecution?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
   projectParent?: string;
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
@@ -1295,6 +1296,7 @@ export const requests = {
     projectId: id.nullish(), cwd: text.nullish(), execution: taskExecution.nullish(),
     attachments: taskAttachments.optional(),
   }),
+  "task.setKey": z.object({ taskId: id, keyTask: z.boolean(), ifUnset: z.boolean().optional() }),
   "task.delete": z.object({ taskId: id }),
   "task.get": z.object({ taskId: id }),
   "task.options": z.object({ providerId: id, projectId: id.optional(), cwd: text.optional(), model: id.optional() }),
@@ -1481,6 +1483,7 @@ export interface Results {
   "chat.terminal.newChat": Task;
   "task.create": Task;
   "task.update": Task;
+  "task.setKey": boolean;
   "task.delete": boolean;
   "task.get": Conversation & { draftAttachments?: ChatAttachment[] };
   "task.options": TaskOptions;

@@ -307,6 +307,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "chat.terminal.newChat": (input: unknown) => board.terminalNewChat(requests["chat.terminal.newChat"].parse(input).taskId),
       "task.create": (input: unknown) => board.create(requests["task.create"].parse(input)),
       "task.update": (input: unknown) => board.updateTask(requests["task.update"].parse(input)),
+      "task.setKey": (input: unknown) => board.setKeyTask(requests["task.setKey"].parse(input)),
       "task.delete": (input: unknown) => board.deleteTask(requests["task.delete"].parse(input).taskId),
       "task.get": (input: unknown) => board.getTask(requests["task.get"].parse(input).taskId),
       "task.options": (input: unknown, _owner: string, signal: AbortSignal) =>

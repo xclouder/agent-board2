@@ -353,6 +353,26 @@ async function agyProject() {
   return { home, daemon, client, projectId: project.id, providerId, marker: join(project.path, ".agy-options") };
 }
 
+test("Antigravity accepts direct and queued steering during one streaming reply", async () => {
+  const { client, projectId, providerId } = await agyProject();
+  const { id: taskId } = await client.call("chat.create", { projectId, providerId });
+  const page = () => client.call("chat.page", { taskId });
+  await client.call("chat.send", { taskId, messageId: "initial", draft: { text: "Start streaming" } });
+  await expect.poll(async () => (await page()).messages.at(-1)?.text).toBe("Start streaming!");
+  expect((await page()).task.controls?.steer).toBe(true);
+  await client.call("chat.send", { taskId, messageId: "extra", draft: { text: "More" }, intent: "steer", expectedTurn: "initial" });
+  expect((await page()).task.activeChatTurn).toBe("initial");
+  await client.call("chat.send", { taskId, messageId: "last", draft: { text: "Reject steer" } });
+  await expect(client.call("chat.queue.send", { taskId, messageId: "last", expectedTurn: "initial" })).rejects.toThrow("Steering rejected");
+  expect((await page()).queued?.map(row => row.id)).toEqual(["last"]);
+  await client.call("chat.queue.edit", { taskId, messageId: "last", draft: { text: "Finish" } });
+  await client.call("chat.queue.send", { taskId, messageId: "last", expectedTurn: "initial" });
+  const { messages } = await waitTask(client, taskId, "running");
+  expect(messages.filter(row => row.role === "user").map(row => row.id)).toEqual(["initial", "extra", "last"]);
+  expect(messages.filter(row => row.role === "assistant").map(row => row.text)).toEqual(["Start streaming!More!Finish!"]);
+  expect((await page()).queued ?? []).toEqual([]);
+});
+
 test("Antigravity tasks restore catalog presets as ACP model and thinking level across restarts", async () => {
   const { home, daemon, client, projectId, providerId, marker } = await agyProject();
   const catalog = await client.call("provider.models", { providerId });
@@ -1128,6 +1148,33 @@ afterEach(async () => {
   clients.splice(0).forEach((client) => client.close());
   for (const daemon of daemons.splice(0)) await daemon.close();
   for (const path of temp.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
+});
+
+test("key marks sync in both directions and stale local stars cannot undo a clear", async () => {
+  const home = scratch();
+  const daemon = await start({ home });
+  const { connection } = daemon;
+  const a = await connect(connection.direct);
+  const { id: projectId } = await a.call("project.add", { path: scratch() });
+  const task = await a.call("task.create", { projectId, description: "Shared" });
+  let board: Snapshot;
+  const b = new BoardClient(connection.direct, { board: next => { board = next; } }, socket);
+  clients.push(b);
+  board = await b.connect();
+  const taskId = task.id;
+  await a.call("task.setKey", { taskId, keyTask: true, ifUnset: true });
+  await expect.poll(() => board.tasks[0]?.keyTask).toBe(true);
+  expect(board.tasks[0].updatedAt).toBe(task.updatedAt);
+  await b.call("task.setKey", { taskId, keyTask: false });
+  await expect(a.call("task.setKey", { taskId, keyTask: true, ifUnset: true })).resolves.toBe(false);
+  expect((await a.call("board.get", {})).tasks[0].keyTask).toBe(false);
+  await a.call("task.setKey", { taskId, keyTask: true });
+  expect((await b.call("task.get", { taskId })).task.keyTask).toBe(true);
+  a.close();
+  b.close();
+  await daemon.close();
+  const restarted = await connect((await start({ home })).connection.direct);
+  expect((await restarted.call("board.get", {})).tasks[0].keyTask).toBe(true);
 });
 
 test("chooses the highest shared RPC version and identifies the endpoint that must update", async () => {

@@ -39,7 +39,7 @@ export interface AgentSession {
   hasWorker?(id: string): boolean;
   workerPrompt?(id: string): PermissionRequest | undefined;
   respondToWorker?(id: string, promptId: string, response: ChatWorkerResponse): void;
-  steer?(text: string, attachments: ChatAttachment[], messageId: string): Promise<string>;
+  steer?(text: string, attachments: ChatAttachment[], messageId: string): Promise<string | undefined>;
   fork?(lastTurnId?: string): Promise<string>;
   rewind?(beforeTurnId: string): Promise<void>;
   nativeTail?(): Promise<string | null>;

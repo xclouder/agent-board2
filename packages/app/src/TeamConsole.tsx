@@ -143,7 +143,7 @@ export function TeamConsole(props: Props) {
           const current = list.find(n => n.task?.active) ?? list.find(n => !n.m.submitted) ?? list.at(-1)!;
           const delivered = list.filter(n => n.m.submitted).length;
           const pending = team.notes?.some(n => !n.delivered && list.some(item => item.i === n.to));
-          return <View key={name} style={[s.box, { flexBasis: 340, flexGrow: 1, alignSelf: "stretch" }]}>
+          return <View key={name} style={[s.box, { flexBasis: 340, flexGrow: 1, flexShrink: 1, alignSelf: "stretch" }]}>
             <View style={s.row}>
               <View style={[s.avatar, pending && { borderColor: amber, borderWidth: 2 }]}>
                 <ProviderIcon id={current.m.providerId} label={name} size={20} />

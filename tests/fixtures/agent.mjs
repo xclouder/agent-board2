@@ -11,6 +11,7 @@ let sessionId;
 let turnId;
 let teamToolNames = [];
 let turn;
+let steeringPrompt;
 let permission;
 let goal = null;
 const agyCatalog = provider === "antigravity" && process.env.FIXTURE_AGY_MODELS === "1";
@@ -392,6 +393,22 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         }
       }
       const prompt = (params.input ?? params.prompt)[0].text;
+      if (agyCatalog && (prompt === "Start streaming" || steeringPrompt !== undefined)) {
+        if (prompt === "Reject steer") {
+          send({ id, error: { code: -32602, message: "Steering rejected" } });
+          break;
+        }
+        if (steeringPrompt !== undefined) respond(steeringPrompt, { stopReason: "end_turn" });
+        steeringPrompt = id;
+        notify("session/update", { sessionId, update: {
+          sessionUpdate: "agent_message_chunk", content: { type: "text", text: prompt + "!" },
+        } });
+        if (prompt === "Finish") {
+          steeringPrompt = undefined;
+          respond(id, { stopReason: "end_turn" });
+        }
+        break;
+      }
       if (agyCatalog) writeFileSync(".agy-options", JSON.stringify({ model: agyModel, thought_level: agyLevel }));
       if (provider === "cursor") writeFileSync(join(process.cwd(), ".agentboard-cursor-prompt"), JSON.stringify({ prompt, model: cursorModel }));
       if (codex) respond(id, { turn: { id: turnId } });

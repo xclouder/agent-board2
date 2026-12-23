@@ -134,6 +134,14 @@ export async function acpSession(
   const settledItems = new Set<string>();
   let currentSession: string | undefined;
   const controls: AgentControls = { options: [], commands: [] };
+  let pendingPrompt: Promise<unknown> | undefined;
+  function sendPrompt(text: string, attachments: ChatAttachment[]) {
+    if (!controls.image && attachments.some((item) => item.kind === "image")) throw new Error("该 Provider 不支持图片附件");
+    return rpc.request("session/prompt", {
+      sessionId: currentSession,
+      prompt: [{ type: "text", text }, ...attachments.map(attachmentContent)],
+    }, 60 * 60_000);
+  }
   let piAdapter = false;
   let speed: ReturnType<typeof speedBinding>;
   const optionMethods = new Map<string, string>();
@@ -239,6 +247,7 @@ export async function acpSession(
     const params = { cwd: launch.cwd, mcpServers: [] };
     const capabilities = record(init.agentCapabilities);
     controls.image = record(capabilities.promptCapabilities).image === true;
+    if (antigravity) controls.steer = true;
     controls.resume = capabilities.loadSession === true || Boolean(record(capabilities.sessionCapabilities).resume);
     controls.fork = Boolean(record(capabilities.sessionCapabilities).fork);
     if (previousId) {
@@ -280,6 +289,21 @@ export async function acpSession(
       get closed() { return rpc.closed; },
       controls: () => structuredClone(controls),
       cancel: () => rpc.notify("session/cancel", { sessionId: currentSession }),
+      ...(antigravity && { async steer(text: string, attachments: ChatAttachment[]) {
+        const previous = pendingPrompt;
+        if (!previous) throw new Error("当前轮次无法接收插话");
+        // agy acknowledges steering by completing the previous prompt. The new
+        // request stays open for the rest of the same streamed reply.
+        const next = sendPrompt(text, attachments);
+        pendingPrompt = next;
+        try {
+          await Promise.race([previous, next]);
+        } catch (error) {
+          if (pendingPrompt === next) pendingPrompt = previous;
+          throw error;
+        }
+        return undefined;
+      } }),
       ...(controls.fork && { async fork(lastTurnId?: string) {
         if (lastTurnId) throw new Error("此 Agent 只支持复制完整会话");
         const result = record(await rpc.request("session/fork", { sessionId: currentSession, ...params }));
@@ -306,11 +330,13 @@ export async function acpSession(
         text = "";
         turnUpdates = new AcpTurnUpdates();
         try {
-          if (!controls.image && attachments.some((item) => item.kind === "image")) throw new Error("该 Provider 不支持图片附件");
-          const result = record(await rpc.request("session/prompt", {
-            sessionId: currentSession,
-            prompt: [{ type: "text", text: prompt }, ...attachments.map(attachmentContent)],
-          }, 60 * 60_000));
+          pendingPrompt = sendPrompt(prompt, attachments);
+          let current: Promise<unknown>;
+          let result: Record<string, unknown>;
+          do {
+            current = pendingPrompt;
+            result = record(await current);
+          } while (current !== pendingPrompt);
           const usage = record(result.usage);
           const { inputTokens, outputTokens, totalTokens, cachedReadTokens } = usage;
           if (typeof inputTokens === "number" && typeof outputTokens === "number") {
@@ -336,6 +362,7 @@ export async function acpSession(
           }
           return text;
         } finally {
+          pendingPrompt = undefined;
           hooks = undefined;
           for (const item of activeItems) settledItems.add(item);
           activeItems.clear();

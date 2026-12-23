@@ -232,7 +232,7 @@ export class Board {
         chatWorkspace: true, chatWorkspaceWrite: true, chatQueueActions: true, chatQueueEditReceipts: true,
         chatRewindReceipts: true, chatForkFromReply: true, chatCompaction: true, chatContextClear: true,
         chatResumeHistory: true, chatResumeScopes: true, chatResumeHostWide: true, chatResumePreview: true, chatResumeSummaries: true, chatResumeDepth: true, chatResumeActions: true, chatMessageOutline: true, chatFindOccurrences: true, chatFindOrdered: true, chatFindProse: true, chatFindFileEdits: true,
-        projectAssociations: true, projectRemoval: true, taskEditing: true, taskSettings: true, roleTaskOptions: true, taskReviewActions: true, taskWorkspace: true, todoExecution: true, quickAsk: true, dictationVocabulary: true,
+        projectAssociations: true, projectRemoval: true, taskEditing: true, keyTasks: true, taskSettings: true, roleTaskOptions: true, taskReviewActions: true, taskWorkspace: true, todoExecution: true, quickAsk: true, dictationVocabulary: true,
         hostDictation: supportsHostDictation, workspaceDocuments: true, workspaceFileLinks: true, workspaceNativePaths: true, workspaceDownload: true,
         chatImages: true, taskAttachments: true, diagnostics: true, chatWorkers: true, chatLinkPreview: true, chatGitHubLinkPreview: true,
         remoteChatBrowser: this.remoteChatBrowser, remotePortPreview: this.remotePortPreview,
@@ -2557,6 +2557,19 @@ export class Board {
     }, attachments);
     this.publishTask(taskId);
     return this.visibleTask(changed);
+  }
+
+  setKeyTask({ taskId, keyTask, ifUnset }: Params<"task.setKey">): boolean {
+    const { task } = this.entry(taskId);
+    if (task.kind === "chat") throw new Error("此操作仅支持看板任务");
+    // Explicit false prevents a legacy device from re-importing a cleared star.
+    if (task.keyTask === keyTask || (ifUnset && task.keyTask !== undefined)) return task.keyTask;
+    // Keep the board order and execution timestamps unchanged.
+    this.store.update(state => {
+      state.tasks.find(row => row.task.id === taskId)!.task.keyTask = keyTask;
+    });
+    this.publishTask(taskId);
+    return keyTask;
   }
 
   deleteTask(taskId: string): boolean {
