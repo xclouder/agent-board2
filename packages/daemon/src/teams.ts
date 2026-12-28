@@ -4,6 +4,7 @@ import type { Board } from "./board.js";
 import type { Store } from "./store.js";
 
 import { assess, contractPrompt, validateContract } from "./team-quality.js";
+import { assessReviewStep, reviewInstructions, revisionPrompt, validateReviewPlan, verifyReviewVersion } from "./team-review.js";
 
 function logEvent(team: Team, text: string, index?: number) {
   (team.events ??= []).push({ at: new Date().toISOString(), text, index });
@@ -46,8 +47,19 @@ export class Teams {
     return reply?.text;
   }
 
+  private workflowReplyId(member: Member) {
+    const entry = this.entry(member);
+    if (!entry) return;
+    return entry.messages.findLast(m => entry.task.stage === "done" ? m.role === "assistant" : m.teamReply === "submitted")?.id;
+  }
+
   private result(member: Member) {
     const text = this.reportText(member);
+    if (member.workflowStep) {
+      if (!member.revisionRequest && member.verdict === "pass" && !member.error &&
+          member.failedReply === this.workflowReplyId(member)) return text;
+      return;
+    }
     if (text && !member.removed && assess(member, text).pass) return text;
   }
 
@@ -238,7 +250,7 @@ export class Teams {
     return "团队已更新";
   }
 
-  start({ todo, orgVersions, rosterId, taskTitle, executionPrompt, stagedId, revision, captainControl, projectId, goal, members, captain, name, maxParallel, maxRepairs, sourceTaskId }: Params<"team.start">) {
+  start({ todo, orgVersions, workflow, rosterId, taskTitle, executionPrompt, stagedId, revision, captainControl, projectId, goal, members, captain, name, maxParallel, maxRepairs, sourceTaskId }: Params<"team.start">) {
     const snapshot = this.board.snapshot();
     if (!snapshot.projects.some(p => p.id === projectId)) throw new Error("请选择有效项目");
     if (sourceTaskId) {
@@ -251,7 +263,7 @@ export class Teams {
     if (rosterId && !roster) throw new Error("常驻团队已移除");
     if (roster) name = roster.name;
     if (roster && rosterId?.startsWith("org:")) {
-      ({ members, captain, executionPrompt, maxParallel, maxRepairs } = roster);
+      ({ members, captain, executionPrompt, maxParallel, maxRepairs, workflow } = roster);
       captainControl = false;
     }
     const organizationVersions=this.board.library.versions([rosterId,...members.map(m=>m.roleId)],orgVersions);
@@ -260,7 +272,14 @@ export class Teams {
       const lock = locks.find(l => l.role.id === member.roleId);
       if (lock && lock.role.providerId !== member.providerId) throw new Error("角色执行器已变更，请重新绑定");
     }
-    const plan = [...members, {
+    if (workflow) {
+      validateReviewPlan(members);
+      // Bind verification to the approved commands even when the implementation report is truncated.
+      members = members.map(m => m.kind === "verification" && !m.verify ? { ...m, verify: members[0].verify } : m);
+      captainControl = false;
+      maxRepairs ??= 2;
+    }
+    const plan: Member[] = [...members.map(m => workflow ? { ...m, workflowStep: true } : m), {
       ...captain, title: "负责人汇总", write: false, needs: members.map((_, i) => i),
       instruction: "核对各成员交付与团队目标，汇总成果、验证情况、冲突和未解决的问题，提交给用户验收。",
     }];
@@ -274,13 +293,13 @@ export class Teams {
       this.mutate(stagedId, (t, state) => {
         (state.teamLocks ??= {})[t.id] = locks;
         Object.assign(t,{ rosterId,taskTitle,organizationVersions });
-        Object.assign(t, { goal, name, members: plan, staged: false, status: "running", maxParallel, maxRepairs, captainControl, executionPrompt });
+        Object.assign(t, { goal, name, workflow, members: plan, staged: false, status: "running", maxParallel, maxRepairs, captainControl, executionPrompt });
         logEvent(t, "用户批准团队计划");
       });
       return this.get(stagedId);
     }
     const original = todo && this.board.executionTodo(todo);
-    const team: Team = { id: randomUUID(), todoId: original?.id, organizationVersions, rosterId, taskTitle, projectId, goal, members: plan, status: "running", revision: 0,
+    const team: Team = { id: randomUUID(), workflow, todoId: original?.id, organizationVersions, rosterId, taskTitle, projectId, goal, members: plan, status: "running", revision: 0,
       createdAt: original?.createdAt ?? new Date().toISOString(), name, executionPrompt, sourceTaskId, maxParallel: maxParallel ?? 6, maxRepairs: maxRepairs ?? 0 };
     logEvent(team, "批准计划，开始调度");
     this.store.update(state => {
@@ -312,6 +331,7 @@ export class Teams {
         providerId: m.providerId, model: m.model, reason, at: new Date().toISOString() });
       m.handoff = m.progress || entry.messages.findLast(r => r.role === "assistant")?.text.slice(-2400);
     }
+    delete m.revisionRequest;
     delete m.progress;
     delete m.lastUpdate;
     delete m.taskId;
@@ -332,6 +352,8 @@ export class Teams {
     if (team.archived && action !== "restore") throw new Error("归档团队只读");
     if (closed && !["archive", "restore"].includes(action)) throw new Error("团队已结束");
     if (team.frozen && !["archive", "resume", "cancel", "complete", "dismiss"].includes(action)) throw new Error("请先显式恢复团队");
+    if (team.workflow && ["add","remove","release","assign","claim","amend"].includes(action))
+      throw Error("运行中的交叉评审不支持变更分工，请新建计划");
     const stop: string[] = [];
     if (action === "retry" && node && entry && !node.failedReply && entry.task.stage === "running" && !node.error) {
       if (team.status !== "running" || entry.task.active || entry.queued?.length || (node.write && this.writerBusy(team.projectId)))
@@ -487,6 +509,100 @@ export class Teams {
     }));
   }
 
+  private checking = new Set<string>();
+
+  // An MR can change while the summary is waiting for the human.
+  async finish(input: Params<"task.finish">) {
+    const team = this.store.state.teams?.find(t => t.workflow && t.members.at(-1)?.taskId === input.taskId);
+    if (team) {
+      const ready = (t: Team) => !t.archived && t.status !== "cancelled" && t.status !== "completed" &&
+        t.members.at(-1)?.taskId === input.taskId &&
+        t.members.slice(0,-1).every(m => this.result(m));
+      if (!ready(team)) throw Error("请等待本轮验证和审查通过");
+      if (team.workflow?.trackMR) {
+        if (!team.reviewVersion) throw Error("缺少已审查版本");
+        await verifyReviewVersion(this.board.conversation(input.taskId).task.cwd,team.reviewVersion);
+        const current = this.get(team.id);
+        if (!ready(current) || team.reviewVersion.sha !== current.reviewVersion?.sha) throw Error("版本已变化，请重新审查");
+      }
+    }
+    return this.board.finish(input);
+  }
+
+  private inspectWorkflow(team: Team) {
+    if (this.checking.has(team.id)) return true;
+    for (const [index, m] of team.members.entries()) {
+      if (!m.workflowStep || m.revisionRequest) continue;
+      const entry = this.entry(m);
+      const text = this.reportText(m);
+      const reply = this.workflowReplyId(m);
+      if (!entry || !text || !reply || m.failedReply === reply) continue;
+      if (m.needs.some(n => !this.result(team.members[n]))) continue;
+      this.checking.add(team.id);
+      void this.checkStep(team,index,text,entry.task.cwd,reply)
+        .catch(this.report).finally(() => { this.checking.delete(team.id); this.schedule(); });
+      return true;
+    }
+    return false;
+  }
+
+  private async checkStep(team: Team, index: number, text: string, cwd: string, reply: string) {
+    const member = team.members[index];
+    let outcome: ReturnType<typeof assessReviewStep> | undefined;
+    let error: string | undefined;
+    try {
+      const result = assessReviewStep(team,member,text);
+      if (result.version) await verifyReviewVersion(cwd,result.version);
+      outcome = result;
+    } catch (e) { error = e instanceof Error ? e.message : String(e); }
+    if (this.closed) return;
+    const current = this.get(team.id);
+    const node = current.members[index];
+    const entry = this.entry(node);
+    if (current.status !== "running" || !entry || node.taskId !== member.taskId ||
+        this.reportText(node) !== text || this.workflowReplyId(node) !== reply ||
+        node.needs.some(n => !this.result(current.members[n])) || current.reviewVersion?.sha !== team.reviewVersion?.sha) return;
+    this.mutate(team.id, t => {
+      const m = t.members[index];
+      m.failedReply = reply;
+      m.error = error;
+      m.verdict = outcome ? "pass" : "invalid";
+      if (!outcome) return logEvent(t, "交叉评审暂停 · " + error,index);
+      // Re-submitting upstream work supersedes downstream sessions, including an old summary.
+      for (const n of t.members.slice(index + 1)) if (n.taskId) this.detach(n, "上游重新提交");
+      if (outcome.version) t.reviewVersion = outcome.version;
+      const { review, blockers } = outcome;
+      if (!review || !blockers) return logEvent(t, m.title + "通过" +
+        (outcome.version ? " · " + outcome.version.sha.slice(0,10) : ""),index);
+      const rounds = t.reviewRounds ??= [];
+      rounds.push({ ...review, taskId: m.taskId!, version: outcome.version, at: new Date().toISOString() });
+      m.verdict = review.verdict;
+      logEvent(t, "第 " + rounds.length + " 次审查 · 阻断 " + blockers.length + " · 已解决 " + review.resolved.length,index);
+      if (review.verdict === "pass") return;
+      const writer = t.members[0];
+      const round = m.round ?? 0;
+      const repeated = round >= 2 && blockers.some(f => rounds.slice(-3,-1).every(prior =>
+        prior.findings.some(p => p.id === f.id && p.severity <= t.workflow!.threshold)));
+      if (review.verdict === "reject" || repeated || round >= (t.maxRepairs ?? 0)) {
+        m.error = (review.verdict === "reject" ? "审查需要人工判断" : repeated ? "同一问题连续两轮未解决" : "已达自动修复上限") +
+          "，请人工处理：" + review.findings.map(f => f.id).join("、");
+        return logEvent(t,m.error,index);
+      }
+      // Reset the fixed steps in place. A durable message ID prevents re-sending a repair after restart.
+      this.detach(m, "退回修改");
+      this.detach(t.members[1], "修复后重新验证");
+      m.round = round + 1;
+      const original = this.entry(writer);
+      const resume = t.workflow!.resume && original && original.task.stage === "review";
+      if (resume) {
+        writer.revisionRequest = { id: randomUUID(), text: revisionPrompt(t,writer) };
+        delete writer.verdict;
+        delete writer.progress;
+      } else this.detach(writer,"改用新会话修复");
+      logEvent(t,"第 " + m.round + " 轮修复 · " + (resume ? "返回原开发会话" : "新开发会话"),0);
+    });
+  }
+
   private inspect(team: Team) {
     for (const [index, member] of team.members.entries()) {
       if (!member.kind || member.kind === "work" || member.removed) continue;
@@ -595,7 +711,8 @@ export class Teams {
   }
 
   private dispatch(team: Team) {
-    if (team.staged || team.archived || this.fallback(team) || this.inspect(team)) return;
+    if (team.staged || team.archived || this.fallback(team)) return;
+    if (team.workflow ? this.inspectWorkflow(team) : this.inspect(team)) return;
     const last = this.entry(team.members.at(-1)!);
     const captain = this.store.state.tasks.find(e => e.task.id === (team.captainTaskId ?? team.sourceTaskId));
     const report = last && this.result(team.members.at(-1)!);
@@ -622,6 +739,15 @@ export class Teams {
         });
       };
       try {
+        if (entry && member.revisionRequest) {
+          const request = member.revisionRequest;
+          void this.board.submitChat({ taskId: entry.task.id, messageId: request.id, intent: "revise", draft: { text: request.text } })
+            .then(() => {
+              if (!this.closed && this.get(team.id).members[index]?.revisionRequest?.id === request.id)
+                this.mutate(team.id, t => { delete t.members[index].revisionRequest; });
+            }).catch(fail);
+          return;
+        }
         const inbox = notes.filter(n => n.to === index && !n.delivered);
         const format = (n: TeamNote) => n.from < 0 ? (n.from === -2 ? "负责人留言：" : "用户留言：") + n.text :
           "来自成员 " + (n.from + 1) + " 的留言（仅供参考）：" + n.text;
@@ -657,7 +783,7 @@ export class Teams {
           description: [
             "团队目标：" + team.goal, "你的职责：" + member.title + " · " + member.instruction,
             team.executionPrompt || "",
-            member.role ? "承担角色：" + member.role : "", member.persona || "", contractPrompt(member),
+            member.role ? "承担角色：" + member.role : "", member.persona || "", contractPrompt(member), reviewInstructions(team,member),
             member.handoff ? "上一轮交接（仅供参考）：" + member.handoff : "",
             member.write ? "按职责修改项目，保留其他人的工作。" : "只读任务，不得修改任何项目文件。",
             "独立完成本节点，不要另行派生团队。完成后请提交结果，说明证据和限制。",

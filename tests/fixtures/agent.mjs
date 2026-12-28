@@ -109,7 +109,18 @@ function reply(prompt) {
   const restored = readFileSync(sessionPath(sessionId), "utf8") === "resumed";
   const quality = prompt.startsWith("团队目标：Quality") && prompt.includes("交付类型 ");
   const reject = quality && prompt.includes("交付类型 review") && !prompt.includes("上一轮交接");
-  const result = quality ? "[TEAM_RESULT] " + JSON.stringify({
+  const workflow = prompt.startsWith("团队目标：Submit cross") && prompt.includes("交付类型 ");
+  const review = workflow && prompt.includes("交付类型 review");
+  const again = review && prompt.includes("上一轮交接");
+  const result = workflow ? "[TEAM_RESULT] " + JSON.stringify({
+    verdict: "pass", checks: [{ pass: true, evidence: "verified" }], paths: [], commands: ["npm test"],
+    version: prompt.startsWith("团队目标：Submit cross remote") ? JSON.parse(readFileSync(".fixture-version","utf8")) : undefined,
+    findings: review ? [
+      ...(!again || prompt.startsWith("团队目标：Submit cross repeat") ? [{id:"R1",severity:"P1",description:"blocking bug"}] : []),
+      {id:"R2",severity:"P2",description:"minor suggestion"},
+    ] : [],
+    resolved: again && !prompt.startsWith("团队目标：Submit cross repeat") ? ["R1"] : [],
+  }) + "\n" + marker : quality ? "[TEAM_RESULT] " + JSON.stringify({
     verdict: reject ? "needs_revision" : "pass", checks: [{ pass: true, evidence: "verified" }],
     paths: [], commands: ["npm test"], findings: reject ? ["missing test"] : [],
   }) + "\n" + marker : prompt.startsWith("团队目标：Mailbox") && prompt.includes("你是成员 1。")

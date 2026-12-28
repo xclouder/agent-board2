@@ -1,6 +1,6 @@
 import { teamCoverage } from "@agentboard2/protocol";
 import { useState, type ReactNode } from "react";
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import Svg, { Circle } from "react-native-svg";
 import type { BoardClient } from "@agentboard2/client";
 import type { Team, Task, Snapshot, Params, TeamNode, TeamMember } from "@agentboard2/protocol";
@@ -47,6 +47,53 @@ function Metric({ name, value, hint, color, fraction }: {
   </View>;
 }
 
+function ReviewHistory({ team, open, snapshot }: Props) {
+  const flow = team.workflow!;
+  const version = team.reviewVersion;
+  const rounds = team.reviewRounds ?? [];
+  const [expanded, expand] = useState<string>();
+  return <View style={s.panel}>
+    <View style={s.row}>
+      <Text style={[s.title,{flex:1}]}>{flow.trackMR ? "MR" : "本地"} 交叉评审</Text>
+      <Text style={s.small}>阻断至 {flow.threshold}　·　自动修复 {team.members[2]?.round ?? 0} / {team.maxRepairs} 轮</Text>
+    </View>
+    {version && <View style={s.row}>
+      <View style={s.grow}>
+        <Text selectable style={s.link}>{version.url}</Text>
+        <Text selectable style={s.small}>{version.branch} · {version.sha}</Text>
+      </View>
+      <Button onPress={() => void Linking.openURL(version.url)}>查看 MR</Button>
+    </View>}
+    {!rounds.length && <Text style={s.small}>等待首轮审查，后续按问题 ID 跟踪修复结果。</Text>}
+    {rounds.map((round,i) => {
+      const previous = rounds[i-1]?.findings ?? [];
+      const blockers = round.findings.filter(f=>f.severity <= flow.threshold).length;
+      const task = snapshot.tasks.find(t=>t.id===round.taskId);
+      const latest = i === rounds.length - 1;
+      return <View key={i} style={s.box}>
+        <View style={s.row}>
+          <Pressable accessibilityRole="button" style={s.grow} onPress={()=>expand(expanded===String(i) ? undefined : String(i))}>
+            <Text style={[s.link,{color:round.verdict === "pass" ? green : amber}]}>第 {i+1} 次审查 · {round.verdict === "pass" ? "通过" : round.verdict === "reject" ? "需人工判断" : "需修复"}　{round.version?.sha.slice(0,10)}</Text>
+            <Text style={s.small}>{["P0","P1","P2","P3"].map(p=>p+" × "+round.findings.filter(f=>f.severity===p).length).join("　")}　·　阻断 {blockers}　·　已解决 {round.resolved.length}</Text>
+          </Pressable>
+          {!latest && <Button kind="ghost" onPress={()=>expand(expanded===String(i)?undefined:String(i))}>{expanded===String(i)?"收起":"详情"}</Button>}
+          {task && <Button onPress={()=>open(task)}>审查会话</Button>}
+        </View>
+        {(latest || expanded===String(i)) && <>
+          {round.resolved.length>0 && <Text selectable style={[s.small,{color:green}]}>已解决　{round.resolved.join("、")}</Text>}
+          {round.findings.map(f=>{
+            const old = previous.find(item=>item.id===f.id);
+            return <View key={f.id} style={{gap:3}}>
+              <Text selectable style={s.body}>{f.id} · {old && old.severity!==f.severity ? old.severity+" 调至 " : ""}{f.severity} · {old ? "仍存在" : "新增"}　{f.description}</Text>
+              {!!(f.file || f.suggestion) && <Text selectable style={s.small}>{f.file}{f.line ? " L"+f.line : ""}　{f.suggestion}</Text>}
+            </View>;
+          })}
+        </>}
+      </View>;
+    })}
+  </View>;
+}
+
 export function TeamConsole(props: Props) {
   const { team, snapshot, open, busy, act } = props;
   const compact = useWindowDimensions().width < 760;
@@ -78,7 +125,7 @@ export function TeamConsole(props: Props) {
   const status = team.archived ? "已归档" : team.frozen ? "已停止" : team.status === "paused" ? "暂停调度" :
     team.manuallyCompleted ? "手动完成" : closed ? team.status === "completed" ? "已验收" : "已终止" : final.m.submitted ? "待验收" : "协作中";
   const headline = snapshot.projects.find(p => p.id === team.projectId)?.name;
-  const mutable = !closed && !team.frozen && !final.m.taskId;
+  const mutable = !team.workflow && !closed && !team.frozen && !final.m.taskId;
   const unread = team.notes?.filter(n => !n.delivered).length ?? 0;
   function confirmAction(action: Action["action"]) {
     if (confirm !== action) ask(action);
@@ -136,6 +183,7 @@ export function TeamConsole(props: Props) {
         {confirm && <Button kind="ghost" onPress={() => ask(undefined)}>取消操作</Button>}
       </View>
     </View>
+    {team.workflow && <ReviewHistory {...props}/>}
     <TeamGraph compact={compact} members={team.members} tasks={snapshot.tasks} status={team.status} open={open} />
     <Section title={groups.size + " 名成员"}>
       <View style={[s.row, { alignItems: "stretch" }]}>

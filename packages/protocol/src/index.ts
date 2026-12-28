@@ -864,7 +864,31 @@ export interface TeamNote {
   delivered: boolean;
 }
 export type TeamAttempt = { taskId: string; role: string; providerId: string; model?: string; reason: string; at: string };
+export const reviewWorkflow = z.object({
+  kind: z.literal("mr-review"),
+  threshold: z.enum(["P0", "P1", "P2", "P3"]),
+  resume: z.boolean(),
+  trackMR: z.boolean(),
+});
+export type ReviewWorkflow = z.infer<typeof reviewWorkflow>;
+export const reviewFindings = z.array(z.object({
+  id: z.string().regex(/^[a-zA-Z0-9_-]{1,40}$/), severity: reviewWorkflow.shape.threshold,
+  description: z.string().trim().min(1).max(600), file: z.string().trim().min(1).max(300).optional(),
+  line: z.number().int().positive().optional(), suggestion: z.string().trim().max(500).optional(),
+})).max(40);
+export type ReviewFinding = z.infer<typeof reviewFindings>[number];
+export const reviewVersion = z.object({
+  url: z.string().trim().max(600).url(), branch: z.string().min(1).max(255).regex(/^[^\s~^:?*\[\\]+$/),
+  sha: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+});
+export type ReviewVersion = z.infer<typeof reviewVersion>;
+export interface ReviewRound {
+  at: string; taskId: string; version?: ReviewVersion; findings: ReviewFinding[];
+  resolved: string[]; verdict: "pass" | "needs_revision" | "reject";
+}
 export interface TeamNode extends TeamMember {
+  workflowStep?: boolean;
+  revisionRequest?: { id: string; text: string };
   lastUpdate?: string;
   progress?: string;
   taskId?: string; error?: string; submitted?: boolean; removed?: boolean; released?: boolean;
@@ -882,6 +906,9 @@ export function teamCoverage(goal: string, members: TeamNode[]) {
   });
 }
 export interface Team {
+  workflow?: ReviewWorkflow;
+  reviewVersion?: ReviewVersion;
+  reviewRounds?: ReviewRound[];
   organizationVersions?:Record<string,number>;
   todoId?: string; rosterId?: string; taskTitle?: string;
   executionPrompt?: string;
@@ -912,6 +939,7 @@ export interface Team {
 const teamAccess = z.enum(["off", "shared", "manage"]);
 export type TeamAccess = z.infer<typeof teamAccess>;
 export const rosterConfig = z.object({
+  workflow: reviewWorkflow.optional(),
   shared: z.boolean().optional(),
   id: z.string().uuid().optional(), name: z.string().trim().min(1).max(100),
   captain: route, members: z.array(teamMember).min(1).max(48),
@@ -1039,6 +1067,7 @@ export const requests = {
   "team.list": z.object({}),
   "team.plan": z.object({ projectId: id, goal: z.string().trim().min(1).max(8000), model: id.optional() }),
   "team.start": z.object({ todo, orgVersions,
+    workflow: reviewWorkflow.optional(),
     rosterId: id.optional(), taskTitle: z.string().trim().max(180).optional(),
     executionPrompt: z.string().trim().max(2000).optional(),
     stagedId: id.optional(), revision: z.number().int().nonnegative().optional(), captainControl: z.boolean().optional(),

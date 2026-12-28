@@ -11,6 +11,7 @@
 - Workspace search uses ripgrep 15.0.0 from `@vscode/ripgrep-universal` 1.18.0. The ripgrep and dependency notices are included under `packages/daemon/licenses/ripgrep`.
 - Android code highlighting uses lowlight under the MIT license and highlight.js under the BSD 3-Clause license. Both notices are in `packages/app/licenses`.
 - The Windows chat renderer uses KaTeX, Mermaid and DOMPurify. Their notices are included in the Windows desktop package.
+- Android chat formulas use MathJax and its TeX SVG font data under Apache-2.0. The license is in `packages/app/licenses/mathjax.txt`.
 - Interactive flowcharts use Dagre and Graphlib for layout. Their shared MIT license is in `packages/app/licenses/dagre-graphlib.txt` and the Windows desktop package.
 - The Windows session log viewer uses Monaco Editor under the MIT license. Its license and third-party notices are bundled with the viewer.
 

@@ -12,7 +12,7 @@ export function readAndroidMarkdownTable(tokens: Token[], start: number) {
     if (token.type !== "th_open" && token.type !== "td_open") continue;
     const inline = tokens[end + 1]?.children ?? [];
     const align = /text-align:\s*(left|center|right)/u.exec(String(token.attrGet("style") ?? ""))?.[1] as TableCell["align"];
-    const text = inline.map(({ type, content }) => ["text", "code_inline", "image"].includes(type) ? content : "").join("");
+    const text = inline.map(({ type, content }) => ["text", "code_inline", "math_inline", "image"].includes(type) ? content : "").join("");
     rows.at(-1)?.push({ text, inline, blockIndex: end + 1, align });
   }
   return { rows, end: Math.min(tokens.length, end + 1) };

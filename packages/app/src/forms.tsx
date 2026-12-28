@@ -330,7 +330,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
         todo, projectId:selectedProject!.id,goal:body.trim(),taskTitle:title.trim()||undefined,
         rosterId:roster.id, name:roster.name, executionPrompt:roster.executionPrompt,
         captain:roster.captain, members:resolveMembers(catalog,roster),maxParallel:roster.maxParallel,
-        maxRepairs:roster.maxRepairs, orgVersions:organizationVersions(catalog),
+        maxRepairs:roster.maxRepairs, workflow:roster.workflow, orgVersions:organizationVersions(catalog),
       });
       navigate?.({machineKey:key,projectId:selectedProject!.id,id:team.id});
       return;

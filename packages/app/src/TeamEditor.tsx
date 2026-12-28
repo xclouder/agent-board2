@@ -42,7 +42,8 @@ export function TeamRoute({ client, member, change }: {
   </>;
 }
 
-export function MemberFields({ member: m, change, client, snapshot, nodes }: {
+export function MemberFields({ member: m, change, client, snapshot, nodes, fixed }: {
+  fixed?: boolean;
   member: TeamMember; change(value: Partial<TeamMember>): void; nodes: TeamNode[]; client: BoardClient; snapshot: Snapshot;
 }) {
   const roles = useContext(RolesContext);
@@ -59,8 +60,8 @@ export function MemberFields({ member: m, change, client, snapshot, nodes }: {
         }}/>}
       <SettingMenu label="执行 Agent" disabled={!!m.roleId} options={providers} value={providers.find(p => p.id === m.providerId)?.label ?? m.providerId}
         onSelect={providerId => change({ providerId, model: undefined, effort: undefined })} />
-      <Button kind={m.write ? "primary" : "secondary"} onPress={() => change({ write: !m.write })}>{m.write ? "允许写入" : "只读"}</Button>
-      <SettingMenu label="交付类型" value={kinds[m.kind ?? "work"]} options={Object.entries(kinds).map(([id, label]) => ({ id, label }))}
+      <Button disabled={fixed} kind={m.write ? "primary" : "secondary"} onPress={() => change({ write: !m.write })}>{m.write ? "允许写入" : "只读"}</Button>
+      <SettingMenu disabled={fixed} label="交付类型" value={kinds[m.kind ?? "work"]} options={Object.entries(kinds).map(([id, label]) => ({ id, label }))}
         onSelect={id => change({ kind: id as TeamMember["kind"], write: ["implementation", "repair"].includes(id) })} />
       <Button kind="ghost" onPress={() => toggle(!advanced)}>角色与模型</Button>
     </View>
@@ -70,7 +71,7 @@ export function MemberFields({ member: m, change, client, snapshot, nodes }: {
     {advanced && <>
       <Field label="成员名称（相同名称串行领任务）" value={m.role ?? ""} onChange={role => change({ role: role || undefined })} />
       <Field label="角色提示词" value={m.persona ?? ""} onChange={persona => change({ persona })} />
-      <Button kind={m.pool ? "primary" : "secondary"} onPress={() => change({ pool: !m.pool })}>{m.pool ? "共享池自动领取" : "固定指派"}</Button>
+      <Button disabled={fixed} kind={m.pool ? "primary" : "secondary"} onPress={() => change({ pool: !m.pool })}>{m.pool ? "共享池自动领取" : "固定指派"}</Button>
       <TeamRoute key={m.providerId} client={client} member={m} change={change} />
       <View style={row}>
         <Button disabled={roleManual} kind={roleManual || m.policy === "manual" ? "primary" : "secondary"}
@@ -87,16 +88,27 @@ export function MemberFields({ member: m, change, client, snapshot, nodes }: {
       <Field label="覆盖目标（逐行复制目标原文，留空按验收标准匹配）" multiline value={m.coverage ?? ""} onChange={coverage => change({ coverage })} />
       <Field label="验收标准（每行一项）" multiline value={m.acceptance ?? ""} onChange={acceptance => change({ acceptance })} />
       {m.write && <>
-        <Field label="允许修改的相对路径（每行一个目录或文件）" multiline value={m.scope ?? ""} onChange={scope => change({ scope })} />
+        {!fixed && <Field label="允许修改的相对路径（每行一个目录或文件）" multiline value={m.scope ?? ""} onChange={scope => change({ scope })} />}
         <Field label="禁止修改的路径" value={m.exclude ?? ""} onChange={exclude => change({ exclude })} />
       </>}
-      <Field label="验证命令（每行一条）" multiline value={m.verify ?? ""} onChange={verify => change({ verify })} />
+      {(!fixed || !m.write) && <Field label="验证命令（每行一条）" multiline value={m.verify ?? ""} onChange={verify => change({ verify })} />}
     </>}
-    {!!nodes.length && <View style={row}><Text style={{ color: palette.secondary }}>等待以下任务提交</Text>
+    {!fixed && !!nodes.length && <View style={row}><Text style={{ color: palette.secondary }}>等待以下任务提交</Text>
       {nodes.map((prev, n) => !prev.removed && <Button key={n} kind={m.needs.includes(n) ? "primary" : "secondary"}
         onPress={() => change({ needs: m.needs.includes(n) ? m.needs.filter(x => x !== n) : [...m.needs, n] })}>
         {n + 1} · {prev.title.slice(0, 14)}</Button>)}</View>}
   </>;
+}
+
+export function crossReview(writer: string, reviewer: string): TeamMember[] {
+  return [
+    { kind: "implementation", title: "开发与修复", providerId: writer, needs: [], write: true,
+      instruction: "按团队目标实现功能，运行验证命令并提交变更清单。", acceptance: "实现本次目标且验证通过" },
+    { kind: "verification", title: "独立验证", providerId: writer, needs: [0], write: false,
+      instruction: "复跑实现者报告的验证命令，核对本次变更和回归风险。失败时提供证据并暂停。", acceptance: "功能和回归验证通过" },
+    { kind: "review", title: "交叉评审", providerId: reviewer, needs: [1], write: false,
+      instruction: "根据团队目标审查变更，提供可复现的分级问题，复核历史问题。", acceptance: "无未解决的阻断问题" },
+  ];
 }
 
 export function delivery(providerId: string, goal: string): TeamMember[] {

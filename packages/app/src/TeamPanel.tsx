@@ -7,7 +7,7 @@ import { SettingMenu } from "./ProviderSettings";
 import { TeamGraph } from "./TeamGraph";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { TeamConsole } from "./TeamConsole";
-import { RolesContext, MemberFields, TeamRoute, delivery } from "./TeamEditor";
+import { RolesContext, MemberFields, TeamRoute, delivery, crossReview } from "./TeamEditor";
 import type { TeamTarget } from "./teamNavigation";
 import { Button, ErrorText, Field, palette } from "./ui";
 
@@ -45,6 +45,16 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
   const [captain, configure] = useState<{ model?: string; effort?: string }>({});
   const [parallel, setParallel] = useState(6);
   const [repairs, setRepairs] = useState(0);
+  const [workflow, setWorkflow] = useState<Plan["workflow"]>();
+  function startReviewPlan() {
+    const writer = providers.find(p => p.id === "codex")?.id ?? providerId;
+    const reviewer = ["gemini", "antigravity"].find(id => id !== writer && providers.some(p => p.id === id))
+      ?? providers.find(p => p.id !== writer)?.id ?? writer;
+    setMembers(crossReview(writer,reviewer));
+    setWorkflow({ kind: "mr-review", threshold: "P1", resume: true, trackMR: true });
+    setRepairs(2); more(true); setError(undefined);
+  }
+  const scroll = useRef<ScrollView>(null);
   const [advanced, more] = useState(false);
   const [discard, confirm] = useState(false);
   const [overview, browse] = useState(false);
@@ -54,13 +64,15 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
   const [source, setSource] = useState(target?.sourceTaskId);
   const key = "agentboard2.teams.v1." + snapshot.host.id;
   const gitTeam = !!rosterId?.startsWith("org:");
-  const planData = { rosterId, taskTitle, executionPrompt, goal, projectId, name, members, captain: { providerId, ...captain },
+  const planData = { rosterId, workflow, taskTitle, executionPrompt, goal, projectId, name, members, captain: { providerId, ...captain },
     maxRepairs: repairs, maxParallel: parallel, sourceTaskId: source };
   function applyPlan(data: Plan, asTemplate = false) {
     if (!asTemplate) {
       choose(data.rosterId); setTaskTitle(data.taskTitle);
       setGoal(data.goal); setProject(data.projectId); setName(data.name ?? ""); setSource(data.sourceTaskId);
     }
+    setWorkflow(data.workflow);
+    if (data.workflow) more(true);
     setPrompt(data.executionPrompt ?? "");
     setProvider(data.captain.providerId);
     configure({ model: data.captain.model, effort: data.captain.effort });
@@ -101,7 +113,8 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
         if (parsed.success) saved[k] = parsed.data;
       }
       setTemplates(saved);
-      if (target?.profile === "delivery") { setMembers(delivery(providerId, goal)); more(true); }
+      if (target?.profile === "mr-review") startReviewPlan();
+      else if (target?.profile === "delivery") { setMembers(delivery(providerId, goal)); more(true); }
       else if (target?.profile) {
         if (saved[target.profile]) applyPlan(saved[target.profile], true);
         else setError("没有模板 " + target.profile);
@@ -116,7 +129,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
     if (!loaded || todo || stage || target?.manage || target?.id && !draft) return;
     void AsyncStorage.setItem(key, JSON.stringify({ templates, draft: !rosterId?.startsWith("org:")&&(goal || members.length) ? planData : undefined }))
       .catch(() => setError("本机草稿保存失败"));
-  }, [loaded, rosterId, taskTitle, templates, goal, members, captain, projectId, providerId, parallel, repairs, name, source, executionPrompt, key]);
+  }, [loaded, workflow, rosterId, taskTitle, templates, goal, members, captain, projectId, providerId, parallel, repairs, name, source, executionPrompt, key]);
 
   const planning = providerId === "codex" || providerId === "antigravity";
   const previousGeneration=useRef(generation);
@@ -192,7 +205,8 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
   }
 
   function editStage(t: Team) {
-    applyPlan({ goal: t.goal, projectId: t.projectId, captain: t.members.at(-1)!,
+    applyPlan({ goal: t.goal, projectId: t.projectId, captain: t.members.at(-1)!, workflow: t.workflow,
+      executionPrompt: t.executionPrompt, maxParallel: t.maxParallel, maxRepairs: t.maxRepairs,
       members: t.members.slice(0, -1).map(m => ({ ...m, needs: m.needs.filter(i => !t.members[i].removed)
         .map(i => t.members.slice(0, i).filter(n => !n.removed).length) })).filter(m => !m.removed) });
     setStage({ id: t.id, revision: t.revision }); confirm(false);
@@ -206,7 +220,8 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
     setTeams(rows => [created, ...rows.filter(t => t.id !== created.id)]);
     select(created.id);
     setDraft(false);
-    setMembers([]);
+    scroll.current?.scrollTo({ y:0, animated:false });
+    setMembers([]); setWorkflow(undefined); setRepairs(0); setProfile("");
     setGoal(""); setSource(undefined); setName(""); setPrompt(""); setFeedback(""); confirm(false);
   }
 
@@ -218,7 +233,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
     });
   }
 
-  return <RolesContext.Provider value={catalog?.roles.map(r=>({...r,displayName:displayDefinition(catalog,r)})) ?? []}><ScrollView style={{ flex: 1, backgroundColor: palette.canvas }} contentContainerStyle={s.page}>
+  return <RolesContext.Provider value={catalog?.roles.map(r=>({...r,displayName:displayDefinition(catalog,r)})) ?? []}><ScrollView ref={scroll} style={{ flex: 1, backgroundColor: palette.canvas }} contentContainerStyle={s.page}>
     <View style={s.row}>
       <Text accessibilityRole="header" style={s.heading}>团队协作</Text>
       <View style={{ flex: 1 }} />
@@ -279,6 +294,55 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
           onPress={() => run(plan)}>{busy ? "正在规划…" : "生成协作计划"}</Button>}
         </>}
       </View>
+      {!members.length && !gitTeam && <View style={s.card}>
+        <View style={s.row}>
+          <Text style={[s.title,{flex:1}]}>工作流模板</Text>
+          <Button kind="primary" onPress={startReviewPlan}>MR 交叉评审</Button>
+        </View>
+        <Text style={s.hint}>开发后独立验证和审查。默认打回 P0、P1，最多修复两轮，最终由你验收。</Text>
+      </View>}
+      {workflow && <View style={[s.card,{borderColor:palette.accent}]}>
+        <View style={s.row}>
+          <Text style={[s.title,{flex:1}]}>{workflow.trackMR ? "MR" : "本地"} 交叉评审</Text>
+          {!gitTeam && <Button kind="ghost" onPress={() => {setWorkflow(undefined);setRepairs(0);}}>转为普通分工</Button>}
+        </View>
+        <View style={s.row}>
+          <SettingMenu disabled={gitTeam} label="交付方式" value={workflow.trackMR ? "创建或更新 MR" : "仅本地"}
+            options={[{id:"mr",label:"创建或更新 MR"},{id:"local",label:"仅本地"}]}
+            onSelect={v => setWorkflow({...workflow,trackMR:v==="mr"})} />
+          <SettingMenu disabled={gitTeam} label="打回条件" value={"阻断至 " + workflow.threshold}
+            options={["P0","P1","P2","P3"].map((id,i)=>({id,label:i ? "P0 至 " + id : "仅 P0"}))}
+            onSelect={v=>setWorkflow({...workflow,threshold:v as typeof workflow.threshold})}/>
+          <SettingMenu disabled={gitTeam} label="修复会话" value={workflow.resume ? "原会话修复" : "新会话修复"}
+            options={[{id:"resume",label:"原会话修复"},{id:"new",label:"新会话修复"}]}
+            onSelect={v=>setWorkflow({...workflow,resume:v==="resume"})}/>
+        </View>
+        <View style={s.row}>
+          {members.map((m,i) => <View key={i} style={{gap:5,flex:1,minWidth:135}}>
+            <Text style={s.hint}>{["开发与修复","独立验证","交叉评审"][i]}</Text>
+            <SettingMenu disabled={gitTeam || !!m.roleId} label={["开发 Agent","验证 Agent","审查 Agent"][i]}
+              value={m.role || providers.find(p=>p.id===m.providerId)?.label || m.providerId} options={providers}
+              onSelect={providerId=>update(i,{providerId,model:undefined,effort:undefined})}/>
+          </View>)}
+          <View style={{gap:5,flex:1,minWidth:135}}>
+            <Text style={s.hint}>自动修复上限</Text>
+            <SettingMenu disabled={gitTeam} label="自动修复上限" value={repairs ? repairs+" 轮" : "仅人工处理"}
+              options={[0,1,2,3,4,5].map(n=>({id:String(n),label:n ? n+" 轮" : "仅人工处理"}))}
+              onSelect={v=>setRepairs(Number(v))}/>
+          </View>
+        </View>
+        <Text style={s.hint}>{workflow.trackMR ? "批准后允许开发 Agent 推送专用分支并用已配置的工具创建或更新同仓库 MR / PR。系统通过 origin 核对版本，不自动合并。" : "仅在工作区内验证和审查，不要求提交或推送。"} 低于阈值的问题仅记录，验证失败或超限需人工处理。</Text>
+        {!gitTeam && <View style={[s.row,{alignItems:"flex-start"}]}>
+          <View style={{flex:1,minWidth:220}}>
+            <Field label="允许修改的相对路径（每行一个目录或文件）" multiline placeholder="例如 src 或 tests"
+              value={members[0]?.scope ?? ""} onChange={scope=>update(0,{scope})}/>
+          </View>
+          <View style={{flex:1,minWidth:220}}>
+            <Field label="验证命令（每行一条）" multiline placeholder="例如 npm test"
+              value={members[0]?.verify ?? ""} onChange={verify=>update(0,{verify})}/>
+          </View>
+        </View>}
+      </View>}
       {gitTeam ? <View style={s.card}>
         <Text style={s.title}>Git · {catalog?.references?.[rosterId!]?.commit?.slice(0,8)} · 并行上限 {parallel} · 最多修复 {repairs} 次</Text>
         {!!executionPrompt && <Text style={s.hint}>{executionPrompt}</Text>}
@@ -287,7 +351,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
           <Button onPress={() => more(!advanced)}>{advanced ? "收起设置" : "模板与调度设置"}</Button>
           {!members.length && <Button onPress={() => { setMembers(delivery(providerId, goal)); more(true); }}>质量交付模板</Button>}
           {!!Object.keys(templates).length && <SettingMenu label="加载模板" value="加载模板"
-            options={Object.keys(templates).map(k => ({ id: k, label: k }))} onSelect={k => applyPlan(templates[k], true)} />}
+            options={Object.keys(templates).map(k => ({ id: k, label: k }))} onSelect={k => {applyPlan(templates[k], true);setProfile(k);more(true);}} />}
         </View>
         {advanced && <>
           {!target?.manage && !rosterId && <Field label="临时团队名称（可选）" value={name} onChange={setName} placeholder="默认使用团队目标" />}
@@ -298,23 +362,25 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
             <Text style={s.hint}>并行上限</Text>
             <SettingMenu label="并行上限" value={String(parallel)} options={Array.from({ length: 12 }, (_, i) => ({ id: String(i + 1), label: String(i + 1) }))}
               onSelect={v => setParallel(Number(v))} />
-            <Text style={s.hint}>自动修复上限</Text>
+            {!workflow && <><Text style={s.hint}>自动修复上限</Text>
             <SettingMenu label="自动修复上限" value={String(repairs)} options={[0,1,2,3,4,5].map(n => ({ id: String(n), label: String(n) }))}
-              onSelect={v => setRepairs(Number(v))} />
+              onSelect={v => setRepairs(Number(v))} /></>}
           </View>
           <Text style={s.hint}>自动修复使用已通过的实现任务权限和范围。验收基于成员上报的证据和文件清单。0 表示仅人工处理。</Text>
+          {!target?.manage && !stage && !todo && <>
           <Field label="本机模板名称" value={profile} onChange={setProfile} />
           <View style={s.row}>
             <Button disabled={!profile.trim() || busy||!!rosterId?.startsWith("org:")} onPress={() => run(async () => {
+              if (profile.trim() === "mr-review" || profile.trim() === "delivery") throw Error("请避开内置模板名 mr-review 和 delivery");
               const parsed = requests["team.start"].parse({ ...planData, goal: "模板", sourceTaskId: undefined });
-              setTemplates({ ...templates, [profile.trim()]: parsed }); setProfile("");
-            })}>保存当前阵容与任务</Button>
+              setTemplates({ ...templates, [profile.trim()]: parsed }); notice("已保存本机模板 · " + profile.trim());
+            })}>{workflow ? "保存工作流模板" : "保存当前阵容与任务"}</Button>
             {Object.hasOwn(templates, profile.trim()) && <Button onPress={() => {
-              const next = { ...templates }; delete next[profile.trim()]; setTemplates(next);
+              const next = { ...templates }; delete next[profile.trim()]; setTemplates(next); notice("已删除模板 · " + profile.trim()); setProfile("");
             }}>删除模板</Button>}
-          </View>
+          </View></>}
         </>}
-        {!target?.manage && !!members.length && planning && <>
+        {!workflow && !target?.manage && !!members.length && planning && <>
           <Field label="反馈给负责人" value={feedback} onChange={setFeedback} placeholder="例如：增加性能审查，拆分前端和后端任务" />
           <Button disabled={busy || !feedback.trim()} onPress={() => run(plan)}>按反馈重新规划</Button>
         </>}
@@ -336,9 +402,9 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
       ) : <View key={i} style={s.card}>
         <View style={s.row}>
           <Text style={s.title}>任务 {i + 1}</Text>
-          <Button kind="ghost" onPress={() => remove(i)}>移除</Button>
+          {!workflow && <Button kind="ghost" onPress={() => remove(i)}>移除</Button>}
         </View>
-        <MemberFields client={client} snapshot={snapshot} nodes={members.slice(0, i)} member={m} change={patch => update(i, patch)} />
+        <MemberFields fixed={!!workflow} client={client} snapshot={snapshot} nodes={members.slice(0, i)} member={m} change={patch => update(i, patch)} />
       </View>)}
       {catalog?.roles.filter(r=>catalog.references?.[r.id]&&members.some(m=>m.roleId===r.id)).map(r=><View key={r.id} style={s.card}>
         <Text style={s.title}>{displayDefinition(catalog,r)} · {catalog.references![r.id].commit?.slice(0,8)}</Text>
@@ -350,16 +416,18 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
       </View>}
       {!!saved && <Text style={s.hint}>{saved}</Text>}
       <View style={s.row}>
-        {!gitTeam && <Button disabled={busy || members.length >= 48} onPress={() => setMembers([...members, {
+        {!gitTeam && !workflow && <Button disabled={busy || members.length >= 48} onPress={() => setMembers([...members, {
           title: "", instruction: "", providerId, needs: [], write: false,
         }])}>添加任务</Button>}
         {!target?.manage && !!members.length && <Button kind="primary" disabled={busy || outdated || !projectId || !goal.trim() || !providerId ||
+          (!!workflow && (!members[0]?.scope?.trim() || !members[0]?.verify?.trim())) ||
           members.some(m => !m.title.trim() || !m.instruction.trim() || !m.providerId)}
           onPress={() => run(approve)}>批准并运行</Button>}
       </View>
-      {!!stage && <Button kind="ghost" disabled={busy} onPress={() => { setStage(undefined); setDraft(false); setMembers([]); setGoal(""); }}>返回审批页</Button>}
+      {!!stage && <Button kind="ghost" disabled={busy} onPress={() => { setStage(undefined); setDraft(false); setMembers([]); setWorkflow(undefined); setGoal(""); }}>返回审批页</Button>}
       {(!!members.length || !!stage) && <Button disabled={busy} kind="ghost" onPress={() => {
         if (!discard) { confirm(true); return; }
+        setWorkflow(undefined); setRepairs(0);
         if (stage) {
           void run(async () => {
             await client.call("team.control", { id: stage.id, action: "archive", revision: stage.revision });

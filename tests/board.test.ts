@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -88,6 +89,95 @@ test("team quality gates replace rejected attempts, run bounded repair and requi
   expect(members[3]).toMatchObject({ kind: "repair", verdict: "pass" });
   expect(members[4]).toMatchObject({ kind: "verification", needs: [3], verdict: "pass" });
 });
+
+test.each([
+  { resume: true, limit: 2, repeat: false },
+  { resume: false, limit: 1, repeat: true },
+  { resume: true, limit: 5, repeat: true },
+])("cross review resumes=$resume and enforces repair budget $limit", async ({ resume, limit, repeat }) => {
+  const client = await connect((await start()).connection.direct);
+  const { id: projectId } = await client.call("project.add", { path: scratch() });
+  for (const providerId of ["codex","gemini"])
+    await client.call("provider.set", { providerId, config: { enabled: true, command: process.execPath, args: [fixture, providerId] } });
+  const writer = { providerId:"codex", title:"Build", instruction:"Implement", write:true, needs:[], kind:"implementation" as const,
+    acceptance:"works", scope:"src", verify:"npm test" };
+  const verify = { ...writer, title:"Test", kind:"verification" as const, write:false, needs:[0] };
+  const review = { ...verify, title:"Review", providerId:"gemini", kind:"review" as const, needs:[1] };
+  const plan = { projectId, goal:"Submit cross" + (repeat ? " repeat" : ""), captain:{providerId:"codex"},
+    workflow:{kind:"mr-review" as const, threshold:"P1" as const, resume, trackMR:false}, maxRepairs:limit,
+    members:[writer, verify, review] };
+  await expect(client.call("team.start", {...plan,members:[writer,review]})).rejects.toThrow("交叉评审");
+  await client.call("team.start",plan);
+  const current = async () => (await client.call("team.list",{}))[0];
+  await expect.poll(async () => {
+    const t = await current();
+    return t.members.find(n=>n.error)?.error ?? (t.members[3].submitted ? "submitted" : "running");
+  }, {timeout:20000}).toMatch(!repeat ? /submitted/ : limit === 1 ? /已达自动修复上限/ : /连续两轮未解决/);
+  const {members,reviewRounds} = await current();
+  const repairs = repeat && limit > 1 ? 2 : 1;
+  expect(reviewRounds).toHaveLength(repairs + 1);
+  expect(reviewRounds![0].verdict).toBe("needs_revision");
+  expect(members[1].attempts).toHaveLength(repairs);
+  expect(members[2].round).toBe(repairs);
+  expect(members[0].attempts?.length ?? 0).toBe(resume ? 0 : 1);
+  const messages = (await client.call("task.get",{taskId:members[0].taskId!})).messages.filter(m=>m.role==="user");
+  expect(messages).toHaveLength(resume ? repairs + 1 : 1);
+  expect(messages.at(-1)?.text).toContain("blocking bug");
+  expect(messages.at(-1)?.text).not.toContain("minor suggestion");
+  if (repeat) expect(members[3].taskId).toBeUndefined();
+  else {
+    expect(reviewRounds![1]).toMatchObject({verdict:"pass",resolved:["R1"],findings:[{id:"R2"}]});
+    await client.call("task.finish",{taskId:members[3].taskId!});
+    await expect.poll(async ()=>(await current()).status).toBe("completed");
+  }
+},30000);
+
+test("MR workflow verifies GitLab refs through Git and refuses stale human acceptance", async () => {
+  const client = await connect((await start()).connection.direct);
+  const cwd = scratch();
+  const git = (...args:string[]) => execFileSync("git", args,{cwd,encoding:"utf8",windowsHide:true}).trim();
+  git("init","-b","feature");
+  git("-c","user.name=Fixture","-c","user.email=fixture@example.test","-c","commit.gpgsign=false","commit","--allow-empty","-m","feature");
+  const sha = git("rev-parse","HEAD");
+  let head = sha;
+  const server = createServer((req,res)=>{
+    res.setHeader("Content-Type","text/plain");
+    if(req.url?.includes("info/refs"))res.end(sha+"\trefs/heads/feature\n"+head+"\trefs/merge-requests/7/head\n");
+    else res.end("ref: refs/heads/feature\n");
+  });
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  try {
+    const address = server.address();
+    if(!address || typeof address==="string")throw Error("no port");
+    const origin = "http://127.0.0.1:"+address.port+"/group/app";
+    git("remote","add","origin",origin+".git");
+    const version = {url:origin+"/-/merge_requests/7",branch:"feature",sha};
+    writeFileSync(join(cwd,".fixture-version"),JSON.stringify(version));
+    const {id:projectId} = await client.call("project.add",{path:cwd});
+    const providerId = "codex";
+    await client.call("provider.set",{providerId,config:{command:process.execPath,args:[fixture,providerId]}});
+    const base = {providerId,title:"Build",instruction:"Implement",acceptance:"works"};
+    await client.call("team.start",{projectId,goal:"Submit cross remote",captain:{providerId},
+      workflow:{kind:"mr-review",trackMR:true,resume:true,threshold:"P0"},
+      members:[{...base,write:true,needs:[],kind:"implementation",scope:"src",verify:"npm test"},
+        {...base,write:false,needs:[0],kind:"verification"},{...base,write:false,needs:[1],kind:"review"}]});
+    const current = async ()=>(await client.call("team.list",{}))[0];
+    await expect.poll(async()=>{
+      const t = await current();
+      return t.members.find(n=>n.error)?.error ?? (t.members.at(-1)?.submitted ? "submitted":JSON.stringify(t.events?.slice(-3)));
+    },{timeout:45000}).toBe("submitted");
+    const team = await current();
+    expect(team.reviewVersion).toEqual(version);
+    expect(team.reviewRounds?.[0]).toMatchObject({version,verdict:"pass"});
+    const taskId = team.members.at(-1)!.taskId!;
+    head = "b".repeat(40);
+    await expect(client.call("task.finish",{taskId})).rejects.toThrow("版本不一致");
+    expect((await current()).status).toBe("running");
+    head = sha;
+    await client.call("task.finish",{taskId});
+    await expect.poll(async()=>(await current()).status).toBe("completed");
+  } finally {server.closeAllConnections();server.close();}
+},75000);
 
 test("team halt, reassignment and member edits retain old attempts and reject stale mutations", async () => {
   const client = await connect((await start()).connection.direct);

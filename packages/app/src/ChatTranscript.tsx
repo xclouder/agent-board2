@@ -147,7 +147,7 @@ function inline(tokens: Token[], openFile: FileOpener, nativeFontSize?: number,
         }
         case "math_inline": {
           const source = token.markup + token.content + markdownMathCloser(token.markup);
-          children.push(inLink ? source : <DesktopChatMath key={key} expression={token.content} source={source} />);
+          children.push(inLink ? source : <DesktopChatMath key={key} expression={token.content} source={source} fontSize={nativeFontSize} />);
           break;
         }
         case "image": {
@@ -180,9 +180,10 @@ export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageM
   const lookup = nativeChat?.desktop ? chatContext?.fileLookup : undefined;
   const activateLink = chatContext?.activateLink;
   const github = nativeChat?.desktop ? chatContext?.githubReference : undefined;
+  const chatMath = !!nativeChat;
   const tokens = useMemo(() => (nativeChat?.desktop ? desktopChatMarkdown : chatMarkdown)
-    .parse(text, { chatMath: nativeChat?.desktop === true, chatMathStreaming: nativeChat?.streaming }),
-    [text, nativeChat?.desktop, nativeChat?.streaming]);
+    .parse(text, { chatMath, chatMathStreaming: nativeChat?.streaming }),
+    [text, chatMath, nativeChat?.desktop, nativeChat?.streaming]);
   const pathReferences = useMemo(() => lookup && chatPathReferences(tokens, lookup.cwd, Boolean(nativeChat?.streaming)),
     [lookup, tokens, nativeChat?.streaming]);
   const verifiedPaths = useChatFileMatches(lookup, pathReferences?.paths, nativeChat?.streaming && !nativeChat.planDocument);
@@ -205,7 +206,7 @@ export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageM
         case "math_block": {
           const complete = token.meta?.closed === true;
           const source = String(token.meta?.source ?? token.content);
-          nodes.push(<DesktopChatMath key={key} source={source} expression={token.content} display complete={complete} />);
+          nodes.push(<DesktopChatMath key={key} source={source} expression={token.content} fontSize={paragraphSize} display complete={complete} />);
           break;
         }
         case "inline": {
@@ -236,7 +237,7 @@ export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageM
           const language = token.info.trim().split(/\s/u)[0];
           if (nativeChat) {
             const blockKey = `${nativeChat.key}:${token.map?.[0] ?? key}`;
-            if (nativeChat.desktop && language.toLowerCase() === "math") {
+            if (language.toLowerCase() === "math") {
               const authored = token.map && (sourceLines ??= text.split(/\r?\n/u)).slice(...token.map);
               const closing = authored?.at(-1)?.trim().replace(/^(?:>\s*)+/u, "") ?? "";
               const complete = token.markup.length > 0 && closing.length >= token.markup.length &&
@@ -244,7 +245,7 @@ export function ChatMarkdown({ text, openFile, fontSize = 14, nativeChat, imageM
               const start = authored?.[0]?.indexOf(token.markup) ?? -1;
               const opener = authored && start >= 0 ? authored[0].slice(start) : token.markup + token.info;
               const source = `${opener}\n${token.content}${complete ? closing : ""}`;
-              nodes.push(<DesktopChatMath key={blockKey} source={source} expression={token.content} display complete={complete} />);
+              nodes.push(<DesktopChatMath key={blockKey} source={source} expression={token.content} fontSize={paragraphSize} display complete={complete} />);
               break;
             }
             const source = androidMarkdownCode(token.content);

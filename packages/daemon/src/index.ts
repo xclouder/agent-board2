@@ -318,7 +318,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
         const { taskId, expectedTurn } = requests["task.cancel"].parse(input);
         return board.cancel(taskId, expectedTurn);
       },
-      "task.finish": (input: unknown) => board.finish(requests["task.finish"].parse(input)),
+      "task.finish": (input: unknown) => teams.finish(requests["task.finish"].parse(input)),
       "task.permission": (input: unknown) => board.decide(requests["task.permission"].parse(input)),
     };
 

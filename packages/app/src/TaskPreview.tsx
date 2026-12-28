@@ -94,6 +94,8 @@ export function TaskPreview({db,mode,value,agent,project,roleFields}:{
         {role && roleInfo(role,roleFields)}
         {team && <>
           <Text style={s.hint}>{members.length} 项分工　·　并行上限 {team.maxParallel}　·　最多修复 {team.maxRepairs} 次</Text>
+          {team.workflow && line("交叉评审", (team.workflow.trackMR ? "允许推送并创建或更新 MR" : "仅本地") +
+            " · 阻断至 " + team.workflow.threshold + (team.workflow.resume ? " · 原会话修复" : " · 新会话修复"))}
           <TeamGraph key={team.id} compact members={[...members,{...team.captain,title:"负责人汇总",write:false,needs:members.map((_,i)=>i),instruction:"核对成员交付并汇总结果。"}]}/>
           {line("负责人",team.captain.providerId+" · "+(team.captain.model||"默认模型"))}
           {!!team.executionPrompt && line("执行要求",team.executionPrompt)}

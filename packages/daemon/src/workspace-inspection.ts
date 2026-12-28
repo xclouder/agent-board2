@@ -55,7 +55,7 @@ export async function createWorkspaceEntry(cwd: string, folder: string, name: st
   return { name, path: inner.split(sep).join("/"), kind };
 }
 
-type GitOperation = "commit" | "push" | "switch";
+type GitOperation = "commit" | "push" | "switch" | "remote-read";
 
 function startGit(cwd: string, args: string[], config: string[], timeout: number, operation?: GitOperation) {
   return run("git", ["--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", `core.hooksPath=${devNull}`, ...config, ...args], {
@@ -63,9 +63,9 @@ function startGit(cwd: string, args: string[], config: string[], timeout: number
       env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => {
         const name = key.toUpperCase();
         return !localGitVariables.has(name) && !/^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+)$/u.test(name);
-      })), GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C", ...((operation === "push" || operation === "switch") && {
+      })), GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C", ...((operation === "push" || operation === "switch" || operation === "remote-read") && {
         GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never",
-      }), ...(operation === "push" && { GIT_ALLOW_PROTOCOL: "file:git:http:https:ssh" }) },
+      }), ...(operation === "remote-read" && { GIT_ALLOW_PROTOCOL: "http:https:ssh" }), ...(operation === "push" && { GIT_ALLOW_PROTOCOL: "file:git:http:https:ssh" }) },
   });
 }
 
