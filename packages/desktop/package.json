@@ -40,6 +40,7 @@
       { "from": "../relay-wire/LICENSE", "to": "licenses/relay-wire-LICENSE" },
       { "from": "../app/AGENT-BOARD-LICENSE", "to": "licenses/AGENT-BOARD-LICENSE" },
       { "from": "../../node_modules/katex/LICENSE", "to": "licenses/katex-LICENSE" },
+      { "from": "../../node_modules/immer/LICENSE", "to": "licenses/immer-LICENSE" },
       { "from": "../../node_modules/@a2ui/react/LICENSE", "to": "licenses/a2ui-react-LICENSE" },
       { "from": "../../node_modules/@a2ui/web_core/LICENSE", "to": "licenses/a2ui-web-core-LICENSE" },
       { "from": "../../node_modules/@a2ui/markdown-it/LICENSE", "to": "licenses/a2ui-markdown-it-LICENSE" },

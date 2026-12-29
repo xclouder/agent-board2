@@ -92,6 +92,7 @@ try {
   cpSync("packages/relay-wire/LICENSE", join(common, "licenses/relay-wire-LICENSE"));
   cpSync("packages/app/AGENT-BOARD-LICENSE", join(common, "licenses/AGENT-BOARD-LICENSE"));
   cpSync("node_modules/qrcode/license", join(common, "licenses/qrcode-LICENSE"));
+  cpSync("node_modules/immer/LICENSE", join(common, "licenses/immer-LICENSE"));
   cpSync("node_modules/@modelcontextprotocol/sdk/LICENSE", join(common, "licenses/mcp-sdk-LICENSE"));
   writeFileSync(join(common, "agentboard2-daemon"), readFileSync("scripts/macos/launcher.sh", "utf8").replaceAll("\r\n", "\n"));
   writeFileSync(join(common, "release.json"), JSON.stringify({ version }));

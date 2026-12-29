@@ -3,6 +3,8 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, write
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
+import { Immer } from "immer";
 import lockfile from "proper-lockfile";
 import { exportPublicKey, exportSecretKey, generateKeyPair } from "@agentboard2/relay-wire/e2ee";
 import type { AntigravityChatAuth, ChatAttachment, ChatQuickCommand, Message, Project, ProviderAccount, ProviderConfig, ProviderDefaults, QueuedMessage, ResumeSearchHit, Task, WorkspacePullRequestTarget, WorkspaceReviewNote } from "@agentboard2/protocol";
@@ -121,7 +123,14 @@ export function loadIdentity(home: string, name?: string): Identity {
   return next;
 }
 
-type TaskWrite = { taskId: string; from: number } | { taskId: string; attachments: ChatAttachment[] };
+type TaskWrite = { taskId: string; attachments: ChatAttachment[] };
+
+// Provider objects can also be owned by live sessions. Don't freeze them on commit.
+const transactions = new Immer({ autoFreeze: false });
+
+function boardMetadata(state: State) {
+  return { ...state, tasks: state.tasks.map(({ messages: _messages, ...entry }) => entry) };
+}
 
 export class Store {
   state: State;
@@ -166,7 +175,7 @@ export class Store {
         };
       } else {
         this.state = readJson<State>(join(home, "board.json"), () => ({ version: 1, projects: [], tasks: [], providers: {} }));
-        this.save(this.state, []);
+        this.save(this.state);
       }
       if (this.state.version !== 1) throw new Error("Unsupported board storage version");
       if (this.resumeIndexAvailable && this.state.resumeSearchEnabled) this.configureResumeIndex(true);
@@ -197,11 +206,50 @@ export class Store {
   }
 
   update<T>(mutate: (draft: State) => T, write?: TaskWrite): T {
-    const draft = structuredClone(this.state);
-    const result = mutate(draft);
-    this.save(draft, this.state.tasks, write);
-    this.state = draft;
-    return result;
+    // Finalize the return value alongside the state. Callers can return a task
+    // or a selection of nested records without leaking revoked draft proxies.
+    type Transaction = { state: State; result?: T };
+    const { state, result } = transactions.produce<Transaction, Transaction>({ state: this.state }, draft => {
+      draft.result = mutate(draft.state);
+    });
+    if (state !== this.state || write) {
+      this.save(state, this.state, write);
+      this.state = state;
+    }
+    return result as T;
+  }
+
+  // A worker can finish after another turn starts. Ignore rewound turns and
+  // insert new rows before the next turn, after replacing any existing rows.
+  persistWorkerRows(taskId: string, openerId: string, turnId: string | undefined, updates: ReadonlyMap<string, Message>) {
+    if (!turnId || !updates.size) return;
+    const taskIndex = this.state.tasks.findIndex(({ task }) => task.id === taskId);
+    if (taskIndex < 0) return;
+    const existing = this.state.tasks[taskIndex].messages;
+    const offsets = new Map<string, number>();
+    let hasOpener = false;
+    let insertIndex = 0;
+    existing.forEach(({ id, nativeTurnId }, index) => {
+      if (turnId === nativeTurnId) {
+        if (id === openerId) hasOpener = true;
+        insertIndex = index + 1;
+      }
+      if (updates.has(id)) offsets.set(id, index);
+    });
+    if (!hasOpener) return;
+    return this.update(state => {
+      const rows = state.tasks[taskIndex].messages;
+      const inserted: Message[] = [];
+      let dirtyIndex = existing.length;
+      for (const [id, row] of updates) {
+        const index = offsets.get(id);
+        dirtyIndex = Math.min(dirtyIndex, index ?? insertIndex);
+        if (index === undefined) inserted.push(row);
+        else rows[index] = row;
+      }
+      if (inserted.length) rows.splice(insertIndex, 0, ...inserted);
+      return dirtyIndex;
+    });
   }
 
   close(): void {
@@ -277,51 +325,50 @@ export class Store {
     `);
   }
 
-  private save(state: State, previous: StoredTask[], write?: TaskWrite): void {
-    const oldTasks = new Map(previous.map((entry) => [entry.task.id, entry]));
+  private save(state: State, previous?: State, write?: TaskWrite): void {
+    const oldTasks = new Map(previous?.tasks.map((entry) => [entry.task.id, entry]));
+    // Late worker updates often change only messages. Shared metadata branches
+    // compare by identity, so we can avoid rewriting the entire board row.
+    const metadata = boardMetadata(state);
+    const board = previous && isDeepStrictEqual(metadata, boardMetadata(previous))
+      ? undefined : JSON.stringify(metadata);
     const removeMessages = this.db.prepare("DELETE FROM messages WHERE task_id = ? AND sequence >= ?");
     const insertMessage = this.db.prepare(`
       INSERT INTO messages (task_id, sequence, data) VALUES (?, ?, ?)
       ON CONFLICT(task_id, sequence) DO UPDATE SET data = excluded.data
     `);
-    const saveBoard = this.db.prepare("INSERT OR REPLACE INTO board (id, data) VALUES (1, ?)");
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      saveBoard.run(JSON.stringify({
-        ...state,
-        tasks: state.tasks.map(({ messages: _messages, ...entry }) => entry),
-      }));
+      if (board !== undefined) {
+        this.db.prepare("INSERT OR REPLACE INTO board (id, data) VALUES (1, ?)").run(board);
+      }
       // Keep uploaded bytes out of board snapshots and unrelated board writes.
-      const history = write && "from" in write ? write : undefined;
-      if (write && "attachments" in write && write.attachments.length) {
+      if (write?.attachments.length) {
         this.db.prepare("INSERT OR REPLACE INTO task_attachments (task_id, data) VALUES (?, ?)")
           .run(write.taskId, JSON.stringify(write.attachments));
       }
       const removeAttachments = this.db.prepare("DELETE FROM task_attachments WHERE task_id = ?");
       // Conversation messages are appended in the same transaction as stage and session changes.
-      for (const { task, messages, epoch, messageOffset = 0 } of state.tasks) {
+      for (const entry of state.tasks) {
+        const { task, messages, epoch, messageOffset = 0 } = entry;
         const prior = oldTasks.get(task.id);
-        if (prior?.task.draftAttachmentCount && !task.draftAttachmentCount) removeAttachments.run(task.id);
         oldTasks.delete(task.id);
+        if (entry === prior) continue;
+        if (prior?.task.draftAttachmentCount && !task.draftAttachmentCount) removeAttachments.run(task.id);
         const changedHistory = prior && (epoch !== prior.epoch || messageOffset !== (prior.messageOffset ?? 0) || messages.length < prior.messages.length);
-        const rewriteFrom = history?.taskId === task.id ? history.from : undefined;
+        if (!changedHistory && messages === prior?.messages) continue;
         // A cleared context advances the persisted floor, preserving the earlier journal rows.
         if (changedHistory) removeMessages.run(task.id, messageOffset);
-        for (let index = changedHistory ? 0 : rewriteFrom ?? prior?.messages.length ?? 0; index < messages.length; index++) {
+        for (let index = 0; index < messages.length; index++) {
+          if (!changedHistory && messages[index] === prior?.messages[index]) continue;
           insertMessage.run(task.id, messageOffset + index, JSON.stringify(messages[index]));
-        }
-        if (!changedHistory && prior && rewriteFrom === undefined) {
-          const index = messages.findLastIndex((row, position) => position < prior.messages.length &&
-            (row.nativeTurnId !== prior.messages[position].nativeTurnId ||
-              row.turnEnd?.endedAt !== prior.messages[position].turnEnd?.endedAt));
-          if (index >= 0) insertMessage.run(task.id, messageOffset + index, JSON.stringify(messages[index]));
         }
       }
       for (const id of oldTasks.keys()) {
         removeMessages.run(id, 0);
         removeAttachments.run(id);
       }
-      if (this.resumeIndexAvailable && Boolean(state.resumeSearchEnabled) !== Boolean(this.state.resumeSearchEnabled)) {
+      if (previous && this.resumeIndexAvailable && Boolean(state.resumeSearchEnabled) !== Boolean(previous.resumeSearchEnabled)) {
         this.configureResumeIndex(Boolean(state.resumeSearchEnabled));
       }
       this.db.exec("COMMIT");

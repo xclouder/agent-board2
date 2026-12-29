@@ -15,6 +15,7 @@
     "@agentboard2/relay-wire": "0.0.33",
     "@vscode/ripgrep-universal": "1.18.0",
     "cross-spawn": "^7.0.6",
+    "immer": "11.2.26",
     "koffi": "3.4.1",
     "markdown-it": "^15.0.3",
     "node-pty": "^1.1.0",

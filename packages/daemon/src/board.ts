@@ -3165,7 +3165,8 @@ export class Board {
         clearTimeout(lateWorkerTimer);
         lateWorkerTimer = undefined;
         if (this.sessions.get(taskId) === session && !this.stopping) {
-          this.persistWorkerRows(taskId, run.id, run.nativeTurnId, lateWorkerRows);
+          const dirtyIndex = this.store.persistWorkerRows(taskId, run.id, run.nativeTurnId, lateWorkerRows);
+          if (dirtyIndex !== undefined) this.publish({ event: "conversation", data: this.conversation(taskId), dirtyIndex });
         }
         lateWorkerRows.clear();
       };
@@ -3400,28 +3401,6 @@ export class Board {
       .filter((entry) => entry.taskId === taskId).map((entry) => entry.result));
   }
 
-  private persistWorkerRows(taskId: string, openerId: string, turnId: string | undefined, updates: ReadonlyMap<string, Message>) {
-    const existing = this.store.state.tasks.find(({ task }) => task.id === taskId)?.messages;
-    if (!existing || !turnId || !existing.some(({ id, nativeTurnId }) => id === openerId && nativeTurnId === turnId)) return;
-    const insertIndex = existing.findLastIndex(({ nativeTurnId }) => nativeTurnId === turnId) + 1;
-    const offsets = new Map(existing.map(({ id }, index) => [id, index]));
-    let dirtyIndex = existing.length;
-    for (const id of updates.keys()) dirtyIndex = Math.min(dirtyIndex, offsets.get(id) ?? insertIndex);
-    this.store.update((state) => {
-      const rows = state.tasks.find(({ task }) => task.id === taskId)!.messages;
-      let insertAt = insertIndex;
-      for (const [id, row] of updates) {
-        const found = rows.findIndex((message) => message.id === id);
-        if (found >= 0) {
-          rows[found] = row;
-        } else {
-          rows.splice(insertAt++, 0, row);
-        }
-      }
-    }, { taskId, from: dirtyIndex });
-    this.publish({ event: "conversation", data: this.conversation(taskId), dirtyIndex });
-  }
-
   private async closeSession(taskId: string): Promise<void> {
     const session = this.sessions.get(taskId);
     this.sessions.delete(taskId);
@@ -3637,9 +3616,10 @@ export class Board {
   }
 
   private change(taskId: string, change: (entry: StoredTask) => void, attachments?: ChatAttachment[]): StoredTask {
+    const index = this.store.state.tasks.findIndex(({ task }) => task.id === taskId);
+    if (index < 0) throw new Error("任务不存在");
     return this.store.update((state) => {
-      const entry = state.tasks.find(({ task }) => task.id === taskId);
-      if (!entry) throw new Error("任务不存在");
+      const entry = state.tasks[index];
       change(entry);
       entry.task.updatedAt = now();
       return entry;
