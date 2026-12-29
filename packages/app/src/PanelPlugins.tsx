@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
-import type { PanelPlugin, Results, Task } from "@agentboard2/protocol";
+import type { PanelPlugin, ProviderInfo, Results, Task } from "@agentboard2/protocol";
 import { desktopBridge } from "./connectionStorage";
+import { canChat, preferredProvider } from "./forms";
+import { cachedProviderModels, loadProviderModels, providerModelSignature } from "./providerModelsCache";
 import { SettingMenu, SettingsGroup, ui } from "./ProviderSettings";
 import { Button, Dialog, ErrorText, Field, palette, stageStyle, taskDisplayStage } from "./ui";
 import type { Machine, useFleet } from "./useFleet";
@@ -95,7 +97,7 @@ export function PluginSettings({ manager, initial }: { manager: Manager; initial
             </> : <Button kind="ghost" onPress={() => setRemoving(id)}>移除</Button>}
           </View>
         </View>
-        {editing === id && manifest && <PluginFields plugin={plugin} machine={machine} busy={busy}
+        {editing === id && manifest && <PluginFields plugin={plugin} machine={machine} client={client} busy={busy}
           save={values => void run(async c => {
             const list = await c.call("plugin.configure", { id, values });
             setEditing("");
@@ -106,20 +108,68 @@ export function PluginSettings({ manager, initial }: { manager: Manager; initial
   </>;
 }
 
-function PluginFields({ plugin, machine, busy, save }: {
-  plugin: PanelPlugin; machine: Machine; busy: boolean; save(values: PanelPlugin["values"]): void;
+function PluginModel({ client, provider, title, value, change }: {
+  client: BoardClient; provider?: ProviderInfo; title: string; value: string; change(value: string): void;
+}) {
+  const id = provider?.id;
+  const signature = providerModelSignature(provider);
+  const [catalog, setCatalog] = useState(() => id ? cachedProviderModels(client, id, signature) : undefined);
+  const [error, setError] = useState<string>();
+  const [loading, setLoading] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!id) return;
+    let active = true;
+    setError(undefined);
+    setLoading(true);
+    void loadProviderModels(client, id, { signature, refresh: retry > 0 }).then(
+      result => { if (active) setCatalog(result); },
+      e => { if (active) setError(String(e)); },
+    ).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [client, id, signature, retry]);
+  const options = [{ id: "", label: "跟随 Agent 默认模型" }, ...(catalog?.choices ?? [])];
+  return <>
+    <View style={styles.controls}>
+      <Text style={[ui.label, { flex: 1 }]}>{title}</Text>
+      <SettingMenu label={title} options={options} disabled={!id}
+        value={id ? options.find(o => o.id === value)?.label ?? value : "请先选择 Agent"} onSelect={change} />
+      <Button kind="ghost" label="刷新模型列表" disabled={!id || loading} onPress={() => setRetry(n => n + 1)}>
+        {loading ? "加载中…" : "刷新"}
+      </Button>
+    </View>
+    <ErrorText error={error} />
+    {id && (catalog || error) && !catalog?.choices.length &&
+      <Field label="模型 ID（可选）" value={value} onChange={change} />}
+  </>;
+}
+
+function PluginFields({ plugin, machine, client, busy, save }: {
+  plugin: PanelPlugin; machine: Machine; client: BoardClient; busy: boolean; save(values: PanelPlugin["values"]): void;
 }) {
   const [values, setValues] = useState(plugin.values);
+  const providers = machine.snapshot?.providers.filter(canChat);
+  const preferred = preferredProvider(machine);
+  const provider = values.providerId ? providers?.find(p => p.id === values.providerId) : preferred;
+  const settings = plugin.manifest?.contributes.settings ?? [];
+  const modelField = settings.find(s => s.picker === "model");
   return <View style={[styles.section, { gap: 18 }]}>
-    {plugin.manifest?.contributes.settings.map(({ key, title, description, type }) => {
+    {settings.map(({ key, title, description, type, picker }) => {
       const value = values[key] ?? "";
-      const change = (next: string) => setValues(prev => ({ ...prev, [key]: next }));
-      const choices = type === "project" ? machine.snapshot?.projects :
-        machine.snapshot?.providers.filter(p => p.enabled && p.detection?.chat !== false);
-      const options = [{ id: "", label: type === "project" ? "请选择项目" : "默认 Agent" },
+      const change = (next: string) => setValues(prev => {
+        const updated = { ...prev, [key]: next };
+        if (key === "providerId" && next !== prev.providerId && modelField) updated[modelField.key] = "";
+        // A concrete model belongs to the Agent whose catalog it came from.
+        if (picker === "model" && next && provider) updated.providerId = provider.id;
+        return updated;
+      });
+      const choices = type === "project" ? machine.snapshot?.projects : providers;
+      const options = [{ id: "", label: type === "project" ? "请选择项目" : "本机默认" + (preferred ? " · " + preferred.name : "") },
         ...(choices ?? []).map(({ id, name }) => ({ id, label: name }))];
       return <View key={key} style={{ gap: 6 }}>
-        {type === "project" || type === "provider" || type === "boolean" ?
+        {picker === "model" ? <PluginModel key={provider?.id} client={client} provider={provider}
+          title={title} value={value} change={change} /> :
+        type === "project" || type === "provider" || type === "boolean" ?
           <View style={[styles.controls, { justifyContent: "space-between" }]}>
             <Text style={ui.label}>{title}</Text>
             {type === "boolean" ? <Switch accessibilityLabel={title} value={value === "true"} onValueChange={v => change(String(v))} /> :
@@ -166,16 +216,25 @@ export function PluginPanel({ client, machine, panel, open, configure }: {
   const frame = useRef<HTMLIFrameElement>(null);
   const tasks = machine.snapshot?.tasks;
   const action = useRef<(message: { type: string; key: string }) => void>(() => {});
-  async function refresh(force = false) {
+  const refreshing = useRef(false);
+  async function refresh(force = false, preferCached = false) {
+    if (refreshing.current) return;
+    refreshing.current = true;
     setError(undefined);
     setLoading(true);
-    try { setContent(await client.call("plugin.refresh", { id, force })); }
-    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-    finally { setLoading(false); }
+    try {
+      const result = await client.call("plugin.refresh", { id, force, preferCached });
+      setContent(result);
+      if (result.stale) setContent(await client.call("plugin.refresh", { id }));
+    }
+    catch (e) {
+      setContent(previous => previous && { ...previous, stale: true });
+      setError(e instanceof Error ? e.message : String(e));
+    } finally { refreshing.current = false; setLoading(false); }
   }
   useEffect(() => {
     void client.call("plugin.panel", { id, panel: panel.id }).then(setHtml).catch(e => setError(String(e)));
-    void refresh();
+    void refresh(false, true);
     const timer = setInterval(() => void refresh(), 60_000);
     return () => clearInterval(timer);
   }, [client, id, panel.id]);
@@ -197,7 +256,7 @@ export function PluginPanel({ client, machine, panel, open, configure }: {
     if (type !== "task") return;
     const linked = tasks?.find(t => t.source?.pluginId === id && t.source.key === key);
     if (linked) return open(linked);
-    if (item.hidden || loading || error) return;
+    if (item.hidden || content?.stale || loading || error) return;
     if (!panel.plugin.values.projectId) return configure();
     setStarting(key);
     void client.call("plugin.start", { id, key }).then(open).catch(e => setError(e.message)).finally(() => setStarting(undefined));
@@ -206,7 +265,8 @@ export function PluginPanel({ client, machine, panel, open, configure }: {
   return <View style={{ flex: 1, padding: 20, gap: 12 }}>
     <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
       <Text accessibilityRole="header" style={{ flex: 1, fontSize: 22, fontWeight: "700", color: palette.ink }}>{panel.title}</Text>
-      {content && <Text style={ui.hint}>同步于 {new Date(content.syncedAt).toLocaleTimeString()}</Text>}
+      {content && <Text style={ui.hint}>{content.stale ? "缓存于 " + new Date(content.syncedAt).toLocaleString() :
+        "同步于 " + new Date(content.syncedAt).toLocaleTimeString()}</Text>}
       <Button disabled={loading} onPress={() => void refresh(true)}>{loading ? "同步中…" : "刷新"}</Button>
       <Button onPress={configure}>插件设置</Button>
     </View>

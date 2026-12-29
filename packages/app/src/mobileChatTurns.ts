@@ -190,7 +190,7 @@ export function mobileChatRows(messages: readonly Message[], active: boolean, {
     function publish(messages: MobileChatMessage[]) {
       const tail = messages.at(-1);
       const assistant = (row: ChatMessagePart) => row.role === "assistant" && !row.timeline && !row.pending;
-      const footer = desktopFooters && !working && (!trailingPartial || end || stopped) ? messages.findLast((row) => assistant(row) && row.text.trim()) ??
+      const footer = !working && (!trailingPartial || end || stopped) ? messages.findLast((row) => assistant(row) && row.text.trim()) ??
         messages.findLast((row) => assistant(row) && row.attachments?.some(({ kind }) => kind === "image")) : undefined;
       // Use the turn boundary, even when the visible rows include tools or hide follow-ups.
       const exportContent = footer?.text.trim() && opener && !opener.command && !opener.pending &&
@@ -199,7 +199,7 @@ export function mobileChatRows(messages: readonly Message[], active: boolean, {
         : undefined;
       const decorated = messages.map((row): MobileChatMessage => {
         if (row === footer || row === tail && turnDiff) return { ...row,
-          ...(row === footer && { desktopResponseFooter: latest && endsAtLatest ? "latest" as const : "previous" as const }),
+          ...(row === footer && desktopFooters && { desktopResponseFooter: latest && endsAtLatest ? "latest" as const : "previous" as const }),
           ...(row === footer && exportContent && { exportContent }),
           ...(row === tail && turnDiff && { turnDiff }),
         };

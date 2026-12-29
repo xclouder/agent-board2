@@ -6,7 +6,18 @@ import { type FileBridge, transferChatFile } from "./chatFileTransfer";
 import { isHtmlReport } from "./desktopChatFileLink";
 import { Button, ErrorText, palette } from "./ui";
 
-const disk = Platform.OS === "android" ? requireOptionalNativeModule<FileBridge>("AgentBoardChatFiles") : null;
+type ChatFiles = FileBridge & {
+  exportReply?(html: string, format: "html" | "png"): Promise<string>;
+};
+const disk = Platform.OS === "android" ? requireOptionalNativeModule<ChatFiles>("AgentBoardChatFiles") : null;
+
+export function exportAndroidReply(format: "html" | "png", content: { question: string; answer: string }): Promise<string> {
+  if (!disk?.exportReply) throw new Error("请更新 Android 客户端以导出问答");
+  // The standalone Markdown renderer is shared with Electron. Load it only for an export.
+  const { replyDocument } = require("../../desktop/src/reply-document.mjs");
+  return disk.exportReply(replyDocument({ format, ...content }), format);
+}
+
 function formatSize(n: number) {
   if (n < 1024) return n + " B";
   if (n < 1048576) return (n / 1024).toFixed(1) + " KB";

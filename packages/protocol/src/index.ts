@@ -123,6 +123,7 @@ const pluginKey = z.string().regex(/^[a-zA-Z][\w.-]{0,79}$/).refine(key => !Obje
 const pluginSetting = z.object({
   key: pluginKey, title: label, description: z.string().max(500).optional(),
   type: z.enum(["string", "multiline", "project", "provider", "boolean"]),
+  picker: z.literal("model").optional(),
   default: z.string().max(8000).optional(),
 });
 export const panelManifest = z.object({
@@ -133,6 +134,7 @@ export const panelManifest = z.object({
     settings: z.array(pluginSetting).max(40).default([]),
   }),
   tasks: z.boolean().default(false),
+  cachePreview: z.boolean().optional(),
 }).refine(({ contributes: { panels, settings } }) =>
   new Set(panels.map(p => p.id)).size === panels.length && new Set(settings.map(s => s.key)).size === settings.length,
   "面板或设置键重复");
@@ -1087,7 +1089,7 @@ export const requests = {
   "plugin.configure": z.object({ id: pluginKey, enabled: z.boolean().optional(), values: pluginValues.optional() }),
   "plugin.remove": z.object({ id: pluginKey }),
   "plugin.panel": z.object({ id: pluginKey, panel: pluginKey }),
-  "plugin.refresh": z.object({ id: pluginKey, force: z.boolean().optional() }),
+  "plugin.refresh": z.object({ id: pluginKey, force: z.boolean().optional(), preferCached: z.boolean().optional() }),
   "plugin.start": z.object({ id: pluginKey, key: id }),
   "diagnostics.upload": diagnosticReport,
   "diagnostics.ping": z.object({}),
@@ -1370,7 +1372,7 @@ export interface Results {
   "plugin.configure": PanelPlugin[];
   "plugin.remove": PanelPlugin[];
   "plugin.panel": string;
-  "plugin.refresh": PluginContent & { syncedAt: string };
+  "plugin.refresh": PluginContent & { syncedAt: string; stale?: boolean };
   "plugin.start": Task;
   "diagnostics.upload": { file: string };
   "diagnostics.ping": { relayMs?: number };

@@ -51,7 +51,7 @@ import { useDesktopChatFind } from "./desktopChatFind";
 import { appendChatQuote, DesktopChatSelectionQuote, type ChatSelectionActions } from "./desktopChatSelection";
 import { copyChatContextText, DesktopChatContextMenu, type ChatContextAction, type NativeChatFileAction, type OpenChatBrowser, type RemoteChatFileAction } from "./DesktopChatContextMenu";
 import { chatFileRequestPath, chatReadPath, chatWorkspaceFilePath, isHtmlReport, isMarkdownFile, type ChatFileTarget } from "./desktopChatFileLink";
-import { AndroidFileTransfer } from "./AndroidFileTransfer";
+import { AndroidFileTransfer, exportAndroidReply } from "./AndroidFileTransfer";
 import { HtmlReportPreview } from "./HtmlReportPreview";
 import { desktopBridge, type ReplyExportFormat } from "./connectionStorage";
 import { downloadChatWorkspaceFile } from "./downloadChatWorkspaceFile";
@@ -174,21 +174,28 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const [openingSideChat, setOpeningSideChat] = useState(false);
   const [error, setError] = useState<string>();
   const [download, setDownload] = useState<{ id: string; name: string }>();
-  const [replyExport, setReplyExport] = useState<{ title: string; detail?: string; busy?: boolean; copied?: boolean }>();
+  const [replyExport, setReplyExport] = useState<{ title: string; detail?: string; busy?: boolean; success?: boolean }>();
   useEffect(() => {
-    if (!replyExport?.copied) return;
+    if (!replyExport?.success) return;
     const timer = setTimeout(() => setReplyExport(undefined), 5000);
     return () => clearTimeout(timer);
   }, [replyExport]);
   async function exportReply(format: ReplyExportFormat, content: NonNullable<MobileChatMessage["exportContent"]>) {
-    if (!desktopBridge?.exportReply || replyExport?.busy) return;
+    if (replyExport?.busy) return;
     setDownload(undefined);
     setReplyExport({ title: `正在导出 ${format.toUpperCase()}…`, busy: true });
     try {
-      const { path, copied } = await desktopBridge.exportReply({ format, ...content });
-      setReplyExport({ title: copied ? "已导出并复制文件" : "已导出，复制文件失败", detail: path, copied });
+      if (phoneLayout && format !== "pdf") {
+        const path = await exportAndroidReply(format, content);
+        setReplyExport({ title: "问答已保存", detail: path, success: true });
+      } else if (desktopBridge?.exportReply) {
+        const { path, copied } = await desktopBridge.exportReply({ format, ...content });
+        setReplyExport({ title: copied ? "已导出并复制文件" : "已导出，复制文件失败", detail: path, success: copied });
+      } else throw new Error("当前客户端不支持此导出格式");
     } catch (error) {
-      setReplyExport({ title: "导出失败", detail: String(error).replace(/^.*Error: /u, "") });
+      // Expo wraps the native message in a second line with the Java exception class.
+      const detail = String(error).replace(/^.*(?:Error: |→ Caused by: [\w.]+: )/su, "");
+      setReplyExport({ title: "导出失败", detail });
     }
   }
   const [caret, setCaret] = useState(0);
@@ -2070,7 +2077,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     phoneLayout={phoneLayout} desktopTranscript={!phoneLayout && !terminalChatShown} fontSize={textSize} reducedMotion={reducedMotion}
     alignDesktopRow={desktopLayout && modern && !terminalChatShown ? alignTranscriptMessage : undefined}
     desktopResponseFooter={entry.desktopResponseFooter}
-    exportReply={exportContent && desktopBridge?.exportReply ? (format) => void exportReply(format, exportContent) : undefined}
+    exportReply={exportContent && (phoneLayout || desktopBridge?.exportReply) ? (format) => void exportReply(format, exportContent) : undefined}
     exporting={replyExport?.busy}
     runningTool={runningTools.some(({ id }) => id === entry.id)}
     nativeChat={!terminalChatShown ? { key: `${key}/${entry.markdownKey ?? entry.id}`,
@@ -2245,7 +2252,15 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       [data-chat-jump-latest][data-shown="false"] { opacity: 0; translate: -50% 4px; pointer-events: none; }
       @media (prefers-reduced-motion: reduce) { [data-chat-jump-latest] { transition: none; } }
     `}</style>}
-    {desktopLayout && visible && replyExport && <DesktopChatToast icon={replyExport.copied ? "check" : replyExport.busy ? "download" : "warning"}
+    {phoneLayout && visible && replyExport && <View style={styles.phoneExport} accessibilityLiveRegion="polite">
+      {replyExport.busy ? <ActivityIndicator color={palette.accent} /> : <ComposerIcon name={replyExport.success ? "check" : "warning"} size={18} />}
+      <View style={{ flex: 1 }}>
+        <Text style={styles.label}>{replyExport.title}</Text>
+        {replyExport.detail && <Text selectable style={styles.hint}>{replyExport.detail}</Text>}
+      </View>
+      {!replyExport.busy && <ComposerIconButton icon="close" label="关闭导出提示" onPress={() => setReplyExport(undefined)} />}
+    </View>}
+    {desktopLayout && visible && replyExport && <DesktopChatToast icon={replyExport.success ? "check" : replyExport.busy ? "download" : "warning"}
       title={replyExport.title} detail={replyExport.detail} closeLabel="关闭导出提示" close={() => setReplyExport(undefined)} />}
     {desktopLayout && visible && !replyExport && download && saveRemoteFile && <DesktopChatToast icon="download"
       title={`已下载 ${download.name}`} closeLabel="关闭下载提示" close={() => setDownload(undefined)}>
@@ -2985,6 +3000,8 @@ const styles = StyleSheet.create({
   phoneHistory: { minHeight: 48, alignItems: "center", justifyContent: "center", paddingVertical: 4, gap: 4 },
   historyError: { fontSize: 13, color: "#b42318", textAlign: "center" },
   olderHistoryStatus: { minHeight: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6 },
+  phoneExport: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 16, paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.edge, backgroundColor: palette.paper },
   desktopHistoryHeader: { zIndex: 1 },
   forkMarker: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10, minHeight: 40 },
   forkLine: { flex: 1, minWidth: 12, height: StyleSheet.hairlineWidth, backgroundColor: palette.edge },

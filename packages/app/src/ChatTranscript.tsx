@@ -741,11 +741,15 @@ export function ChatMessage({ entry, highlighted, searchMatch, searchQuery, reve
     {actions && (phoneLayout ? <AndroidChatSheet title={selection === undefined ? "消息" : "选择文本"}
       subtitle={selection === undefined ? `${localDay(timestamp, new Date())} ${time}` : undefined}
       background="#f3f3f3" fullScreen={selection !== undefined} close={closeActions}>
-      {selection === undefined ? <AndroidChatActionRows actions={[
+      {selection === undefined ? <ScrollView><AndroidChatActionRows actions={[
         { icon: "copy", label: "复制消息", disabled: !entry.text, run: () => { closeActions(); copyAndroidMessage(entry.text); } },
         { icon: "selectText", label: "选择文本", disabled: !entry.text, run: () => setSelection(entry.text) },
+        ...(exportReply && responseControls ? [
+          { icon: "photo" as const, label: "导出图片（PNG）", disabled: exporting, run: () => { closeActions(); exportReply("png"); } },
+          { icon: "globe" as const, label: "导出 HTML", disabled: exporting, run: () => { closeActions(); exportReply("html"); } },
+        ] : []),
         ...(fork ? [{ icon: "branch" as const, label: "从这条回复创建分支", disabled: forkDisabled, run: () => { closeActions(); fork(); } }] : []),
-      ]} /> : <ScrollView contentContainerStyle={styles.selectBody}><Text selectable style={styles.selectText}>{selection}</Text></ScrollView>}
+      ]} /></ScrollView> : <ScrollView contentContainerStyle={styles.selectBody}><Text selectable style={styles.selectText}>{selection}</Text></ScrollView>}
     </AndroidChatSheet> : <Dialog title="消息操作" close={() => setActions(false)}>{messageActions}</Dialog>)}
   </Pressable>
     {phoneLayout && user && rewind && <View style={styles.phoneRewind}>

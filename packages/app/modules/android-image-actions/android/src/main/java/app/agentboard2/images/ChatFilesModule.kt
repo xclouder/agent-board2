@@ -2,6 +2,8 @@ package app.agentboard2.images
 
 import android.app.Dialog
 import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -28,13 +30,21 @@ import android.widget.TextView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewStartUpConfig
 import expo.modules.kotlin.Promise
+import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
+import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ForkJoinPool
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class ChatFilesModule : Module() {
   private fun part(key: String): File {
@@ -100,37 +110,30 @@ class ChatFilesModule : Module() {
       val file = complete(key, version, size)
       require(name.isNotBlank() && name != "." && name != ".." && name.none { it == '/' || it == '\\' || it.isISOControl() })
       val context = appContext.reactContext ?: error("Android context unavailable")
-      val destination = if (Build.VERSION.SDK_INT >= 29) {
-        val resolver = context.contentResolver
-        val values = ContentValues().apply {
-          put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-          put(MediaStore.MediaColumns.MIME_TYPE, MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase()) ?: "application/octet-stream")
-          put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/AgentBoard2")
-          put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("无法创建下载文件")
-        try {
-          resolver.openOutputStream(uri)?.use { out ->
-            file.inputStream().use { check(it.copyTo(out) == size.toLong()) }
-          } ?: error("无法写入下载目录")
-          values.clear()
-          values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-          check(resolver.update(uri, values, null, null) == 1)
-          val actual = resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-          }
-          "Download/AgentBoard2/" + (actual ?: name)
-        } catch (e: Exception) {
-          resolver.delete(uri, null, null)
-          throw e
-        }
-      } else {
-        val folder = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: error("无法访问下载目录")
-        file.copyTo(File(folder, name)).absolutePath
+      val destination = saveDownload(context, name) { out ->
+        file.inputStream().use { check(it.copyTo(out) == size.toLong()) }
       }
       file.delete()
       revision(file).delete()
       destination
+    }
+
+    AsyncFunction("exportReply") Coroutine { html: String, format: String ->
+      require(format == "html" || format == "png")
+      val activity = appContext.currentActivity ?: error("Android activity unavailable")
+      val date = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date())
+      val name = "问答-$date-${UUID.randomUUID().toString().take(8)}.$format"
+      val image = if (format == "png") renderReply(activity, html) else null
+      try {
+        withContext(Dispatchers.IO) {
+          saveDownload(activity, name) { out ->
+            if (image == null) out.write(html.toByteArray())
+            else check(image.compress(Bitmap.CompressFormat.PNG, 100, out)) { "无法生成 PNG" }
+          }
+        }
+      } finally {
+        image?.recycle()
+      }
     }
 
     AsyncFunction("preparePreview") { promise: Promise ->
@@ -250,5 +253,42 @@ class ChatFilesModule : Module() {
       }
       web.loadUrl(url)
     }.runOnQueue(Queues.MAIN)
+  }
+}
+
+private fun saveDownload(context: Context, name: String, write: (OutputStream) -> Unit): String {
+  return if (Build.VERSION.SDK_INT >= 29) {
+    val resolver = context.contentResolver
+    val values = ContentValues().apply {
+      put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+      put(MediaStore.MediaColumns.MIME_TYPE, MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase()) ?: "application/octet-stream")
+      put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/AgentBoard2")
+      put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("无法创建下载文件")
+    try {
+      resolver.openOutputStream(uri)?.use(write) ?: error("无法写入下载目录")
+      values.clear()
+      values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+      check(resolver.update(uri, values, null, null) == 1)
+      val actual = resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use {
+        if (it.moveToFirst()) it.getString(0) else null
+      }
+      "Download/AgentBoard2/" + (actual ?: name)
+    } catch (e: Exception) {
+      resolver.delete(uri, null, null)
+      throw e
+    }
+  } else {
+    val folder = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: error("无法访问下载目录")
+    val target = File(folder, name)
+    check(target.createNewFile()) { "文件已存在" }
+    try {
+      target.outputStream().use(write)
+      target.absolutePath
+    } catch (e: Exception) {
+      target.delete()
+      throw e
+    }
   }
 }

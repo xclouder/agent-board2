@@ -54,6 +54,7 @@ it("attaches desktop controls only to the last visible answer of each settled tu
   const transcript = [first, before, final, followUp, image];
   const footers = (rows: ReturnType<typeof mobileChatRows>) => rows.flatMap((row) =>
     "desktopResponseFooter" in row ? [[row.id, row.desktopResponseFooter]] : []);
+  expect(footers(mobileChatRows(transcript, false))).toEqual([]);
   expect(footers(mobileChatRows(transcript, false, { desktopFooters: true }))).toEqual([["final", "previous"], ["image", "latest"]]);
   expect(footers(mobileChatRows(transcript, true, { desktopFooters: true }))).toEqual([["final", "previous"]]);
   expect(footers(mobileChatRows(transcript, false, { desktopFooters: true, endsAtLatest: false }))).toEqual([["final", "previous"]]);
@@ -73,12 +74,16 @@ it.each(["summary", "key", "full"] as const)("exports only the current question 
     message("reply", "assistant", 8, { nativeTurnId: "t", text: "working\n\nanswer",
       replyParts: [{ offset: 0, at: new Date(7000).toISOString() }, { offset: 9, at: new Date(8000).toISOString() }] }),
   ];
-  const exported = (messages: Message[], active = false) => mobileChatRows(messages, active, { detail, desktopFooters: true })
-    .flatMap(row => "exportContent" in row && row.exportContent ? [[row.exportContent.question, row.exportContent.answer]] : []);
-  expect(exported(rows)).toEqual([["previous", "old"], ["question\n\nfollow-up", "**关键分析**\n\n请求超时\n\nanswer"]]);
-  expect(exported(rows, true)).toEqual([["previous", "old"]]);
-  expect(exported(rows.slice(3))).toEqual([]);
-  expect(exported([...rows, message("本轮已停止", "system", 9)])).toEqual([["previous", "old"]]);
+  for (const desktopFooters of [false, true]) {
+    const exported = (messages: Message[], active = false, endsAtLatest = true) =>
+      mobileChatRows(messages, active, { detail, desktopFooters, endsAtLatest })
+        .flatMap(row => "exportContent" in row && row.exportContent ? [[row.exportContent.question, row.exportContent.answer]] : []);
+    expect(exported(rows)).toEqual([["previous", "old"], ["question\n\nfollow-up", "**关键分析**\n\n请求超时\n\nanswer"]]);
+    expect(exported(rows, true)).toEqual([["previous", "old"]]);
+    expect(exported(rows, false, false)).toEqual([["previous", "old"]]);
+    expect(exported(rows.slice(3))).toEqual([]);
+    expect(exported([...rows, message("本轮已停止", "system", 9)])).toEqual([["previous", "old"]]);
+  }
 });
 
 it("restores saved Codex compaction markers outside the turn disclosure", () => {

@@ -1,4 +1,5 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
@@ -9,6 +10,11 @@ import { readJson, writeJson } from "./store.js";
 type Registration = Pick<PanelPlugin, "id" | "path" | "enabled" | "values">;
 type Refresh = Results["plugin.refresh"];
 const interval = 5 * 60_000;
+const previewLifetime = 24 * 60 * 60_000;
+
+function previewKey(p: PanelPlugin) {
+  return createHash("sha256").update(JSON.stringify([p.path, p.manifest?.version, p.values])).digest("hex");
+}
 
 function file(root: string, entry: string) {
   const path = realpathSync(resolve(root, entry));
@@ -75,6 +81,21 @@ export class PanelPlugins {
     this.running.delete(id);
   }
 
+  private previewFile(id: string) {
+    return this.config + "." + id + ".preview";
+  }
+
+  // Disk previews are for display only. Never seed the task/sync cache with them.
+  private readPreview(p: PanelPlugin): Refresh | undefined {
+    try {
+      const saved = readJson<{ key: string; syncedAt: string; content: unknown } | null>(this.previewFile(p.id), () => null);
+      if (!saved || saved.key !== previewKey(p)) return;
+      const age = Date.now() - Date.parse(saved.syncedAt);
+      if (!(age >= 0 && age < previewLifetime)) return;
+      return { ...pluginContent.parse(saved.content), syncedAt: saved.syncedAt, stale: true };
+    } catch { return; }
+  }
+
   list(): PanelPlugin[] {
     if (this.configError) throw this.configError;
     return this.registrations.map(p => {
@@ -99,6 +120,7 @@ export class PanelPlugins {
     if (this.configError) throw this.configError;
     writeJson(this.config, next);
     this.invalidate(id);
+    try { rmSync(this.previewFile(id), { force: true }); } catch { /* Optional cache. */ }
     this.registrations = next;
     return this.list();
   }
@@ -135,13 +157,19 @@ export class PanelPlugins {
     return readFileSync(file(p.path, entry), "utf8");
   }
 
-  async refresh({ id, force }: Params<"plugin.refresh">): Promise<Refresh> {
+  async refresh({ id, force, preferCached }: Params<"plugin.refresh">): Promise<Refresh> {
     const cached = this.cache.get(id);
-    if (cached && !force && Date.now() - Date.parse(cached.syncedAt) < interval) return cached;
-    const pending = this.running.get(id);
-    if (pending) return pending.result;
+    const age = cached ? Date.now() - Date.parse(cached.syncedAt) : Infinity;
+    if (cached && !force && age >= 0 && age < interval) return cached;
     const p = this.active(id);
     if (!p.manifest.main) return { items: [], syncedAt: new Date().toISOString(), data: p.values };
+    if (preferCached && !force && p.manifest.cachePreview) {
+      if (cached && age >= 0 && age < previewLifetime) return { ...cached, stale: true };
+      const preview = this.readPreview(p);
+      if (preview) return preview;
+    }
+    const pending = this.running.get(id);
+    if (pending) return pending.result;
     const linkedKeys = this.board.snapshot().tasks.flatMap(t => t.source?.pluginId === id ? [t.source.key] : []);
     const worker = new Worker(bootstrap, {
       eval: true, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 128 },
@@ -159,6 +187,12 @@ export class PanelPlugins {
       if (p.manifest.tasks) this.board.syncPluginItems(id, content.items);
       const value = { ...content, syncedAt: new Date().toISOString() };
       this.cache.set(id, value);
+      if (p.manifest.cachePreview) {
+        const items = content.items.map(item => ({ ...item, description: item.label }));
+        try {
+          writeJson(this.previewFile(id), { key: previewKey(p), syncedAt: value.syncedAt, content: { data: content.data, items } });
+        } catch { /* A cache write failure must not fail a successful refresh. */ }
+      }
       return value;
     }).finally(() => {
       clearTimeout(timeout);
@@ -184,9 +218,12 @@ export class PanelPlugins {
     const provider = providerId ? providers.find(v => v.id === providerId) :
       providers.find(v => v.default) ?? providers.find(v => v.detection?.installed) ?? providers[0];
     if (!provider) throw new Error("请在插件设置中选择可用的 Agent");
+    const modelField = p.manifest.contributes.settings.find(s => s.picker === "model");
+    const model = modelField && p.values[modelField.key]?.trim();
     signal.throwIfAborted();
     const task = this.board.create(requests["task.create"].parse({
-      projectId, title: item.title, description: item.description, execution: { providerId: provider.id },
+      projectId, title: item.title, description: item.description,
+      execution: { providerId: provider.id, options: model ? { model } : undefined },
     }), { pluginId: id, key, url: item.url, label: item.label, status: item.status });
     return this.board.start({ taskId: task.id }, signal);
   }
