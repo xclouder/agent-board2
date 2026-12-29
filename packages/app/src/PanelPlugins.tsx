@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
-import type { PanelPlugin, ProviderInfo, Results, Task } from "@agentboard2/protocol";
+import { effortChoice, type PanelPlugin, type ProviderInfo, type Results, type Task } from "@agentboard2/protocol";
 import { desktopBridge } from "./connectionStorage";
 import { canChat, preferredProvider } from "./forms";
 import { cachedProviderModels, loadProviderModels, providerModelSignature } from "./providerModelsCache";
@@ -108,8 +108,10 @@ export function PluginSettings({ manager, initial }: { manager: Manager; initial
   </>;
 }
 
-function PluginModel({ client, provider, title, value, change }: {
+function PluginModel({ client, provider, title, value, change, values, effortTitle, speedTitle, setOption }: {
   client: BoardClient; provider?: ProviderInfo; title: string; value: string; change(value: string): void;
+  values: PanelPlugin["values"]; effortTitle?: string; speedTitle?: string;
+  setOption(key: "modelEffort" | "modelSpeed", value: string): void;
 }) {
   const id = provider?.id;
   const signature = providerModelSignature(provider);
@@ -129,6 +131,19 @@ function PluginModel({ client, provider, title, value, change }: {
     return () => { active = false; };
   }, [client, id, signature, retry]);
   const options = [{ id: "", label: "跟随 Agent 默认模型" }, ...(catalog?.choices ?? [])];
+  const settings = value ? catalog?.settings?.[value] : undefined;
+  const efforts = (settings?.efforts ?? []).map(level => effortChoice(id, level));
+  const defaultEffort = efforts.find(o => o.id === settings?.defaultEffort);
+  function optionRow(key: "modelEffort" | "modelSpeed", label: string, choices: { id: string; label: string }[], fallback: string) {
+    const selected = values[key] || "";
+    const items = [{ id: "", label: fallback }, ...choices];
+    return <View style={styles.controls}>
+      <Text style={[ui.label, { flex: 1 }]}>{label}</Text>
+      {!choices.length && !selected ? <Text style={ui.hint}>当前模型不支持</Text> :
+        <SettingMenu label={label} options={items} onSelect={next => setOption(key, next)}
+          value={items.find(o => o.id === selected)?.label ?? "请重新选择"} />}
+    </View>;
+  }
   return <>
     <View style={styles.controls}>
       <Text style={[ui.label, { flex: 1 }]}>{title}</Text>
@@ -141,6 +156,14 @@ function PluginModel({ client, provider, title, value, change }: {
     <ErrorText error={error} />
     {id && (catalog || error) && !catalog?.choices.length &&
       <Field label="模型 ID（可选）" value={value} onChange={change} />}
+    {!value && (effortTitle || speedTitle) && <Text style={ui.hint}>选择具体模型后可配置其支持的执行选项。</Text>}
+    {value && catalog && <View style={{ gap: 12 }}>
+      {effortTitle && optionRow("modelEffort", effortTitle, efforts, defaultEffort ? "模型默认 · " + defaultEffort.label : "模型默认")}
+      {effortTitle && id === "codex" && values.modelEffort === "persistent" &&
+        <Text style={ui.hint}>Codex 将持续处理长任务，可随时停止。</Text>}
+      {speedTitle && optionRow("modelSpeed", speedTitle, settings?.fast ?
+        [{ id: "priority", label: "开启" }, { id: "default", label: "关闭" }] : [], "跟随 Agent 默认")}
+    </View>}
   </>;
 }
 
@@ -153,27 +176,39 @@ function PluginFields({ plugin, machine, client, busy, save }: {
   const provider = values.providerId ? providers?.find(p => p.id === values.providerId) : preferred;
   const settings = plugin.manifest?.contributes.settings ?? [];
   const modelField = settings.find(s => s.picker === "model");
+  const effortField = modelField && settings.find(s => s.key === "modelEffort");
+  const speedField = modelField && settings.find(s => s.key === "modelSpeed");
   return <View style={[styles.section, { gap: 18 }]}>
     {settings.map(({ key, title, description, type, picker }) => {
+      if (key === effortField?.key || key === speedField?.key) return null;
       const value = values[key] ?? "";
       const change = (next: string) => setValues(prev => {
         const updated = { ...prev, [key]: next };
-        if (key === "providerId" && next !== prev.providerId && modelField) updated[modelField.key] = "";
+        if (modelField && (key === "providerId" || key === modelField.key) && next !== prev[key]) {
+          if (key === "providerId") updated[modelField.key] = "";
+          if (effortField) updated[effortField.key] = "";
+          if (speedField) updated[speedField.key] = "";
+        }
         // A concrete model belongs to the Agent whose catalog it came from.
         if (picker === "model" && next && provider) updated.providerId = provider.id;
         return updated;
       });
-      const choices = type === "project" ? machine.snapshot?.projects : providers;
-      const options = [{ id: "", label: type === "project" ? "请选择项目" : "本机默认" + (preferred ? " · " + preferred.name : "") },
-        ...(choices ?? []).map(({ id, name }) => ({ id, label: name }))];
+      const options = type === "project"
+        ? [{ id: "", label: "请选择项目" }, ...(machine.snapshot?.projects ?? []).map(p => ({ id: p.id, label: p.name, detail: p.path }))]
+        : [{ id: "", label: "本机默认" + (preferred ? " · " + preferred.name : "") },
+          ...(providers ?? []).map(({ id, name }) => ({ id, label: name }))];
       return <View key={key} style={{ gap: 6 }}>
         {picker === "model" ? <PluginModel key={provider?.id} client={client} provider={provider}
-          title={title} value={value} change={change} /> :
+          title={title} value={value} change={change} values={values}
+          effortTitle={effortField?.title} speedTitle={speedField?.title}
+          setOption={(option, next) => setValues(prev => ({ ...prev, [option]: next }))} /> :
         type === "project" || type === "provider" || type === "boolean" ?
           <View style={[styles.controls, { justifyContent: "space-between" }]}>
             <Text style={ui.label}>{title}</Text>
             {type === "boolean" ? <Switch accessibilityLabel={title} value={value === "true"} onValueChange={v => change(String(v))} /> :
-              <SettingMenu label={title} options={options} value={options.find(o => o.id === value)?.label ?? "请重新选择"} onSelect={change} />}
+              <SettingMenu label={title} options={options} value={options.find(o => o.id === value)?.label ?? "请重新选择"}
+                search={type === "project" ? { label: "搜索项目", placeholder: "按项目名称或路径搜索…", empty: "没有匹配的项目" } : undefined}
+                onSelect={change} />}
           </View> : <Field label={title} value={value} onChange={change} multiline={type === "multiline"} />}
         {description && <Text style={ui.hint}>{description}</Text>}
       </View>;
@@ -215,7 +250,7 @@ export function PluginPanel({ client, machine, panel, open, configure }: {
   const [starting, setStarting] = useState<string>();
   const frame = useRef<HTMLIFrameElement>(null);
   const tasks = machine.snapshot?.tasks;
-  const action = useRef<(message: { type: string; key: string }) => void>(() => {});
+  const action = useRef<(message: { type: string; key: string; background?: boolean }) => void>(() => {});
   const refreshing = useRef(false);
   async function refresh(force = false, preferCached = false) {
     if (refreshing.current) return;
@@ -246,7 +281,7 @@ export function PluginPanel({ client, machine, panel, open, configure }: {
     port?.postMessage({ type: "state", content, links, loading, starting, error });
   }, [port, content, tasks, loading, starting, error]);
 
-  action.current = ({ type, key }) => {
+  action.current = ({ type, key, background }) => {
     if (type === "refresh" && !loading) return void refresh(true);
     if (!navigator.userActivation.isActive) return;
     if (type === "settings") return configure();
@@ -255,11 +290,16 @@ export function PluginPanel({ client, machine, panel, open, configure }: {
     if (type === "external") return void desktopBridge?.openExternal(item.url).catch(e => setError(String(e)));
     if (type !== "task") return;
     const linked = tasks?.find(t => t.source?.pluginId === id && t.source.key === key);
-    if (linked) return open(linked);
+    if (linked) {
+      if (!background) open(linked);
+      return;
+    }
     if (item.hidden || content?.stale || loading || error) return;
     if (!panel.plugin.values.projectId) return configure();
     setStarting(key);
-    void client.call("plugin.start", { id, key }).then(open).catch(e => setError(e.message)).finally(() => setStarting(undefined));
+    void client.call("plugin.start", { id, key }).then(task => {
+      if (!background) open(task);
+    }).catch(e => setError(e.message)).finally(() => setStarting(undefined));
   };
 
   return <View style={{ flex: 1, padding: 20, gap: 12 }}>

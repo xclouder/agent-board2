@@ -34,6 +34,7 @@ export interface DesktopBridge {
   openQuickAsk?(): Promise<void>;
   askShortcut?(value?: string): Promise<{ shortcut: string; registered: boolean }>;
   boardShortcut?(value?: string): Promise<{ shortcut: string; registered: boolean }>;
+  boardMiddleClick?(enabled?: boolean): Promise<{ enabled: boolean; active: boolean; supported: boolean }>;
   onOpenBoard?(listener: () => void): () => void;
   onNavigateBack?(listener: () => void): () => void;
   onNewTask(listener: () => void): () => void;

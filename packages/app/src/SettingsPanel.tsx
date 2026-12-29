@@ -186,7 +186,7 @@ export function SettingsPanel({ plugins, pluginId, fleet, close, server, address
   };
   const localPage = section === "library" || section === "devices";
   const available = pages.filter(({ id }) => (id !== "plugins" || !!desktopBridge) &&
-    (id !== "shortcuts" || !!desktopBridge?.boardShortcut) &&
+    (id !== "shortcuts" || !!(desktopBridge?.boardShortcut || desktopBridge?.boardMiddleClick)) &&
     (id !== "library" || Platform.OS === "web") && (id !== "voice" || Platform.OS === "web") &&
     (id !== "diagnostics" || Platform.OS === "android"));
   const sharedHost = ["providers", "accounts", "projects", "diagnostics", "library"].includes(section);
@@ -208,9 +208,12 @@ export function SettingsPanel({ plugins, pluginId, fleet, close, server, address
     {section === "diagnostics" ? <DiagnosticsPanel key={machine?.key} machine={machine} client={machine && fleet.connectedClient(machine.key)} version={installed} /> :
       section === "updates" ? <UpdateSettings updates={updates} /> :
       section === "plugins" ? <PluginSettings manager={plugins} initial={pluginId} /> :
-      section === "shortcuts" && desktopBridge?.boardShortcut ? <DesktopShortcutSettings
-        shortcut={desktopBridge.boardShortcut} defaultKey="Ctrl+Shift+K" title="全局看板"
-        description="应用运行时，从任意窗口唤起主窗口并切换到全局看板。" /> :
+      section === "shortcuts" && (desktopBridge?.boardShortcut || desktopBridge?.boardMiddleClick) ? <>
+        {desktopBridge.boardShortcut && <DesktopShortcutSettings
+          shortcut={desktopBridge.boardShortcut} defaultKey="Ctrl+Shift+K" title="全局看板"
+          description="应用运行时，从任意窗口唤起主窗口并切换到全局看板。" />}
+        {desktopBridge.boardMiddleClick && <BoardMiddleClickSettings toggle={desktopBridge.boardMiddleClick} />}
+      </> :
       section === "ask" ? <QuickAskSettings fleet={fleet} /> :
       section === "chat" ? <ChatSettings fleet={fleet} /> :
       section === "voice" ? <DictationSettings client={fleet.connectedClient("local")} scope={vocabularyProject} /> :
@@ -291,6 +294,32 @@ function ChatSettingsSwitch({ title, hint, label = title, value, onChange, disab
     <Switch accessibilityLabel={label} value={value} onValueChange={onChange} disabled={disabled}
       trackColor={chatSwitchColors} thumbColor={palette.paper} />
   </ChatSettingsRow>;
+}
+
+function BoardMiddleClickSettings({ toggle }: {
+  toggle(enabled?: boolean): Promise<{ enabled: boolean; active: boolean; supported: boolean }>;
+}) {
+  const [state, setState] = useState<{ enabled: boolean; active: boolean; supported: boolean }>();
+  const [error, setError] = useState<string>();
+  async function update(enabled?: boolean) {
+    setError(undefined);
+    try { setState(await toggle(enabled)); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+  }
+  useEffect(() => { void update(); }, [toggle]);
+  return <SettingsGroup title="双击鼠标滚轮"
+    description="应用运行时，从任意窗口连续两次按下鼠标滚轮，唤起主窗口并切换到全局看板。">
+    <ChatSettingsSwitch
+      title="全局连续两次按鼠标滚轮打开全局看板"
+      hint={state?.supported === false ? "当前系统暂不支持全局鼠标中键监听。" : "与全局看板键盘快捷键等效，不会拦截原有中键操作。"}
+      value={Boolean(state?.enabled)}
+      disabled={!state || !state.supported}
+      onChange={(enabled) => void update(enabled)}
+    />
+    {(error || (state?.supported && state.enabled && !state.active)) && <View style={styles.chatSettingsError}>
+      <ErrorText error={error ?? "全局鼠标滚轮监听未生效，请重启应用后重试"} />
+    </View>}
+  </SettingsGroup>;
 }
 
 function ChatSettings({ fleet }: { fleet: Fleet }) {

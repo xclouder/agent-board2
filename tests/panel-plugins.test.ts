@@ -13,7 +13,7 @@ test("panel registration, isolated refresh, deduplicated start and source sync s
   const manifest = join(path, "agentboard-plugin.json");
   const info = { manifestVersion: 1, id: "example", name: "Example", version: "1.0", tasks: true, main: "index.mjs",
     contributes: { panels: [{ id: "issues", title: "Issues", entry: "panel.html" }],
-      settings: [...["projectId", "providerId", "state"].map(key => ({ key, type: "string", title: key })),
+      settings: [...["projectId", "providerId", "state", "modelEffort", "modelSpeed"].map(key => ({ key, type: "string", title: key })),
         { key: "modelId", title: "Model", type: "string", picker: "model" }] } };
   writeFileSync(join(path, "panel.html"), "<main>Issues</main>");
   writeFileSync(join(path, "index.mjs"), `
@@ -33,9 +33,11 @@ test("panel registration, isolated refresh, deduplicated start and source sync s
     expect((await client.call("plugin.install", { path }))[0].enabled).toBe(false);
     await expect(client.call("plugin.refresh", { id })).rejects.toThrow("未启用");
     const project = await client.call("project.add", { path });
-    const values = { projectId: project.id, providerId: "codex", modelId: "fixture-alternate", state: "open" };
+    const values = { projectId: project.id, providerId: "codex", modelId: "fixture-alternate",
+      modelEffort: "low", modelSpeed: "priority", state: "open" };
     await client.call("provider.set", { providerId: "codex", config: {
       enabled: true, command: process.execPath, args: [resolve("tests/fixtures/agent.mjs"), "codex"],
+      env: { FIXTURE_TASK_OPTIONS: "1" },
     } });
     await client.call("plugin.configure", { id, enabled: true, values });
     expect(await client.call("plugin.panel", { id, panel: "issues" })).toContain("Issues");
@@ -47,8 +49,10 @@ test("panel registration, isolated refresh, deduplicated start and source sync s
     expect(task.stage).not.toBe("todo");
     expect(task.source?.key).toBe("123");
     expect(task.providerId).toBe("codex");
-    expect(task.selectedOptions?.model).toBe("fixture-alternate");
-    await client.call("plugin.configure", { id, values: { ...values, state: "fixed" } });
+    expect(task.selectedOptions).toEqual({ model: "fixture-alternate", effort: "low", speed: "priority" });
+    await expect.poll(() => JSON.parse(readFileSync(join(path, ".task-options"), "utf8")), { timeout: 10000 })
+      .toMatchObject({ model: "fixture-alternate", effort: "low", serviceTier: "priority" });
+    await client.call("plugin.configure", { id, values: { ...values, state: "fixed", modelEffort: "", modelSpeed: "default" } });
     expect((await client.call("plugin.refresh", { id })).data).toEqual(["123"]);
     expect((await client.call("board.get", {})).tasks).toMatchObject([
       { title: "Issue fixed", description: "Investigate fixed", source: { status: "fixed" } },
@@ -59,7 +63,7 @@ test("panel registration, isolated refresh, deduplicated start and source sync s
     client = connect();
     await client.connect();
     expect((await client.call("plugin.list", {}))[0].enabled).toBe(true);
-    expect((await run()).id).toBe(task.id);
+    expect(await run()).toMatchObject({ id: task.id, selectedOptions: { effort: "low", speed: "priority" } });
     await client.call("task.update", { taskId: task.id, title: "Custom", description: "Notes" });
     await client.call("plugin.configure", { id, values });
     await client.call("plugin.refresh", { id });

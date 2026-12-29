@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld("agentboard2", {
   openQuickAsk: () => ipcRenderer.invoke("agentboard2:quick-ask"),
   askShortcut: (value) => ipcRenderer.invoke("agentboard2:ask-shortcut", value),
   boardShortcut: (value) => ipcRenderer.invoke("agentboard2:board-shortcut", value),
+  boardMiddleClick: (enabled) => ipcRenderer.invoke("agentboard2:board-middle-click", enabled),
   onOpenBoard: (listener) => {
     const handler = () => listener();
     ipcRenderer.on("agentboard2:open-board", handler);

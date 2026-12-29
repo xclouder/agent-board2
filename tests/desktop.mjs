@@ -169,6 +169,18 @@ try {
   assert.ok(!await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("Ctrl+Alt+Shift+F8")));
   await page.getByText("恢复默认", { exact: true }).click();
   await wait(page.getByText("Ctrl+Shift+K", { exact: true }));
+  const middleClickSwitch = page.getByRole("switch", { name: "全局连续两次按鼠标滚轮打开全局看板", exact: true });
+  await wait(middleClickSwitch);
+  if (process.platform === "win32") {
+    assert.deepEqual(await page.evaluate(() => window.agentboard2.boardMiddleClick()), { enabled: true, active: true, supported: true });
+    assert.equal(await middleClickSwitch.isChecked(), true);
+    await middleClickSwitch.click();
+    await wait(page.getByRole("switch", { name: "全局连续两次按鼠标滚轮打开全局看板", exact: true, checked: false }));
+    assert.deepEqual(await page.evaluate(() => window.agentboard2.boardMiddleClick()), { enabled: false, active: false, supported: true });
+    await middleClickSwitch.click();
+    await wait(page.getByRole("switch", { name: "全局连续两次按鼠标滚轮打开全局看板", exact: true, checked: true }));
+    assert.deepEqual(await page.evaluate(() => window.agentboard2.boardMiddleClick()), { enabled: true, active: true, supported: true });
+  }
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send("agentboard2:open-board"));
   await wait(page.getByRole("textbox", { name: "筛选任务", exact: true }));
   await checkQuickAsk(app, page, client);

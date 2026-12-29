@@ -7,17 +7,36 @@ import { Button, ErrorText, palette } from "./ui";
 import type { Machine, useFleet } from "./useFleet";
 
 export type SettingsClient = ReturnType<ReturnType<typeof useFleet>["clientFor"]>;
-type Option = { id: string; label: string };
+type Option = { id: string; label: string; detail?: string };
 
-export function SettingMenu({ label, value, options, onSelect, disabled, align = "end", icon = false }: {
+export function SettingMenu({ label, value, options, onSelect, disabled, align = "end", icon = false, search }: {
   label: string; value: string; options: Option[]; onSelect(id: string): void;
   disabled?: boolean; align?: "start" | "end"; icon?: boolean;
+  search?: { label: string; placeholder: string; empty: string };
 }) {
   const trigger = useRef<View>(null);
   const [anchor, setAnchor] = useState<{ x: number; y: number; w: number; h: number }>();
+  const [keyword, setKeyword] = useState("");
+  const query = search && keyword.trim().toLowerCase();
+  const matches = query ? options.filter(o => o.id && (
+    o.label.toLowerCase().includes(query) || o.detail?.toLowerCase().includes(query)
+  )) : options;
+  function close() {
+    setAnchor(undefined);
+    setKeyword("");
+  }
+  function select(option: Option) {
+    close();
+    onSelect(option.id);
+  }
   const { width, height } = useWindowDimensions();
-  const menuWidth = Math.min(icon ? 172 : 232, width - 24);
-  const menuHeight = Math.min(360, options.length * 36 + 12);
+  const menuWidth = Math.min(search ? 360 : icon ? 172 : 232, width - 24);
+  const searchHeight = search ? 44 : 0;
+  const below = anchor ? height - anchor.y - anchor.h - 16 : 0;
+  const above = anchor ? anchor.y - 16 : 0;
+  const desiredHeight = Math.min(360, options.length * (search ? 52 : 36) + searchHeight + 12);
+  const openBelow = search ? below >= Math.min(200, desiredHeight) || below >= above : below + 4 > desiredHeight;
+  const menuHeight = search ? Math.min(desiredHeight, Math.max(120, openBelow ? below : above)) : desiredHeight;
   return <>
     <View ref={trigger} collapsable={false}>
       <Button kind={icon ? "ghost" : "secondary"} disabled={disabled} label={label} onPress={() =>
@@ -25,18 +44,28 @@ export function SettingMenu({ label, value, options, onSelect, disabled, align =
         {value}{!icon && "  ▾"}
       </Button>
     </View>
-    {anchor && <Modal transparent animationType="none" onRequestClose={() => setAnchor(undefined)}>
+    {anchor && <Modal transparent animationType="none" onRequestClose={close}>
       <View style={{ flex: 1 }}>
-        <Pressable accessibilityLabel="关闭菜单" onPress={() => setAnchor(undefined)} style={StyleSheet.absoluteFill} />
+        <Pressable accessibilityLabel="关闭菜单" onPress={close} style={StyleSheet.absoluteFill} />
         <View accessibilityRole="menu" style={[ui.menu, {
           left: Math.max(12, Math.min(width - menuWidth - 12, anchor.x + (align === "end" ? anchor.w - menuWidth : 0))),
-          top: anchor.y + anchor.h + menuHeight + 12 < height ? anchor.y + anchor.h + 4 : Math.max(12, anchor.y - menuHeight - 4),
+          top: openBelow ? anchor.y + anchor.h + 4 : Math.max(12, anchor.y - menuHeight - 4),
+          height: search && !openBelow ? menuHeight : undefined,
           width: menuWidth,
         }]}>
-          <ScrollView style={{ maxHeight: menuHeight - 10 }}>{options.map((option) => <Pressable accessibilityRole="menuitem" key={option.id}
-            onPress={() => { setAnchor(undefined); onSelect(option.id); }} style={({ pressed }) => [ui.option, pressed && ui.selected]}>
-            <Text style={ui.label}>{option.label}</Text>
-          </Pressable>)}</ScrollView>
+          {search && <TextInput autoFocus autoCapitalize="none" autoCorrect={false} accessibilityLabel={search.label}
+            placeholder={search.placeholder} placeholderTextColor={palette.muted} value={keyword} onChangeText={setKeyword}
+            submitBehavior="submit" onSubmitEditing={() => { if (query && matches.length === 1) select(matches[0]); }}
+            style={ui.menuSearch} />}
+          <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: menuHeight - searchHeight - 12 }}>
+            {matches.map(option => <Pressable accessibilityRole="menuitem" key={option.id}
+              onPress={() => select(option)}
+              style={({ pressed }) => [ui.option, search && option.detail && ui.detailedOption, pressed && ui.selected]}>
+              <Text style={ui.label} numberOfLines={search ? 1 : undefined}>{option.label}</Text>
+              {search && option.detail && <Text style={ui.hint} numberOfLines={1} ellipsizeMode="middle">{option.detail}</Text>}
+            </Pressable>)}
+            {search && !matches.length && <View style={ui.option}><Text style={ui.hint}>{search.empty}</Text></View>}
+          </ScrollView>
         </View>
       </View>
     </Modal>}
@@ -390,4 +419,7 @@ export const ui = StyleSheet.create({
   menu: { position: "absolute", backgroundColor: palette.paper, borderColor: palette.edge, borderWidth: 1,
     borderRadius: 8, padding: 5, boxShadow: "0px 4px 18px #191c3126" },
   option: { minHeight: 36, paddingHorizontal: 8, justifyContent: "center", borderRadius: 5 },
+  detailedOption: { minHeight: 52, gap: 3 },
+  menuSearch: { height: 36, margin: 4, borderRadius: 6, borderWidth: 1, borderColor: palette.edge,
+    paddingHorizontal: 9, color: palette.ink, fontSize: 13, outlineColor: palette.accent },
 });

@@ -220,10 +220,14 @@ export class PanelPlugins {
     if (!provider) throw new Error("请在插件设置中选择可用的 Agent");
     const modelField = p.manifest.contributes.settings.find(s => s.picker === "model");
     const model = modelField && p.values[modelField.key]?.trim();
+    const effort = p.values.modelEffort?.trim();
+    const speed = p.values.modelSpeed;
     signal.throwIfAborted();
     const task = this.board.create(requests["task.create"].parse({
       projectId, title: item.title, description: item.description,
-      execution: { providerId: provider.id, options: model ? { model } : undefined },
+      execution: { providerId: provider.id, options: model ? {
+        model, ...(effort && { effort }), ...(speed && { speed }),
+      } : undefined },
     }), { pluginId: id, key, url: item.url, label: item.label, status: item.status });
     return this.board.start({ taskId: task.id }, signal);
   }
