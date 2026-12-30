@@ -360,8 +360,10 @@ try {
     queued.projects.find(({ name }) => name === "UI Checkout")?.id);
   await page.getByRole("button", { name: /全局看板/u }).click();
   const workflowCard = page.getByRole("button", { name: "Desktop workflow", exact: true });
+  const finishItem = page.getByRole("menuitem", { name: "标记完成", exact: true });
   await workflowCard.click({ button: "right" });
   await wait(page.getByRole("menuitem", { name: "删除", exact: true }));
+  assert.equal(await finishItem.count(), 0);
   await page.getByRole("menuitem", { name: "编辑", exact: true }).click();
   await page.getByLabel("任务描述", { exact: true }).fill("Submit the edited briefing");
   await wait(capture);
@@ -436,6 +438,8 @@ try {
   await page.getByRole("button", { name: /全局看板/u }).click();
   await wait(page.getByTestId("task-column-done").getByRole("button", { name: disposable.title, exact: true }));
   await disposableCard.click({ button: "right" });
+  await wait(page.getByRole("menuitem", { name: "删除", exact: true }));
+  assert.equal(await finishItem.count(), 0);
   await page.getByRole("menuitem", { name: "删除", exact: true }).click();
   await page.getByRole("button", { name: "取消", exact: true }).click();
   await wait(disposableCard);
@@ -443,6 +447,18 @@ try {
   await page.getByRole("menuitem", { name: "删除", exact: true }).click();
   await page.getByRole("button", { name: "确认删除", exact: true }).click();
   await disposableCard.waitFor({ state: "hidden" });
+  for (const stage of ["waiting", "review"]) {
+    const task = await client.call("task.create", {
+      projectId: disposable.projectId, title: "Finish from " + stage,
+      description: stage === "review" ? "Submit for review" : "Wait for feedback",
+    });
+    await client.call("task.start", { taskId: task.id, providerId: "codex" });
+    const card = { name: task.title, exact: true };
+    await page.getByTestId("task-column-" + stage).getByRole("button", card).click({ button: "right" });
+    await finishItem.click();
+    await wait(page.getByTestId("task-column-done").getByRole("button", card));
+    await client.call("task.delete", { taskId: task.id });
+  }
   await workflowCard.click();
   await wait(capture);
   assert.equal(await page.getByRole("button", { name: "预览附件 brief.txt" }).count(), 0);

@@ -1,5 +1,5 @@
-import type { Conversation, ConversationPage, Message, Params } from "@agentboard2/protocol";
-import { isChatTurn, isDesktopChatWorkRun, type MobileChatRow } from "./mobileChatTurns";
+import { chatMessageTurns, type Conversation, type ConversationPage, type Message, type Params } from "@agentboard2/protocol";
+import { isChatTurn, isDesktopChatWorkRun, mobileChatRows, type MobileChatRow } from "./mobileChatTurns";
 
 export type LoadedConversation = Conversation & Partial<Pick<ConversationPage, "start" | "total" | "epoch" | "persistedTotal" | "windowStart" | "precedingPlans">>
   & { expandedHistory?: boolean };
@@ -56,6 +56,28 @@ export function prependPages<T extends LoadedConversation>(current: T, steps: re
   let next = current;
   for (const { cursor, page } of steps) next = prependPage(next, page, cursor);
   return next;
+}
+
+// Reconstruct just the selected turn on demand, without moving the visible history window.
+export async function loadReplyExport(page: LoadedConversation, replyId: string,
+  read: (cursor: HistoryCursor) => Promise<ConversationPage>) {
+  const end = page.messages.findIndex(row => row.id === replyId);
+  const changed = "历史记录已变化，请重新打开会话";
+  if (end < 0) throw new Error(changed);
+  let history = { ...page, messages: page.messages.slice(0, end + 1) };
+  for (;;) {
+    const cursor = olderCursor(history);
+    if (!cursor) break;
+    const next = prependPage(history, await read(cursor), cursor);
+    if (next === history) throw new Error(changed);
+    history = next;
+    const first = chatMessageTurns(history.messages).next().value;
+    if (!first?.latest || (first.opener && !first.turnGroup && !first.opener.textStart && !olderCursor(history)?.beforeText)) break;
+  }
+  const rows = mobileChatRows(history.messages, false, { detail: "full", showDiffs: false });
+  const reply = rows.find(row => row.id === replyId);
+  if (!reply || !("exportContent" in reply) || !reply.exportContent) throw new Error("找不到这条回复对应的完整提问");
+  return reply.exportContent;
 }
 
 export function appendPage(current: ConversationPage, page: ConversationPage): ConversationPage {

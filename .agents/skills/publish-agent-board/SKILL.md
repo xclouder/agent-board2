@@ -33,7 +33,10 @@ Use this sequence for a full release. Honor narrower user requests such as build
 
 ## 5. Deploy Relay when needed
 
-- Compare the deployed Tencent Cloud Relay version and artifact identity with the required release. Skip deployment when already current. For app-only releases leave the service running unless a missing required Relay update is confirmed. A health response alone does not identify a version.
+- The two release targets are 腾讯云Relay (`MyTencentCloud-Relay`) and 腾讯云Relay2 (`MyTencentCloud-Relay-2`). Use these names in reports. Resolve each SSH alias through the local configuration and use its existing credentials. Keep server addresses and credentials out of release assets.
+- For a normal Relay release, check both hosts. If the user specifies a single target, limit deployment to that host. Keep traffic routing and data migration separate from release updates unless explicitly requested.
+- Compare each host's deployed Relay version and artifact identity with the required release. Skip hosts already current. For app-only releases leave services running unless a missing required Relay update is confirmed. A health response alone does not identify a version.
+- Update one host at a time using the steps below. Verify recovery or successful deployment before proceeding and report the outcome for each host. If either host is unavailable, report it explicitly.
 - For a required deployment use the configured Tencent Cloud Relay target and existing service manager. Verify the uploaded artifact checksum. Preserve the service configuration, group credentials and persistent data. Back up the current build and group file, replace the service using its existing deployment method, and never run two processes against the same group file. Verify the installed version, `/health`, `/ready`, host reconnection and a client round trip. On failure restore the previous working build, check recovery and report the partial release.
 
 ## 6. Push main with the version tags

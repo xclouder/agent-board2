@@ -315,8 +315,19 @@ export function PluginPanel({ client, machine, panel, open, configure }: {
       style={{ flex: 1, width: "100%", border: 0, minHeight: 0 }} srcDoc={policy + html}
       onLoad={() => {
         const channel = new MessageChannel();
-        channel.port1.onmessage = event => { if (event.data) action.current(event.data); };
-        frame.current?.contentWindow?.postMessage({ type: "agentboard", panel: panel.id }, "*", [channel.port2]);
+        // The sandbox has no storage access. Only expose this panel's own preferences.
+        const storageKey = "agentboard2.panel.preferences/" + panel.key;
+        let preferences: string | null = null;
+        try { preferences = localStorage.getItem(storageKey); } catch {}
+        channel.port1.onmessage = ({ data }) => {
+          if (data?.type === "preferences") {
+            try {
+              if (data.value === null) localStorage.removeItem(storageKey);
+              else if (typeof data.value === "string" && data.value.length <= 65536) localStorage.setItem(storageKey, data.value);
+            } catch { /* Keep the panel usable if storage is unavailable. */ }
+          } else if (data) action.current(data);
+        };
+        frame.current?.contentWindow?.postMessage({ type: "agentboard", panel: panel.id, preferences }, "*", [channel.port2]);
         setPort(channel.port1);
       }} />}
   </View>;

@@ -1,5 +1,5 @@
 import { historyError, olderHistorySummary, phoneHistoryPlaceholder, previousQuestion, withHistoryTimeout } from "./phoneHistory";
-import { appendPage, olderCursor, canPrepend as canPrependPage, prependPage, prependPages, visibleHistoryChanged, type HistoryCursor, type HistoryStep, type LoadedConversation } from "./chatPages";
+import { appendPage, loadReplyExport, olderCursor, canPrepend as canPrependPage, prependPage, prependPages, visibleHistoryChanged, type HistoryCursor, type HistoryStep, type LoadedConversation } from "./chatPages";
 import * as Clipboard from "expo-clipboard";
 import { getRandomValues } from "expo-crypto";
 import { DaemonResponseError, ProtocolUpgradeError } from "@agentboard2/client";
@@ -35,7 +35,7 @@ import { DesktopChatAntigravityAuth } from "./DesktopChatAntigravityAuth";
 import { chatWidths, setChatWidth, useChatWidth } from "./chatWidthPreference";
 import { setAgentForms, useAgentForms } from "./agentFormPreference";
 import { buildChatTurnDiff, chatDiffPatch, type ChatTurnDiff } from "./chatTurnDiff";
-import { browserAttachments, chooseAttachments, choosePhotos, emptyDraft, queueRecoveryKey, readDraft, restoreDetachedQueueEdit, stageQueueRecovery, writeDraft,
+import { browserAttachments, chatDraftKey, chooseAttachments, choosePhotos, emptyDraft, queueRecoveryKey, readDraft, restoreDetachedQueueEdit, stageQueueRecovery, writeDraft,
   type DetachedQueueEdit, type Draft, type PendingRewind, type RecoveredQueueDraft, type StoredDraft } from "./chatDrafts";
 import { approvalIcons, ComposerIcon, ComposerIconButton, iconTarget, ProviderIcon } from "./ComposerIcons";
 import { ComposerPopover } from "./ComposerPopover";
@@ -68,7 +68,7 @@ import { AndroidWorkingSpinner, ChatWorkingLine, MobileChatTurnStatus } from "./
 import { chatRowMessages, findMobileChatRow, isChatTurn, isDesktopChatWorkRun, isRunningChatTool, markMobileFork, mobileChatRows, runningChatCommands,
   restoreRewoundDraft, rewindMessageIds, chatRowFindOrder, type DesktopChatWorkRun, type MobileChatMessage, type MobileChatRow } from "./mobileChatTurns";
 import { PromptField, type PromptFieldHandle } from "./PromptField";
-import { Button, Dialog, ErrorText, Field, palette, Pending, stageStyle, taskDisplayStage } from "./ui";
+import { Button, canFinishTask, Dialog, ErrorText, Field, palette, Pending, stageStyle, taskDisplayStage } from "./ui";
 import type { Machine, useFleet } from "./useFleet";
 import { AndroidChatQueue } from "./AndroidChatQueue";
 import { DesktopChatQueue, type DesktopChatQueueHandle } from "./DesktopChatQueue";
@@ -91,7 +91,6 @@ const emptyOutline: ChatOutlineEntry[] = [];
 const unconfirmedSend = "未收到主机的发送确认。草稿已保留，可以重试。";
 const ignoreQueueRetention = () => {};
 const desktopChatGutter = 16;
-const chatDraftKey = (machine: string, id: string) => `agentboard2:draft:${machine}:${id}`;
 
 export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open, split, openSideChat, resumeHistory, phoneNavigation, desktopWorkspace, openSource, openBrowser, openPortPreview,
   desktopGroupActive = false, visible = true, focusRequest, closeSession, quickCommandAction, retainQueueEditor = ignoreQueueRetention, queueEditorMove }: {
@@ -180,11 +179,22 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     const timer = setTimeout(() => setReplyExport(undefined), 5000);
     return () => clearTimeout(timer);
   }, [replyExport]);
-  async function exportReply(format: ReplyExportFormat, content: NonNullable<MobileChatMessage["exportContent"]>) {
+  async function exportReply(format: ReplyExportFormat, entry: MobileChatMessage) {
     if (replyExport?.busy) return;
     setDownload(undefined);
     setReplyExport({ title: `正在导出 ${format.toUpperCase()}…`, busy: true });
     try {
+      let content = entry.exportContent;
+      if (!content && entry.exportNeedsHistory && windowData) {
+        if (!online) throw new Error("请连接主机以加载这条回复的完整提问");
+        const peer = client();
+        content = await loadReplyExport(windowData, entry.sourceMessageId ?? entry.id, async cursor => {
+          const page = await withHistoryTimeout(() => peer.call("chat.page", { taskId: task.id, ...cursor }));
+          if (historyKey !== currentHistoryKey.current) throw new Error("历史记录已变化，请重试");
+          return page;
+        });
+      }
+      if (!content) throw new Error("没有可导出的问答");
       if (phoneLayout && format !== "pdf") {
         const path = await exportAndroidReply(format, content);
         setReplyExport({ title: "问答已保存", detail: path, success: true });
@@ -2038,7 +2048,6 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   const findOpens = (id: string, entries: readonly MobileChatMessage[]) =>
     !!desktopFind.revealId && !desktopFind.collapsedDetails?.has(id) && entries.some((entry) => findItemId(entry) === desktopFind.revealId);
   const renderMessage = (entry: MobileChatMessage, insideToolRun?: boolean) => {
-    const { exportContent } = entry;
     const forkReply = entry.nativeTurnId && forkReplies.get(entry.nativeTurnId);
     const messageId = entry.sourceMessageId ?? entry.id;
     const findId = findItemId(entry);
@@ -2077,7 +2086,8 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     phoneLayout={phoneLayout} desktopTranscript={!phoneLayout && !terminalChatShown} fontSize={textSize} reducedMotion={reducedMotion}
     alignDesktopRow={desktopLayout && modern && !terminalChatShown ? alignTranscriptMessage : undefined}
     desktopResponseFooter={entry.desktopResponseFooter}
-    exportReply={exportContent && (phoneLayout || desktopBridge?.exportReply) ? (format) => void exportReply(format, exportContent) : undefined}
+    exportReply={(entry.exportContent || entry.exportNeedsHistory) && (phoneLayout || desktopBridge?.exportReply)
+      ? (format) => void exportReply(format, entry) : undefined}
     exporting={replyExport?.busy}
     runningTool={runningTools.some(({ id }) => id === entry.id)}
     nativeChat={!terminalChatShown ? { key: `${key}/${entry.markdownKey ?? entry.id}`,
@@ -2730,8 +2740,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           ? <DesktopChatAntigravityAuth client={online ? fleet.connectedClient(machine.key) : undefined} /> : undefined} />}
       {!terminal && canManageTeams(machine) && task.teamId && navigateTeam &&
         <Button kind="ghost" onPress={() => navigateTeam({ machineKey:machine.key, id: task.teamId })}>查看团队</Button>}
-      {!terminal && canReply && task.kind !== "chat" && !task.active && !task.permission && !task.pendingRewindMessageId &&
-        (task.stage === "review" || reviewActions) && !recording && !desktopRecording &&
+      {canFinishTask(task, reviewActions) && !recording && !desktopRecording &&
         <View style={styles.reviewActions}>
           {task.stage === "review" && reviewActions && hasDraft && !forkCommand && !compactCommand && !clearCommand &&
             resumeQuery === undefined && <>

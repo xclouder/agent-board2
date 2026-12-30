@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { chatOutlineEntries, requests, type ConversationPage, type Message, type Params, type Task } from "@agentboard2/protocol";
 import { historyProgress, previousQuestion } from "../packages/app/src/phoneHistory";
 import { chatPageBytes, chatWindow } from "../packages/daemon/src/chat-page.js";
-import { appendPage, mergeConversationPage, olderCursor, prependPage, prependPages, visibleHistoryChanged, type HistoryStep, type LoadedConversation } from "../packages/app/src/chatPages";
+import { appendPage, loadReplyExport, mergeConversationPage, olderCursor, prependPage, prependPages, visibleHistoryChanged, type HistoryStep, type LoadedConversation } from "../packages/app/src/chatPages";
 import { isChatTurn, mobileChatRows } from "../packages/app/src/mobileChatTurns";
 
 const at = "2026-01-01T00:00:00Z";
@@ -129,7 +129,39 @@ test("forward paging rejects gaps and stale pages and refreshes a moving draft",
   expect(merged.total).toBe(updated.length);
 });
 
-test("paging skips collapsed tool-only pages until a visible message appears, unless the turn is expanded", () => {
+test("export restores a paged question and a split reply without mixing turns or changing the window", async () => {
+  const opener: Message = { ...row(1, "原问题"), role: "user", nativeTurnId: "new" };
+  const rows: Message[] = [
+    { ...row(0, "旧问题"), role: "user", nativeTurnId: "old" },
+    opener,
+    { ...row(2, "关键分析：请求超时"), nativeTurnId: "new" },
+    ...Array.from({ length: 250 }, (_, i): Message => ({ ...row(10 + i), nativeTurnId: "new", role: "system",
+      timeline: { id: String(i), kind: "tool", title: "不能导出的工具输出" } })),
+    { ...opener, id: "follow", text: "补充问题" },
+    { ...row(300, "结论".repeat(30000)), nativeTurnId: "new" },
+    { ...row(301, "下一轮"), role: "user", nativeTurnId: "next" },
+  ];
+  const initial = page(rows, { before: rows.length - 1 });
+  expect(initial.messages.at(-1)!.textStart).toBeGreaterThan(0);
+  const before = structuredClone(initial);
+  for (const detail of ["summary", "key", "full"] as const) {
+    const shown = mobileChatRows(initial.messages, false, { startsAtBeginning: false, desktopFooters: true, detail });
+    expect(shown.find(row => row.id === "300")).toMatchObject({ desktopResponseFooter: "latest", exportNeedsHistory: true });
+  }
+  await expect(loadReplyExport(initial, "300", async cursor => page(rows, cursor))).resolves.toEqual({
+    question: "原问题\n\n补充问题", answer: "**关键分析**\n\n请求超时\n\n" + rows.at(-2)!.text,
+  });
+  expect(initial).toEqual(before);
+  await expect(loadReplyExport(initial, "300", async cursor => ({ ...page(rows, cursor), epoch: 2 }))).rejects.toThrow(/历史记录已变化/);
+});
+
+test("a missing question cannot be borrowed from another native turn", async () => {
+  const rows: Message[] = [{ ...row(0), role: "user", nativeTurnId: "old" }, { ...row(1), nativeTurnId: "new" }];
+  const initial = { ...page(rows), start: 1, messages: rows.slice(1) };
+  await expect(loadReplyExport(initial, "1", async cursor => page(rows, cursor))).rejects.toThrow(/完整提问/);
+});
+
+test("paging skips collapsed tool-only pages until a visible message appears, unless the turn is expanded", async () => {
   const opener: Message = { id: "u0", role: "user", text: "优化 puerts", at };
   const tools: Message[] = Array.from({ length: 241 }, (_, i) => ({
     id: "t" + (i + 1),
@@ -156,6 +188,9 @@ test("paging skips collapsed tool-only pages until a visible message appears, un
   const render = (state: LoadedConversation) =>
     mobileChatRows(state.messages, false, { startsAtBeginning: state.start === 0, endsAtLatest: true, desktopFooters: true });
   const beforeRows = render(initial);
+  expect(beforeRows.find(row => row.id === answer.id)).toMatchObject({ exportNeedsHistory: true });
+  await expect(loadReplyExport(initial, answer.id, async cursor => page(rows, cursor)))
+    .resolves.toEqual({ question: opener.text, answer: answer.text });
   const collapsedTurn = beforeRows.find(isChatTurn)!;
   expect(collapsedTurn).toBeDefined();
 

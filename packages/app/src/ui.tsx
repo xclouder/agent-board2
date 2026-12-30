@@ -18,6 +18,12 @@ export function taskDisplayStage(task: Pick<Task, "stage" | "active">): TaskDisp
   return task.stage === "running" && !task.active ? "waiting" : task.stage;
 }
 
+export function canFinishTask(task: Task, reviewActions?: boolean) {
+  return task.kind !== "chat" && task.providerId !== "blank-terminal" && !task.nativeConversationPending &&
+    !task.active && !task.terminal?.active && !task.permission && !task.pendingRewindMessageId &&
+    (task.stage === "review" || (task.stage === "running" && !!reviewActions));
+}
+
 export const stageStyle: Record<TaskDisplayStage, { title: string; color: string; soft: string; empty: string }> = {
   todo: { title: "待办", color: "#5a657a", soft: "#e9edf5", empty: "暂无待办任务" },
   running: { title: "执行中", color: "#3451b0", soft: "#e7ecff", empty: "暂无执行中的任务" },

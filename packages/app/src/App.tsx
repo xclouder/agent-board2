@@ -3,6 +3,7 @@ import { BackHandler, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pr
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { internalTaskProjectId, type Project, type Task } from "@agentboard2/protocol";
 import { ChatWorkspace } from "./ChatWorkspace";
+import { chatDraftKey, readDraft } from "./chatDrafts";
 import { ComposerIcon } from "./ComposerIcons";
 import { desktopBridge } from "./connectionStorage";
 import { useDesktopBack } from "./desktopBack";
@@ -19,7 +20,7 @@ import { SettingsPanel, type SettingsPage, useReleaseUpdates } from "./SettingsP
 import { useAndroidAsk } from "./QuickAskTriggers";
 import { QuickAskDialog, QuickAskSettings } from "./QuickAsk";
 import { SidebarAction } from "./SidebarAction";
-import { Button, Dialog, ErrorText, Field, palette, stageStyle, taskDisplayStage, type TaskDisplayStage } from "./ui";
+import { Button, canFinishTask, Dialog, ErrorText, Field, palette, stageStyle, taskDisplayStage, type TaskDisplayStage } from "./ui";
 import { useFleet, type Machine } from "./useFleet";
 import { preference } from "./preference";
 
@@ -153,6 +154,18 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
   const [keyOnly, setKeyOnly] = useState(false);
   const marked = localKeyTasks.useVisible();
   const [markError, setMarkError] = useState<string>();
+  async function finishTask({ machine, task }: Card) {
+    setMarkError(undefined);
+    try {
+      if (await readDraft(chatDraftKey(machine.key, task.id))) {
+        setMarkError("请先打开任务并处理未发送的草稿");
+        return;
+      }
+      await fleet.clientFor(machine.key).call("task.finish", { taskId: task.id, fromWaiting: task.stage === "running" });
+    } catch (failure) {
+      setMarkError(failure instanceof Error ? failure.message : String(failure));
+    }
+  }
   async function toggleKeyTask({ machine, task, key, active }: Card & { key: string; active: boolean }) {
     setMarkError(undefined);
     if (!machine.snapshot?.capabilities?.keyTasks) {
@@ -505,6 +518,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
                 const { active } = item;
                 return <View key={item.key}>
                   <TaskCard dense={denseBoard} item={item}
+                    finish={() => void finishTask(item)}
                     act={(kind) => setTaskAction({ kind, item })}
                     open={() => item.task.stage === "todo"
                       ? setSelection({ machine: item.machine.key, task: item.task.id })
@@ -663,9 +677,9 @@ function TaskActionDialog({ action, fleet, close }: {
   </Dialog>;
 }
 
-function TaskCard({ item: { task, machine, project }, dense, open, act }: {
+function TaskCard({ item: { task, machine, project }, dense, open, act, finish }: {
   dense: boolean;
-  item: Card; open(): void; act(kind: "edit" | "delete"): void;
+  item: Card; open(): void; act(kind: "edit" | "delete"): void; finish(): void;
 }) {
   const provider = machine.snapshot?.providers.find((value) => value.id === task.providerId);
   const navigateTeam = useContext(TeamNavigation);
@@ -692,10 +706,12 @@ function TaskCard({ item: { task, machine, project }, dense, open, act }: {
   const prefix = node && `团队目标：${node.goal}\n\n你的职责：`;
   const description = prefix && task.description.startsWith(prefix)
     ? task.description.slice(prefix.length).split("\n\n")[0].replace(/^[^\n]*? · /u, "") : task.description;
+  const reviewActions = (machine.protocolVersion ?? 1) >= 2 && machine.snapshot?.capabilities?.taskReviewActions;
   const options = machine.status === "online" && machine.snapshot?.capabilities?.taskEditing ? [
     ...(node && task.teamId && navigateTeam && canManageTeams(machine)
       ? [{ label: "查看所属团队", run: () => navigateTeam({ machineKey:machine.key,id: task.teamId }) }] : []),
     { label: "编辑", run: () => act("edit") },
+    ...(canFinishTask(task, reviewActions) ? [{ label: "标记完成", run: finish }] : []),
     { label: "删除", run: () => act("delete"), destructive: true },
   ] : undefined;
   return <ContextMenuButton options={options} accessibilityLabel={node ? `${badge} · ${goal} · ${title}` : task.title || task.description} onPress={open}

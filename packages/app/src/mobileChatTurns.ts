@@ -19,6 +19,7 @@ export type MobileChatMessage = ChatMessagePart & {
   turnDiff?: ChatTurnDiff;
   desktopResponseFooter?: "latest" | "previous";
   exportContent?: { question: string; answer: string };
+  exportNeedsHistory?: boolean;
 };
 export type DesktopChatWorkRun = {
   id: string;
@@ -193,14 +194,19 @@ export function mobileChatRows(messages: readonly Message[], active: boolean, {
       const footer = !working && (!trailingPartial || end || stopped) ? messages.findLast((row) => assistant(row) && row.text.trim()) ??
         messages.findLast((row) => assistant(row) && row.attachments?.some(({ kind }) => kind === "image")) : undefined;
       // Use the turn boundary, even when the visible rows include tools or hide follow-ups.
-      const exportContent = footer?.text.trim() && opener && !opener.command && !opener.pending &&
-        outcome !== "failed" && outcome !== "interrupted"
+      const canExport = footer && !!footer.text.trim() && !opener?.command && !opener?.pending &&
+        outcome !== "failed" && outcome !== "interrupted";
+      // A page can start at a tool, a follow-up in the same turn, or a slice of the answer.
+      const missingStart = turn.start === 0 && !startsAtBeginning && (!opener || !!turn.turnGroup);
+      const exportNeedsHistory = canExport && (missingStart || !!opener?.textStart || parentEntries.some(row => row.textStart));
+      const exportContent = canExport && footer && opener && !exportNeedsHistory
         ? replyExportContent(opener, parentEntries, footer)
         : undefined;
       const decorated = messages.map((row): MobileChatMessage => {
         if (row === footer || row === tail && turnDiff) return { ...row,
           ...(row === footer && desktopFooters && { desktopResponseFooter: latest && endsAtLatest ? "latest" as const : "previous" as const }),
           ...(row === footer && exportContent && { exportContent }),
+          ...(row === footer && exportNeedsHistory && { exportNeedsHistory: true }),
           ...(row === tail && turnDiff && { turnDiff }),
         };
         return row;

@@ -63,4 +63,5 @@ export async function refresh({settings, linkedKeys}) {
 - 打开面板时加载数据，可手动刷新。成功结果缓存 5 分钟。有已关联任务时，关闭面板后 daemon 仍会检查更新。通过 `linkedKeys` 查询移出常规列表的条目并标记 `hidden: true`，可以继续同步且禁止新建。未返回的条目保留旧信息。同步保留手动修改的标题或描述，不重发对话、不改变任务阶段。
 - 在清单顶层声明 `"cachePreview": true` 可在缓存过期或服务重启后先显示 24 小时内的列表，再后台刷新。`content.stale` 为真时仍可打开关联任务，禁止新建。预览保存在 daemon 数据目录，条目 `description` 会替换为 `label`，其余字段（包括所有 `data`）会写入本地文件。仅在允许本机存储这些数据时启用。保存设置、停用或移除插件时清除预览。
 - HTML 在仅允许脚本的沙盒 iframe 渲染。脚本与样式须内联，图片用 data URI。使用 `textContent` 显示外部数据。消息端口通过 `{type:"agentboard", panel}` 传入。宿主发送 `{type:"state", content, links, loading, starting, error}`，其中 links 包含本插件关联任务的 key 和阶段 stage。点击按钮时可用 `port.postMessage({type:"task", key})` 创建并启动或打开任务。`port.postMessage({type:"task", key, background:true})` 在后台启动并停留在面板，已关联时也不会跳转。`external` 打开条目网址，`settings` 打开设置，`refresh` 请求刷新。
+- 桌面端在初始 `agentboard` 消息的 `preferences` 字段传入本机保存的面板偏好，未保存时为 `null`。用 `port.postMessage({type:"preferences", value:JSON.stringify(filters)})` 保存字符串（最多 65536 个 UTF-16 代码单元），传 `value:null` 清除。偏好按插件 ID 和面板 ID 隔离，保存在桌面端本地存储中，请勿保存凭据。
 - 插件管理和面板接口仅允许本机直连。已创建的任务与普通看板任务具有相同的可见范围。Worker 用于隔离执行耗时，仍能访问本机文件和网络。注册目录就地加载，更新目录内容等同于更新可信代码。

@@ -16,6 +16,7 @@ export type DetachedQueueEdit = {
 export type StoredDraft = Draft & { delivery?: { id: string; intent: "queue" | "steer" | "revise"; command?: "compact" | "clear" }; rewind?: PendingRewind;
   queueRecovery?: RecoveredQueueDraft[]; detachedQueueEdit?: DetachedQueueEdit };
 export const emptyDraft: Draft = { text: "", attachments: [] };
+export const chatDraftKey = (machine: string, id: string) => `agentboard2:draft:${machine}:${id}`;
 
 function getDraftFile(key: string) {
   const directory = new Directory(Paths.document, "agentboard2-drafts");

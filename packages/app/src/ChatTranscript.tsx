@@ -30,6 +30,8 @@ import { Button, Dialog, palette } from "./ui";
 import { useChatReplyStream } from "./useChatReplyStream";
 import { chatFindUnfoldEvent, ChatFindText } from "./desktopChatFind";
 
+const desktopExportFormats = [["pdf", "file", "导出 PDF"], ["png", "photo", "导出图片（PNG）"], ["html", "globe", "导出 HTML"]] as const;
+
 function copy(text: string) {
   void Clipboard.setStringAsync(text).catch(() => {});
 }
@@ -505,6 +507,10 @@ export function ChatMessage({ entry, highlighted, searchMatch, searchQuery, reve
         if (fork && (!alignDesktopRow || responseControls)) {
           actions.push({ label: "从这条回复创建分支", icon: "fork", disabled: forkDisabled, run: fork });
         }
+        if (exportReply && responseControls) {
+          actions.push({ label: "导出问答", icon: "download", disabled: exporting, run: () => {},
+            submenu: [desktopExportFormats.map(([format, icon, label]) => ({ icon, label, run: () => exportReply(format) }))] });
+        }
         if (rewind) actions.push({ label: "回溯到此处", icon: "rewind", disabled: !!rewindDisabledReason, run: rewind });
         openContext?.(event, actions);
       }}>{message}</div>;
@@ -768,7 +774,7 @@ export function ChatMessage({ entry, highlighted, searchMatch, searchQuery, reve
         disabled={exporting} restoreFocus triggerStyle={styles.messageButton} trigger={<ComposerIcon name="download" size={15} />}>
         {(close) => <View style={styles.desktopMenu}>
           <Text style={styles.exportHint}>仅含提问、关键分析和结论</Text>
-          {([["pdf", "file", "导出 PDF"], ["png", "photo", "导出图片（PNG）"], ["html", "globe", "导出 HTML"]] as const)
+          {desktopExportFormats
             .map(([format, icon, label]) => <DesktopMessageButton key={format} menu icon={icon} label={label}
               onPress={() => { close(); exportReply(format); }} />)}
         </View>}
