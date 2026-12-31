@@ -62,7 +62,7 @@ export function backupHost(home: string) {
   verify(file);
   for (const name of readdirSync(home)) {
     if (
-      /^(board\.db($|-)|daemon\.lock$|connection\.json$|diagnostics$|daemon\.log|account-host\.json|backup-manifest\.json)/.test(
+      /^(board\.db($|-)|daemon\.lock$|daemon\.guard($|-)|connection\.json$|diagnostics$|daemon\.log|account-host\.json|backup-manifest\.json)/.test(
         name,
       )
     )

@@ -13,7 +13,7 @@ import { installVideoStreams } from "./video-stream.mjs";
 import { desktopUpdates } from "./updates.mjs";
 import { withWorkspaceShellTarget } from "./workspace-shell.mjs";
 import { workspaceDownloadHandler } from "./workspace-download.mjs";
-import { daemonRequest } from "./daemon-request.mjs";
+import { daemonRequest, findDaemon } from "./daemon-request.mjs";
 import { previewReport } from "./html-report.mjs";
 import { copyFileToClipboard, exportReply } from "./reply-export.mjs";
 import { chatBrowserPartition, installChatBrowser, prepareChatBrowser } from "./chat-browser.mjs";
@@ -69,21 +69,6 @@ function createWindow() {
   return window;
 }
 
-async function findDaemon({ required = false } = {}) {
-  try {
-    const saved = JSON.parse(await readFile(join(home, "connection.json"), "utf8"));
-    if (!Number.isSafeInteger(saved.pid) || saved.pid <= 0 || !saved.direct) return undefined;
-    process.kill(saved.pid, 0);
-    const snapshot = await daemonRequest(saved.direct).catch((error) => {
-      if (required) throw error;
-    });
-    if (snapshot?.host?.id) return { ...saved, snapshot };
-  } catch (error) {
-    if (!["ENOENT", "ESRCH"].includes(error.code)) throw error;
-  }
-  return undefined;
-}
-
 let installingUpdate = false;
 let upgradeRetry;
 let middleClickShortcut;
@@ -114,7 +99,7 @@ async function ensureDaemon() {
   const build = await (daemonBuild ??= readFile(daemonPath)
     .then((bytes) => createHash("sha256").update(bytes).digest("hex"))
     .catch((error) => { daemonBuild = undefined; throw error; }));
-  const current = await findDaemon();
+  const current = await findDaemon(home);
   if (current) {
     if (!current.managedByDesktop) {
       if (supportsCurrentDesktop(current.snapshot) && current.snapshot.rpc?.supported?.max === 2) return current;
@@ -149,7 +134,7 @@ async function ensureDaemon() {
     closeSync(output);
   }
   for (let attempt = 0; attempt < 60; attempt++) {
-    const connection = await findDaemon();
+    const connection = await findDaemon(home);
     if (connection?.snapshot.rpc?.localBuild === build && supportsCurrentDesktop(connection.snapshot)) return connection;
     if (spawnError) throw spawnError;
     if (child.exitCode !== null) break;
@@ -255,7 +240,7 @@ if (ownsInstance) void app.whenReady().then(() => {
   };
   const updates = desktopUpdates(app, (value) => broadcast("agentboard2:update-state", value), async () => {
     installingUpdate = true;
-    try { await withDaemon(async () => stopManagedDaemon(await findDaemon())); }
+    try { await withDaemon(async () => stopManagedDaemon(await findDaemon(home))); }
     catch (error) { installingUpdate = false; throw error; }
   });
   const updateMethods = new Map([
@@ -308,7 +293,7 @@ if (ownsInstance) void app.whenReady().then(() => {
         typeof path !== "string" || path.length > 4096 || !["open", "reveal", "copy", "prefer-editor"].includes(action)) {
       throw new Error("文件操作参数无效");
     }
-    const local = await findDaemon({ required: true });
+    const local = await findDaemon(home);
     const workspace=activeWorkspaces.get(event.sender);
     if(!local)throw new Error("本机服务未连接");
     if (!workspace && hostId !== local.snapshot.host.id) throw new Error("本机无法打开其他主机上的文件");

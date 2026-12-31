@@ -3,7 +3,7 @@ import { test, expect, vi } from "vitest";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { WebSocket } from "ws";
 import { BoardClient } from "@agentboard2/client";
@@ -407,6 +407,9 @@ test("self-hosted account, password login, explicit enrollment, encrypted access
     ).rejects.toThrow();
     expect((await c.call("board.get", {})).tasks[0].id).toBe(task.id);
     const backup = pending.backup!;
+    expect(existsSync(join(backup, "daemon.guard"))).toBe(false);
+    expect(existsSync(join(backup, "daemon.guard-journal"))).toBe(false);
+    expect(existsSync(join(backup, "daemon.lock"))).toBe(false);
     expect(() => restoreHost(backup, home)).toThrow();
     const restored = restoreHost(backup, join(root, "restore"));
     const original = await connect((await start(restored)).connection.direct);

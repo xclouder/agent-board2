@@ -1,11 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { Immer } from "immer";
-import lockfile from "proper-lockfile";
 import { exportPublicKey, exportSecretKey, generateKeyPair } from "@agentboard2/relay-wire/e2ee";
 import type { AntigravityChatAuth, ChatAttachment, ChatQuickCommand, Message, Project, ProviderAccount, ProviderConfig, ProviderDefaults, QueuedMessage, ResumeSearchHit, Task, WorkspacePullRequestTarget, WorkspaceReviewNote } from "@agentboard2/protocol";
 
@@ -91,14 +90,49 @@ export function writeJson(file: string, value: unknown): void {
   }
 }
 
+function legacyDaemonAlive(home: string): boolean {
+  const { pid } = readJson<{ pid?: number }>(join(home, "connection.json"), () => ({}));
+  if (!pid || !Number.isSafeInteger(pid) || pid < 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+}
+
 export function lockHome(home: string): () => void {
   mkdirSync(home, { recursive: true, mode: 0o700 });
+  // Keep the inode stable. The OS releases this lock even on a crash, and
+  // neither a stalled event loop nor a suspended machine can expire it.
+  const guard = new DatabaseSync(join(home, "daemon.guard"));
+  const marker = join(home, "daemon.lock");
+  const busy = "A daemon is already using this data directory";
   try {
-    return lockfile.lockSync(home, { lockfilePath: join(home, "daemon.lock"), stale: 15_000 });
+    // This database never stores data or commits. Avoid a journal on disk.
+    guard.exec("PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE");
+    // Older daemons use an empty directory and rmdir for stale takeover.
+    // A regular file keeps them out and preserves the macOS stop indicator.
+    const previous = lstatSync(marker, { throwIfNoEntry: false });
+    if (previous?.isDirectory()) {
+      if (Date.now() - previous.mtimeMs <= 15_000 || legacyDaemonAlive(home)) throw new Error(busy);
+      rmdirSync(marker);
+    } else if (previous && !previous.isFile()) {
+      throw new Error(busy);
+    }
+    if (!previous?.isFile()) writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ELOCKED") throw error;
-    throw new Error("A daemon is already using this data directory", { cause: error });
+    guard.close();
+    const { errcode, code } = error as NodeJS.ErrnoException & { errcode?: number };
+    if (errcode === 5 /* SQLITE_BUSY */ || code === "EEXIST") {
+      throw new Error(busy, { cause: error });
+    }
+    throw error;
   }
+  return () => {
+    try { rmSync(marker, { force: true }); } finally { guard.close(); }
+  };
 }
 
 export function loadIdentity(home: string, name?: string): Identity {
