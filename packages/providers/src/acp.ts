@@ -336,14 +336,13 @@ export async function acpSession(
           do {
             current = pendingPrompt;
             result = record(await current);
+            const { inputTokens, outputTokens, totalTokens, cachedReadTokens } = record(result.usage);
+            if (typeof inputTokens === "number" && typeof outputTokens === "number") {
+              runHooks.tokens?.({ input: inputTokens, output: outputTokens,
+                total: typeof totalTokens === "number" ? totalTokens : inputTokens + outputTokens,
+                cached: typeof cachedReadTokens === "number" ? cachedReadTokens : undefined }, "turn");
+            }
           } while (current !== pendingPrompt);
-          const usage = record(result.usage);
-          const { inputTokens, outputTokens, totalTokens, cachedReadTokens } = usage;
-          if (typeof inputTokens === "number" && typeof outputTokens === "number") {
-            runHooks.tokens?.({ input: inputTokens, output: outputTokens,
-              total: typeof totalTokens === "number" ? totalTokens : inputTokens + outputTokens,
-              cached: typeof cachedReadTokens === "number" ? cachedReadTokens : undefined }, "turn");
-          }
           if (result.stopReason === "cancelled") {
             runHooks.interrupted?.();
             return text;

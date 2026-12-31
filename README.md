@@ -279,6 +279,15 @@ npm run cli -- provider detect
 
 自定义 Provider 模块通过 `settings.json` 的 `plugins` 数组加载。路径可相对于 daemon 数据目录。模块默认导出 `ProviderPlugin`，接口定义见 [Provider SDK](packages/providers/src/index.ts)。首次送审和退回后的再次送审都需要当轮的显式提交信号，Provider 需要返回最终助手文本才能识别该信号。
 
+## Token 看板
+
+在侧边栏打开「Token 看板」。上方显示已启用 Agent 的当前账号额度、用量百分比和重置时间，达到 80% 后高亮提示。打开看板时查询，停留期间每 5 分钟刷新一次，也可手动刷新。套餐额度覆盖账号的全部使用场景。
+
+- Codex 通过 app-server 获取限额。Antigravity 通过 agy 1.1.11 及以上版本的个人 Google 登录查询。
+- Claude Code 使用主机上的 OAuth 登录，也支持在同一组 Provider 环境变量中用官方 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY` 配置的 GLM、MiniMax Coding Plan。Cursor 使用 CLI 文件登录。凭据仅由主机向对应服务的固定地址查询额度，客户端只接收结果。系统钥匙串登录、自定义 API 和其他未支持的 Provider 可能没有额度数据。
+- 下方统计当前主机列表中保留的任务和会话，包含已归档会话。可按日期、Agent 筛选，或搜索任务、项目、主机。任务卡显示累计值，会话菜单可查看输入、输出和缓存读取明细。
+- 只统计 Agent 上报的 Token。按执行主机本地日期保留最近 30 天的分日统计，更早的数据归入累计值。Codex 旧任务会尝试从已验证的会话日志补回累计值，未上报的记录显示为「未上报」。未接入统计的终端活动、快速问答及已删除的任务不单独计入看板。
+
 ## 追问与验收
 
 - 在「待审核」任务里直接发送消息即可追问。收到正常回复后，任务会回到「待审核」。

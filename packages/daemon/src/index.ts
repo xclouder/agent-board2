@@ -180,6 +180,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
       "project.dictation.terms": (input: unknown) => board.updateProjectDictationTerms(requests["project.dictation.terms"].parse(input)),
       "provider.set": (input: unknown) => board.setProvider(requests["provider.set"].parse(input)),
       "provider.detect": (input: unknown) => board.detect(requests["provider.detect"].parse(input).providerId),
+      "provider.usage": (input: unknown, _owner: string, signal: AbortSignal) =>
+        board.planUsage(requests["provider.usage"].parse(input).providerId, signal),
       "provider.models": (input: unknown, _owner: string, signal: AbortSignal) =>
         (({ providerId, refresh }) => board.listModels(providerId, signal, refresh))(requests["provider.models"].parse(input)),
       "provider.default": (input: unknown) => board.setDefault(requests["provider.default"].parse(input).providerId),

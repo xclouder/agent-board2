@@ -1,3 +1,4 @@
+import { preserveLegacyCounts, recordUsage, restoreCodexCounts, validTokenCounts } from "./token-usage.js";
 import { roleChecks, runCheck } from "./role-checks.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { LibraryService, rolePrompt, roleSkills } from "./library.js";
@@ -14,10 +15,10 @@ import type {
   AgentControls, AgentOption, AgentQuestion, ApprovalContext, ChatAttachment, Conversation, ConversationPage, DictationCleanupProvider, Message, Params, PermissionRequest, PluginItem, ProviderInfo, QueuedMessage, Results, ResumeHistoryDepth, ResumeSessionSource, ServerFrame, Snapshot, Task, TimelineItem,
 } from "@agentboard2/protocol";
 import { internalTaskProjectId, acceptedChatPlan, changeDictationTerms, chatOutlineEntries, chatPlanDocumentText, precedingChatPlans, dictationTermsFor, formatWorkspaceReviewNotes, isChatClearCommand, isChatPlanDocument, isCodexCompactionCommand, logicalProjectId } from "@agentboard2/protocol";
-import { chatApprovalModes, createConversationPreview, cursorTerminalSession, fileConversations, findAcpConversationLogs, findCodexConversationLog, findFileConversationLog, isAcpTranscriptProvider, listAcpModels, listAgyModels, listCodexModels,
+import { chatApprovalModes, createConversationPreview, cursorTerminalSession, fileConversations, findAcpConversationLogs, findCodexConversationLog, findFileConversationLog, isAcpTranscriptProvider, listAcpModels, listAgyModels, listCodexModels, readPlanUsage,
   inspectAgyTextTarget, inspectCodexTextTarget, runAgyTextTask, runCodexTextTask,
   listCursorTerminalConversations, listNativeConversations, probeProvider, readAcpConversationPreview, readAcpTranscriptHistory,
-  readCodexConversationPreview, readCodexHistory, readCodexSearchLines, readFileConversationPreview, reconcileAcpTranscriptHistory, searchAcpTranscriptFiles,
+  readCodexConversationPreview, readCodexHistory, readCodexSearchLines, readCodexTokenHistory, readFileConversationPreview, reconcileAcpTranscriptHistory, searchAcpTranscriptFiles,
   searchFileConversations, terminalApprovalArgs, type AgentSession, type Launch, type NativeConversationLog, type NativeHistoryRow, type NativeHistorySelection,
   type NativeSearchLine, type ProviderPlugin,
 } from "@agentboard2/providers";
@@ -227,7 +228,7 @@ export class Board {
   connectionInfo(): Pick<Snapshot, "host" | "capabilities"> {
     return {
       host: this.host,
-      capabilities: { teamAccess: this.store.state.teamAccess ?? "off", providerDetection: true, providerSettings: true, providerModels: true, chatProviderSwitch: true,
+      capabilities: { teamAccess: this.store.state.teamAccess ?? "off", providerDetection: true, providerSettings: true, providerModels: true, providerUsage: true, chatProviderSwitch: true,
         chatContextCopy: true, chatQuickCommands: true, chatQuickCommandToolbar: true,
         chatWorkspace: true, chatWorkspaceWrite: true, chatQueueActions: true, chatQueueEditReceipts: true,
         chatRewindReceipts: true, chatForkFromReply: true, chatCompaction: true, chatContextClear: true,
@@ -1026,6 +1027,7 @@ export class Board {
         row.task.chatApproval = approval;
         delete row.task.error;
         row.task.controls = controls;
+        preserveLegacyCounts(row.task);
         row.task.providerId = plugin.id;
         row.task.selectedOptions = selectedOptions;
       });
@@ -1291,6 +1293,55 @@ export class Board {
     const runtime = providerId === "codex" ? { inspect: inspectCodexTextTarget, run: runCodexTextTask }
       : { inspect: inspectAgyTextTarget, run: runAgyTextTask };
     return { providerId, label: provider.name, launch, ...runtime };
+  }
+
+  private readonly usageChecked = new Set<string>();
+
+  private restoreUsage(launch: Launch, accountId?: string) {
+    const eligible = (row: StoredTask) => row.task.providerId === "codex" && !row.task.tokens && !row.task.active &&
+      !row.sessionFromHistory && !row.task.forkedFrom && row.sessionAccountId === accountId && row.messages.length &&
+      !this.store.state.removedProjectIds?.includes(row.task.projectId);
+    const threads = this.store.state.tasks.flatMap(row => eligible(row) && row.sessionId && !this.usageChecked.has(row.sessionId)
+      ? [{ id: row.sessionId, cwd: row.task.cwd, taskId: row.task.id }] : []);
+    if (!threads.length) return;
+    const batch = threads.slice(-100);
+    for (const { id } of batch) this.usageChecked.add(id);
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(20_000)]);
+    this.track(readCodexTokenHistory({ ...launch, cwd: tmpdir() }, batch, signal).then(results => {
+      if (this.stopping || !results.size) return;
+      const ids = new Map(batch.map(item => [item.taskId, item.id]));
+      this.store.update(state => {
+        for (const row of state.tasks) {
+          if (!row.sessionId || ids.get(row.task.id) !== row.sessionId || !eligible(row)) continue;
+          const counts = results.get(row.sessionId);
+          if (counts) restoreCodexCounts(row, counts);
+        }
+      });
+      this.publishBoard();
+    }, () => {}));
+  }
+
+  async planUsage(providerId: string, peer: AbortSignal): Promise<Results["provider.usage"]> {
+    const plugin = this.provider(providerId);
+    const provider = this.providerInfo(plugin);
+    if (!provider.enabled) return { windows: [], detail: "未启用" };
+    if (!["codex", "antigravity", "claude", "cursor"].includes(providerId)) {
+      return { windows: [], detail: "暂不支持查询套餐额度" };
+    }
+    const signal = AbortSignal.any([peer, this.lifetime.signal, AbortSignal.timeout(18_000)]);
+    const { selected, accounts } = this.accounts.status(plugin);
+    const account = accounts.find(a => a.id === selected)?.label;
+    const cwd = await mkdtemp(join(tmpdir(), "agentboard2-usage-"));
+    try {
+      const launch = await this.prepareLaunch(plugin, provider, cwd, selected);
+      signal.throwIfAborted();
+      if (providerId === "codex") this.restoreUsage(launch, selected);
+      const usage = await readPlanUsage(providerId, launch, signal);
+      if (selected !== this.accounts.status(plugin).selected) return { windows: [], detail: "账号已切换，请刷新" };
+      return { ...usage, account };
+    } catch {
+      return { windows: [], account, detail: "无法读取额度，请检查主机登录和网络" };
+    } finally { await rm(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {}); }
   }
 
   private async queryModels(plugin: ProviderPlugin, provider: ProviderInfo) {
@@ -2064,7 +2115,7 @@ export class Board {
       const task: Task = {
         ...fresh.task, id: randomUUID(), kind: "chat", stage: "running", active: false,
         title: `${fresh.task.title.slice(0, 155)}（分叉）`, createdAt: now(), updatedAt: now(),
-        error: undefined, archived: undefined,
+        error: undefined, archived: undefined, tokens: undefined, tokenBuckets: undefined,
         forkedFrom: { taskId, title: fresh.task.title, throughMessageId: lastResponse?.id, inheritedMessages: messages.length },
       };
       this.store.update((state) => state.tasks.push({
@@ -3200,16 +3251,11 @@ export class Board {
         roleContext: codexRole ? roleContext : undefined,
         firstRoleTurn: !entry.roleSkillsStarted,
         command,
-        tokens: (usage, mode) => {
-          if (!entry.teamId || this.active.get(taskId) !== run || this.stopping ||
-              Object.values(usage).some(n => n !== undefined && (!Number.isSafeInteger(n) || n < 0))) return;
-          this.change(taskId, ({ task }) => {
-            const prior = mode === "turn" && task.tokens;
-            task.tokens = !prior ? usage : {
-              input: prior.input + usage.input, output: prior.output + usage.output, total: prior.total + usage.total,
-              cached: prior.cached === undefined || usage.cached === undefined ? undefined : prior.cached + usage.cached,
-            };
-          });
+        tokens: (usage, mode, last) => {
+          if (this.active.get(taskId) !== run || this.stopping || !validTokenCounts(usage)) return;
+          const checkpoint = this.entry(taskId).tokenCheckpoint;
+          if (mode === "session" && checkpoint?.sessionId === session.id && checkpoint.counts.total === usage.total) return;
+          this.change(taskId, row => recordUsage(row, session.id, plugin.id, usage, mode, last));
           this.publishTask(taskId);
         },
         interrupted: () => { run.cancelled = true; },

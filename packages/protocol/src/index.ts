@@ -162,6 +162,26 @@ export interface TokenCounts {
   cached?: number;
   total: number;
 }
+export interface TokenBucket extends TokenCounts {
+  providerId: string;
+  /** Host-local calendar day. Older or undated counts are folded into a single bucket per provider. */
+  day?: string;
+}
+
+export interface PlanWindow {
+  label: string;
+  usedPercent: number;
+  /** Unix seconds, as reported by Codex. */
+  resetsAt?: number;
+}
+
+export interface PlanUsage {
+  plan?: string;
+  windows: PlanWindow[];
+  account?: string;
+  detail?: string;
+}
+
 export interface Task {
   keyTask?: boolean;
   roleLabel?: string;
@@ -170,6 +190,7 @@ export interface Task {
   teamId?: string;
   teamNode?: { goal: string; name?: string; number: number; summary: boolean; historical: boolean };
   tokens?: TokenCounts;
+  tokenBuckets?: TokenBucket[];
   source?: Pick<PluginItem, "key" | "label" | "status" | "url"> & {
     pluginId: string; customTitle?: boolean; customDescription?: boolean;
   };
@@ -241,7 +262,9 @@ export interface AgentControls {
   fork?: boolean;
   rewind?: boolean;
   goal?: { objective: string; status: string } | null;
-  usage?: Array<{ label: string; usedPercent: number; resetsAt?: number }>;
+  usage?: PlanWindow[];
+  usageAt?: number;
+  plan?: string;
   context?: { used: number; total: number };
 }
 
@@ -686,7 +709,7 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { teamAccess?: TeamAccess; providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; chatProviderSwitch?: boolean; personalWorkspaces?: boolean; singleHostBoard?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; keyTasks?: boolean; taskSettings?: boolean; roleTaskOptions?: boolean; taskReviewActions?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; todoExecution?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
+  capabilities?: { teamAccess?: TeamAccess; providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; providerUsage?: boolean; chatProviderSwitch?: boolean; personalWorkspaces?: boolean; singleHostBoard?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; keyTasks?: boolean; taskSettings?: boolean; roleTaskOptions?: boolean; taskReviewActions?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; todoExecution?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
   projectParent?: string;
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
@@ -1111,6 +1134,7 @@ export const requests = {
   "project.dictation.terms": z.object({ projectId: id, change: dictationTermChange }),
   "provider.set": z.object({ providerId: id, config: providerConfig }),
   "provider.detect": z.object({ providerId: id.optional() }),
+  "provider.usage": z.object({ providerId: id }),
   "provider.models": z.object({ providerId: id, refresh: z.boolean().optional() }),
   "provider.default": z.object({ providerId: id.optional() }),
   "provider.defaults": providerDefaults,
@@ -1394,6 +1418,7 @@ export interface Results {
   "project.dictation.terms": Project;
   "provider.set": ProviderInfo;
   "provider.detect": ProviderInfo[];
+  "provider.usage": PlanUsage;
   "provider.models": z.infer<typeof providerModels>;
   "provider.default": ProviderInfo[];
   "provider.defaults": ProviderDefaults;

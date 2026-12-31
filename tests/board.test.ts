@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, test } from "vitest";
 import { BoardClient, ProtocolUpgradeError } from "@agentboard2/client";
+import { readCodexTokenHistory } from "@agentboard2/providers";
 import { startDaemon } from "@agentboard2/daemon";
 import { logicalProjectId, negotiateRpc, type Connection, type Conversation, type ConversationPage, type ServerFrame,
   type Snapshot, type Stage } from "@agentboard2/protocol";
@@ -1612,6 +1613,63 @@ test("records each mobile answer once and exposes the approval choices offered b
   await expect(pc.call("chat.queue.send", { taskId, expectedTurn,
     messageId: (await page()).queued![0].id })).rejects.toThrow("消息仍在队列中");
   expect((await page()).queued?.map(({ text }) => text)).toEqual(["Remain queued after stopping"]);
+});
+
+test("reads only verified historical Codex counts from the matching project and profile", async () => {
+  const cwd = scratch();
+  const home = scratch();
+  const id = randomUUID();
+  const dir = join(home, "sessions");
+  mkdirSync(dir);
+  const path = join(dir, "rollout-test-" + id + ".jsonl");
+  writeFileSync(join(cwd, ".agentboard-native-history.json"), JSON.stringify([{ cwd, id, path }]));
+  writeFileSync(path, [
+    { type: "session_meta", payload: { id, cwd } },
+    { type: "event_msg", payload: { type: "token_count", info: {
+      total_token_usage: { input_tokens: 145, output_tokens: 30, cached_input_tokens: 40, total_tokens: 175 },
+    } } },
+    { type: "event_msg", payload: { type: "token_count", info: null } },
+  ].map(row => JSON.stringify(row)).join("\n") + "\n");
+  const launch = { command: process.execPath, args: [fixture, "codex"], cwd, env: { CODEX_HOME: home } };
+  const read = (cwd: string) => readCodexTokenHistory(launch, [{ id, cwd }], AbortSignal.timeout(10000));
+  expect((await read(cwd)).get(id)).toEqual({ input: 145, output: 30, cached: 40, total: 175 });
+  expect((await read(scratch())).size).toBe(0);
+});
+
+test("meters regular tasks, restarted Codex sessions and ACP chats, and reads plan quota without a thread", async () => {
+  const home = scratch();
+  const server = await start({ home });
+  const client = await connect(server.connection.direct);
+  const { id: projectId } = await client.call("project.add", { path: scratch() });
+  for (const providerId of ["codex", "cursor"]) {
+    await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  }
+  expect(await client.call("provider.usage", { providerId: "codex" })).toMatchObject({
+    plan: "pro", windows: [{ label: "5 小时", usedPercent: 17 }, { label: "每周", usedPercent: 85, resetsAt: 2000000000 }],
+  });
+  expect((await client.call("board.get", {})).chats).toHaveLength(0);
+  const { id: taskId } = await client.call("task.create", { projectId, description: "Metered first",
+    execution: { providerId: "codex" } });
+  await client.call("task.start", { taskId });
+  expect((await waitTask(client, taskId, "running")).task.tokens?.total).toBe(1234);
+  client.close();
+  await server.close();
+  const reopened = await connect((await start({ home })).connection.direct);
+  await reopened.call("task.message", { taskId, text: "Metered second" });
+  const { task } = await waitTask(reopened, taskId, "running");
+  expect(task.tokens).toEqual({ total: 2468, input: 2200, output: 268, cached: 1200 });
+  expect(task.controls?.context?.used).toBe(1234);
+  expect(task.tokenBuckets).toMatchObject([{ providerId: "codex", total: 2468 }]);
+  const fork = await reopened.call("chat.fork", { taskId });
+  expect(fork.tokens).toBeUndefined();
+  expect(fork.tokenBuckets).toBeUndefined();
+  const { id } = await reopened.call("chat.create", { projectId, providerId: "cursor" });
+  for (const text of ["Metered one", "Metered two"]) {
+    await reopened.call("chat.send", { taskId: id, messageId: text, draft: { text } });
+    await waitTask(reopened, id, "running");
+  }
+  const board = await reopened.call("board.get", {});
+  expect(board.chats?.find(t => t.id === id)?.tokens).toEqual({ total: 480, input: 400, output: 80, cached: 200 });
 });
 
 test("preserves the source on fork and persists a provider-confirmed rewind", async () => {

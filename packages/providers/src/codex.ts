@@ -1,3 +1,4 @@
+import { codexPlan } from "./plan-usage.js";
 import { registerSkills, skillInput } from "./role-skills.js";
 import { mcpOverrides, verifyMcp } from "./role-mcp.js";
 import { open, realpath } from "node:fs/promises";
@@ -175,36 +176,76 @@ export async function findCodexConversationLog(launch: Launch, id: string, signa
   const rpc = new JsonRpcProcess(launch, false, signal);
   try {
     await initializeCodex(rpc);
-    const thread = record(record(await rpc.request("thread/read", { threadId: id, includeTurns: false }, 5000)).thread);
-    if (thread.id !== id || typeof thread.cwd !== "string" || !sameWorkspace(thread.cwd, launch.cwd) ||
-        typeof thread.path !== "string" || !isAbsolute(thread.path)) return [];
-    const home = resolve(launch.cwd, launchEnvironment(launch).CODEX_HOME || join(homedir(), ".codex"));
-    const profile = await realpath(home).catch(() => undefined);
-    const file = await realpath(thread.path).catch(() => undefined);
-    if (!profile || !file || !basename(file).toLowerCase().endsWith(`-${id.toLowerCase()}.jsonl`) ||
-        !basename(file).startsWith("rollout-")) return [];
-    for (const folder of ["sessions", "archived_sessions"]) {
-      const root = join(profile, folder);
-      if (await realpath(root).catch(() => undefined) !== root) continue;
-      const local = relative(root, file);
-      if (!local || isAbsolute(local) || local === ".." || local.startsWith(".." + sep)) continue;
-      const handle = await open(file, "r");
+    return await verifiedLog(rpc, launch, id);
+  } finally { await rpc.close(); }
+}
+
+async function verifiedLog(rpc: JsonRpcProcess, launch: Launch, id: string) {
+  const thread = record(record(await rpc.request("thread/read", { threadId: id, includeTurns: false }, 5000)).thread);
+  if (thread.id !== id || typeof thread.cwd !== "string" || !sameWorkspace(thread.cwd, launch.cwd) ||
+      typeof thread.path !== "string" || !isAbsolute(thread.path)) return [];
+  const home = resolve(launch.cwd, launchEnvironment(launch).CODEX_HOME || join(homedir(), ".codex"));
+  const profile = await realpath(home).catch(() => undefined);
+  const file = await realpath(thread.path).catch(() => undefined);
+  if (!profile || !file || !basename(file).toLowerCase().endsWith(`-${id.toLowerCase()}.jsonl`) ||
+      !basename(file).startsWith("rollout-")) return [];
+  for (const folder of ["sessions", "archived_sessions"]) {
+    const root = join(profile, folder);
+    if (await realpath(root).catch(() => undefined) !== root) continue;
+    const local = relative(root, file);
+    if (!local || isAbsolute(local) || local === ".." || local.startsWith(".." + sep)) continue;
+    const handle = await open(file, "r");
+    try {
+      const info = await handle.stat({ bigint: true });
+      if (!info.isFile()) return [];
+      const buffer = Buffer.alloc(256 * 1024);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      const newline = buffer.subarray(0, bytesRead).indexOf(10);
+      if (newline < 0) return [];
+      const header = record(JSON.parse(buffer.toString("utf8", 0, newline).replace(/^\uFEFF/u, "")));
+      const payload = record(header.payload);
+      if (header.type === "session_meta" && payload.id === id && typeof payload.cwd === "string" &&
+          sameWorkspace(payload.cwd, launch.cwd)) return [{ path: file, dev: info.dev, ino: info.ino, birthtimeNs: info.birthtimeNs }];
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    } finally { await handle.close(); }
+  }
+  return [];
+}
+
+export async function readCodexTokenHistory(launch: Launch, threads: Array<{ id: string; cwd: string }>, signal: AbortSignal) {
+  const rpc = new JsonRpcProcess(launch, false, signal);
+  const results = new Map<string, import("@agentboard2/protocol").TokenCounts>();
+  try {
+    await initializeCodex(rpc);
+    for (const { id, cwd } of threads) {
+      if (signal.aborted) break;
       try {
-        const info = await handle.stat({ bigint: true });
-        if (!info.isFile()) return [];
-        const buffer = Buffer.alloc(256 * 1024);
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-        const newline = buffer.subarray(0, bytesRead).indexOf(10);
-        if (newline < 0) return [];
-        const header = record(JSON.parse(buffer.toString("utf8", 0, newline).replace(/^\uFEFF/u, "")));
-        const payload = record(header.payload);
-        if (header.type === "session_meta" && payload.id === id && typeof payload.cwd === "string" &&
-            sameWorkspace(payload.cwd, launch.cwd)) return [{ path: file, dev: info.dev, ino: info.ino, birthtimeNs: info.birthtimeNs }];
-      } catch (error) {
-        if (!(error instanceof SyntaxError)) throw error;
-      } finally { await handle.close(); }
+        const [file] = await verifiedLog(rpc, { ...launch, cwd }, id);
+        if (!file) continue;
+        const handle = await open(file.path, "r");
+        try {
+          const stat = await handle.stat({ bigint: true });
+          if (stat.dev !== file.dev || stat.ino !== file.ino || stat.birthtimeNs !== file.birthtimeNs) continue;
+          // Only the latest cumulative report is needed. Never return transcript contents.
+          const buffer = Buffer.alloc(Math.min(Number(stat.size), 512 * 1024));
+          const { bytesRead } = await handle.read(buffer, 0, buffer.length, Number(stat.size) - buffer.length);
+          for (const line of buffer.toString("utf8", 0, bytesRead).split("\n").reverse()) {
+            if (!line.includes('"token_count"') || !line.includes('"total_token_usage"')) continue;
+            let event;
+            try { event = record(JSON.parse(line)); } catch { continue; }
+            const payload = record(event.payload);
+            if (event.type !== "event_msg" || payload.type !== "token_count") continue;
+            const { input_tokens: input, output_tokens: output, cached_input_tokens: cached, total_tokens: total } =
+              record(record(payload.info).total_token_usage);
+            if (typeof input !== "number" || typeof output !== "number" || typeof total !== "number") continue;
+            results.set(id, { input, output, total, cached: typeof cached === "number" ? cached : undefined });
+            break;
+          }
+        } finally { await handle.close(); }
+      } catch { /* Missing, moved or inaccessible rollouts remain unreported. */ }
     }
-    return [];
+    return results;
   } finally { await rpc.close(); }
 }
 
@@ -367,10 +408,10 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         ? { objective: goal.objective, status: String(goal.status ?? "active") } : null;
     }
     function setUsage(result: unknown) {
-      const limits = record(record(result).rateLimits);
-      const windows = [{ label: "主要限额", data: record(limits.primary) }, { label: "次要限额", data: record(limits.secondary) }];
-      controls.usage = windows.flatMap(({ label, data }) => typeof data.usedPercent === "number"
-        ? [{ label, usedPercent: data.usedPercent, resetsAt: typeof data.resetsAt === "number" ? data.resetsAt : undefined }] : []);
+      const { plan, windows } = codexPlan(result);
+      controls.usage = windows;
+      controls.usageAt = Date.now();
+      controls.plan = plan;
     }
     async function refreshControls() {
         await Promise.all([
@@ -600,11 +641,16 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
           if (method === "thread/tokenUsage/updated") {
             const tokens = record(params.tokenUsage);
             const { totalTokens: used, inputTokens: input, outputTokens: output, cachedInputTokens: cached } = record(tokens.total);
+            const last = record(tokens.last);
             if (typeof input === "number" && typeof output === "number" && typeof used === "number") {
-              hooks.tokens?.({ input, output, total: used, cached: typeof cached === "number" ? cached : undefined }, "session");
+              hooks.tokens?.({ input, output, total: used, cached: typeof cached === "number" ? cached : undefined }, "session",
+                typeof last.totalTokens === "number" && typeof last.inputTokens === "number" && typeof last.outputTokens === "number"
+                  ? { total: last.totalTokens, input: last.inputTokens, output: last.outputTokens,
+                      cached: typeof last.cachedInputTokens === "number" ? last.cachedInputTokens : undefined } : undefined);
             }
-            if (typeof used === "number" && typeof tokens.modelContextWindow === "number") {
-              controls.context = { used, total: tokens.modelContextWindow };
+            const context = last.totalTokens ?? used;
+            if (typeof context === "number" && typeof tokens.modelContextWindow === "number") {
+              controls.context = { used: context, total: tokens.modelContextWindow };
               hooks.controls?.(controls);
             }
           }

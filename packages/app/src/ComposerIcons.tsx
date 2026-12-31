@@ -51,6 +51,7 @@ const paths = {
   plus: "M12 5v14M5 12h14",
   close: "m6 6 12 12M18 6 6 18",
   sidebar: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M9 4v16",
+  usage: "M3 3v18h18 M8 16v-5 M13 16V5 M18 16V8",
   board: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M9 4v16 M15 4v16",
   addProject: "M3 19a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5l2 2h11a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3 M9 13h6 M12 10v6",
   minus: "M5 12h14",

@@ -11,7 +11,7 @@ test("only interactive RPCs can use the last two credits, in both directions", a
     "team.shared", "team.list", "team.library", "team.previewRole",
     "diagnostics.ping", "diagnostics.upload",
     "chat.browser", "chat.preview", "chat.linkPreview", "chat.githubReference", "chat.githubLinkPreview",
-    "relay.groups", "board.get", "provider.detect", "provider.models", "provider.accounts", "provider.antigravity.auth",
+    "relay.groups", "board.get", "provider.detect", "provider.usage", "provider.models", "provider.accounts", "provider.antigravity.auth",
     "project.files", "chat.terminal.history", "chat.file", "chat.image", "speech.setup", "speech.download",
     "speech.record.append", "speech.cleanup.settings", "speech.cleanup.run",
     "chat.workspace.entries", "chat.workspace.search", "chat.workspace.fileLinks", "chat.workspace.nativePath",

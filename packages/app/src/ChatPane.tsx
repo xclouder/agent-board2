@@ -1,3 +1,4 @@
+import { shortTokens, tokenDetail } from "./tokenUsage";
 import { historyError, olderHistorySummary, phoneHistoryPlaceholder, previousQuestion, withHistoryTimeout } from "./phoneHistory";
 import { appendPage, loadReplyExport, olderCursor, canPrepend as canPrependPage, prependPage, prependPages, visibleHistoryChanged, type HistoryCursor, type HistoryStep, type LoadedConversation } from "./chatPages";
 import * as Clipboard from "expo-clipboard";
@@ -2145,7 +2146,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           <Text numberOfLines={1} style={styles.phoneTitle}>{task.title}</Text>
         </View>
         <Text numberOfLines={1} style={styles.hint}>
-          {phoneNavigation.workspace}{!online ? " · 离线" : taskStage ? ` · ${taskStage}` : ""}
+          {task.tokens && shortTokens(task.tokens.total) + " Tokens · "}{phoneNavigation.workspace}{!online ? " · 离线" : taskStage ? ` · ${taskStage}` : ""}
         </Text>
       </Pressable>
       <View pointerEvents="none" style={{ flex: 1 }} />
@@ -2157,6 +2158,9 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         {phoneNavigation.unread && <View accessibilityLabel="未读消息" style={styles.phoneUnreadDot} />}
       </Pressable>
     </View> : desktopLayout ? <View style={styles.paneActions} testID="desktop-chat-pane-actions">
+      {task.tokens && <Pressable accessibilityRole="button" accessibilityLabel="查看 Token 用量" onPress={() => setMenu(true)}>
+        <Text style={styles.hint} numberOfLines={1}>{shortTokens(task.tokens.total)} Tokens</Text>
+      </Pressable>}
       <ComposerIconButton compact icon="search" label="查找消息" onPress={find ? closeDesktopFind : openDesktopFind} />
       {!railRows.length && <ComposerIconButton compact icon="queue" label="消息导航" onPress={() => setOutline(!outline)} />}
       <ComposerIconButton compact icon="more" label="会话菜单" onPress={() => setMenu(true)} />
@@ -2853,6 +2857,13 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     </Dialog>}
     {menu && <Dialog title="会话操作" close={() => setMenu(false)}>
       <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ gap: 6 }}>
+        {!blank && <View style={{ padding: 10, backgroundColor: palette.canvas, borderRadius: 8, gap: 5 }}>
+          <Text selectable style={styles.label}>Token 用量 · {task.tokens?.total.toLocaleString() ?? "未上报"}</Text>
+          {task.tokens && <Text selectable style={styles.hint}>{tokenDetail(task.tokens)}</Text>}
+          {task.controls?.usage?.map((w, i) => <Text style={styles.hint} key={i}>
+            {[provider?.name, task.controls?.plan, w.label].filter(Boolean).join(" · ")} 已用 {w.usedPercent}%
+          </Text>)}
+        </View>}
         {modern && !terminalChatShown && <>
           <Text style={styles.hint}>回复显示 · 本设备所有会话</Text>
           <ReplyDetailPicker dismiss={() => setMenu(false)} />

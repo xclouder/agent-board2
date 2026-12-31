@@ -2,6 +2,8 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { BackHandler, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View, useWindowDimensions, type PressableProps } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { internalTaskProjectId, type Project, type Task } from "@agentboard2/protocol";
+import { TokenDashboard } from "./TokenDashboard";
+import { shortTokens } from "./tokenUsage";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { chatDraftKey, readDraft } from "./chatDrafts";
 import { ComposerIcon } from "./ComposerIcons";
@@ -111,6 +113,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
     ?? fleet.machines.find(m => canManageTeams(m));
   const resolvedTeamKey = teamHost?.key ?? teamKey;
   const teamClient = teamHost?.status === "online" && canManageTeams(teamHost) ? fleet.connectedClient(resolvedTeamKey) : undefined;
+  const showUsage = panelKey === "usage";
   const showTeams = panelKey === "teams";
   const teamUI = fleet.machines.some(m => m.status === "online" && canManageTeams(m));
   const { width } = useWindowDimensions();
@@ -289,7 +292,7 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
     if (showProjects) return setShowProjects(false);
     if (currentProjectKey && historyBrowserOpen) return setHistoryBrowserOpen(false);
     const previous = history.back(({ scope, panelKey, tab }) => {
-      if (panelKey) return panelKey === "teams" ? teamUI : plugins.panels.some(panel => panel.key === panelKey);
+      if (panelKey) return panelKey === "teams" ? teamUI : panelKey === "usage" || plugins.panels.some(panel => panel.key === panelKey);
       if (!scope) return true;
       const machine = fleet.machines.find(item => item.key === scope.machine);
       if (!machine || !scope.project) return !!machine;
@@ -363,8 +366,12 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
         {compact && <SidebarAction icon="close" label="关闭侧边栏" onPress={() => setShowProjects(false)} />}
       </View>
       <Pressable accessibilityRole="button" onPress={() => changeScope()}
-        style={[styles.navItem, !scope && !selectedPanel && !showTeams && styles.navCurrent]}>
+        style={[styles.navItem, !scope && !selectedPanel && !showTeams && !showUsage && styles.navCurrent]}>
         <ComposerIcon name="board" color="#b7b2ff" /><Text style={styles.navText}>全局看板</Text>
+      </Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Token 看板" accessibilityState={{ selected: showUsage }}
+        onPress={() => { changeScope(); setPanelKey("usage"); }} style={[styles.navItem, showUsage && styles.navCurrent]}>
+        <ComposerIcon name="usage" color="#b7b2ff" /><Text style={styles.navText}>Token 看板</Text>
       </Pressable>
       {!!plugins.panels.length && <ScrollView style={{ maxHeight: "25%", flexGrow: 0 }}>
         {plugins.panels.map(panel => <Pressable key={panel.key} accessibilityRole="button"
@@ -382,7 +389,23 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
           <SidebarAction icon="plus" label="管理账号主机" onPress={openAccount} />
         </View>
       </View>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 6, paddingBottom: 12 }}>
+      {Platform.OS === "web" && <style>{`
+        @media (forced-colors: none) {
+          #project-list { --thumb: ${palette.darkMuted}80; }
+          #project-list:is(:hover, :focus-within) { --thumb: ${palette.darkMuted}b3; }
+          #project-list::-webkit-scrollbar { width: 10px; background: transparent; }
+          #project-list::-webkit-scrollbar-thumb {
+            background: var(--thumb) content-box;
+            border: 2px solid transparent;
+            border-radius: 10px;
+          }
+          #project-list::-webkit-scrollbar-thumb:hover { background-color: ${palette.darkMuted}; }
+          @supports not selector(::-webkit-scrollbar) {
+            #project-list { scrollbar-width: thin; scrollbar-color: var(--thumb) transparent; }
+          }
+        }
+      `}</style>}
+      <ScrollView nativeID="project-list" style={{ flex: 1 }} contentContainerStyle={{ gap: 6, paddingBottom: 12 }}>
         {taskIndex.map(({machine, counts}) => <View key={machine.key}>
           <Pressable accessibilityRole="button" accessibilityLabel={`机器 ${machine.name}`}
             style={[styles.navItem, scope?.machine === machine.key && !scope.project && styles.navCurrent]}
@@ -435,9 +458,9 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
           <ComposerIcon name="sidebar" size={21} color={palette.ink} />
         </Pressable>}
         <Text numberOfLines={1} style={styles.breadcrumb}>
-          {[compact ? "AgentBoard2" : "工作台", showTeams ? "团队协作" : scopedMachine?.name, showTeams ? undefined : scopedProject?.name].filter(Boolean).join(" / ")}
+          {[compact ? "AgentBoard2" : "工作台", showUsage ? "Token 看板" : showTeams ? "团队协作" : scopedMachine?.name, showTeams ? undefined : scopedProject?.name].filter(Boolean).join(" / ")}
         </Text>
-        {compact && showTeams && <Button kind="ghost" onPress={() => setPanelKey(undefined)}>返回看板</Button>}
+        {compact && (showTeams || showUsage) && <Button kind="ghost" onPress={() => setPanelKey(undefined)}>返回看板</Button>}
         {Platform.OS === "android" && <Pressable accessibilityRole="button" accessibilityLabel="快速问答"
           onPress={openAsk} style={styles.drawerToggle}>
           <ComposerIcon name="question" size={22} color={palette.ink} />
@@ -471,7 +494,8 @@ function WorkspaceBoard({fleet,accountServer,setAccountServer}:{
       {teamClient && teamHost?.snapshot && showTeams && <TeamPanel key={JSON.stringify([resolvedTeamKey,teamTarget])}
         generation={JSON.stringify(fleet.account.directory?.organizations.map(o=>[o.id,o.revision]))} target={teamTarget} client={teamClient} snapshot={teamHost.snapshot}
         open={task => task.stage === "todo" ? setSelection({ machine: resolvedTeamKey, task: task.id }) : openChat(resolvedTeamKey, task)} />}
-      {!currentProjectKey && !selectedPanel && !showTeams && <>
+      {showUsage && !settings && <TokenDashboard fleet={fleet} compact={compact} open={openChat} />}
+      {!currentProjectKey && !selectedPanel && !showTeams && !showUsage && <>
       <View style={[styles.boardHeader, compact && styles.compactBoardHeader]}>
         <View style={{ flex: 1 }}>
           <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, compact && styles.compactTitle]}>
@@ -694,7 +718,7 @@ function TaskCard({ item: { task, machine, project }, dense, open, act, finish }
       <View style={{height:5,borderRadius:4,backgroundColor:palette.edge,overflow:"hidden"}}>
         <View style={{height:5,width:`${100*done/Math.max(1,total)}%`,backgroundColor:done===total?"#168259":palette.accent}}/>
       </View>
-      <View style={styles.cardFooter}><Text style={styles.cardScope}>{done}/{total} 已交付</Text>
+      <View style={styles.cardFooter}><Text style={styles.cardScope}>{done}/{total} 已交付{task.tokens && " · " + shortTokens(task.tokens.total) + " Tokens"}</Text>
         <Text style={styles.providerTag}>查看团队 ›</Text></View>
       {!!issue && <Text style={styles.cardAttention}>{issue}</Text>}
     </Pressable>;
@@ -727,7 +751,7 @@ function TaskCard({ item: { task, machine, project }, dense, open, act, finish }
     <Text style={styles.cardDescription} numberOfLines={2}>{description}</Text>
     {!!task.draftAttachmentCount && <Text style={styles.cardScope}>{task.draftAttachmentCount} 个附件</Text>}
     <View style={styles.cardFooter}>
-      {provider ? <Text style={styles.providerTag}>{provider.name}</Text> : <View />}
+      {provider ? <Text style={styles.providerTag}>{provider.name}{task.tokens && " · " + shortTokens(task.tokens.total) + " Tokens"}</Text> : <View />}
       <Text style={styles.cardDate}>{date.format(new Date(task.updatedAt))}</Text>
     </View>
     {(task.permission || task.error) && <Text style={styles.cardAttention}>{task.permission ? "等待权限" : "执行遇到问题"}</Text>}

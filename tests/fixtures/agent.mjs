@@ -134,6 +134,13 @@ function reply(prompt) {
   const middle = Math.floor(result.length / 2);
   const chunks = [result.slice(0, middle), result.slice(middle)];
   if (codex) {
+    if (prompt.startsWith("Metered")) {
+      const n = prompt.includes("second") ? 2 : 1;
+      const last = { totalTokens: 1234, inputTokens: 1100, outputTokens: 134, cachedInputTokens: 600 };
+      const total = Object.fromEntries(Object.entries(last).map(([k, v]) => [k, v * n]));
+      for (let i = 0; i < 2; i++) notify("thread/tokenUsage/updated", { threadId: sessionId, turnId,
+        tokenUsage: { total, last, modelContextWindow: 128000 } });
+    }
     if (prompt.startsWith("团队目标：")) {
       notify("thread/tokenUsage/updated", { threadId: sessionId, turnId,
         tokenUsage: { total: { totalTokens: 1200, inputTokens: 1000, outputTokens: 200, cachedInputTokens: 800 } } });
@@ -145,7 +152,8 @@ function reply(prompt) {
     for (const text of chunks) notify("session/update", {
       sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
     });
-    respond(turn, { stopReason: "end_turn" });
+    respond(turn, { stopReason: "end_turn", usage: prompt.startsWith("Metered")
+      ? { inputTokens: 200, outputTokens: 40, cachedReadTokens: 100 } : undefined });
   }
 }
 
@@ -285,7 +293,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       respond(id, { turnId: params.expectedTurnId });
       break;
     case "account/rateLimits/read":
-      respond(id, { rateLimits: { primary: { usedPercent: 17 } } });
+      respond(id, { rateLimits: { planType: "pro", primary: { windowDurationMins: 300, usedPercent: 17 },
+        secondary: { windowDurationMins: 10080, usedPercent: 85, resetsAt: 2000000000 } } });
       break;
     case "model/list": {
       const catalog = { data: [{ model: "fixture-model", displayName: "Fixture model", isDefault: true,

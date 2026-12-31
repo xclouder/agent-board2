@@ -118,6 +118,8 @@ export class Teams {
       const nodes = t.members.filter(n => !n.removed);
       const rows = nodes.map(n => this.entry(n));
       const tasks = rows.flatMap(r => r ? [r.task] : []);
+      const ids = new Set([t.captainTaskId, ...t.members.flatMap(m => [m.taskId, ...(m.attempts ?? []).map(a => a.taskId)])]);
+      const tokens = totals(this.store.state.tasks.flatMap(({ task }) => ids.has(task.id) && task.tokens ? [task.tokens] : []));
       const done = nodes.filter(n => this.result(n)).length;
       const last = tasks.find(task => task.id === nodes.at(-1)?.taskId);
       const issue = t.status === "completed" ? undefined : t.staged ? "待批准" : t.status === "paused" ? "调度已暂停" :
@@ -129,7 +131,7 @@ export class Teams {
       const stage = t.staged ? "todo" : t.status === "completed" ? "done" : last?.stage === "review" ? "review" : "running";
       return [{ id:t.todoId ?? "objective-" + t.id, teamId:t.id, projectId:t.projectId, cwd:"",
         title:t.taskTitle || t.goal, description:t.goal, createdAt, updatedAt, stage, active:stage === "running" && !issue,
-        teamMain:{ label:t.rosterId ? t.name || "常驻团队" : t.name ? "临时团队 · " + t.name : "临时团队",
+        tokens, teamMain:{ label:t.rosterId ? t.name || "常驻团队" : t.name ? "临时团队 · " + t.name : "临时团队",
           done, total:nodes.length, issue } }];
     });
   }

@@ -28,6 +28,7 @@ export interface StoredTask {
   messageOffset?: number;
   pendingRewind?: { target: string; originalTail: string; retainedTail: string | null };
   rewindReceipts?: Array<{ requestId: string; messageId: string }>;
+  tokenCheckpoint?: { sessionId: string; counts: import("@agentboard2/protocol").TokenCounts };
   sessionId?: string;
   sessionFromHistory?: true;
   sessionTransport?: "cursor-cli";
