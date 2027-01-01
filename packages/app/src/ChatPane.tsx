@@ -1,3 +1,7 @@
+import { Slot } from "./client/Slot";
+import { useLayout } from "./client/LayoutContext";
+import type { Composer } from "./client/slots";
+import { useFeature } from "./client/context";
 import { shortTokens, tokenDetail } from "./tokenUsage";
 import { historyError, olderHistorySummary, phoneHistoryPlaceholder, previousQuestion, withHistoryTimeout } from "./phoneHistory";
 import { appendPage, loadReplyExport, olderCursor, canPrepend as canPrependPage, prependPage, prependPages, visibleHistoryChanged, type HistoryCursor, type HistoryStep, type LoadedConversation } from "./chatPages";
@@ -9,75 +13,48 @@ import { useContext, useCallback, useEffect, useEffectEvent, useId, useLayoutEff
 import { ActivityIndicator, FlatList, Keyboard, PanResponder, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, View, type NativeScrollEvent } from "react-native";
 import type { ChatAttachment, ConversationPage, GitHubLinkRepository, Message, ProviderApproval, QueuedMessage, Results, Task } from "@agentboard2/protocol";
 import { acceptedChatPlan, chatOutlineEntries, chatPartId, isChatClearCommand, isChatPlanDocument, isCodexCompactionCommand, isRunningChatPlanDocument, type ChatPlan, type ChatOutlineEntry } from "@agentboard2/protocol";
-import { AndroidChatActions, AndroidChatSheet } from "./AndroidChatSheet";
-import { ChatDraftImageThumbnail } from "./AndroidChatImageViewer";
-import { AndroidDictationButton, AndroidDictationMeter, useAndroidDictation } from "./AndroidDictation";
-import { DictationSetup } from "./DictationSetup";
-import { DesktopDictationButton, DesktopDictationStatus, useDesktopDictation } from "./DesktopDictation";
-import { AttachmentPreview, ChatMessage } from "./ChatTranscript";
-import { DesktopChatTranscriptState, type DesktopChatTranscriptPlaceholder } from "./DesktopChatTranscriptState";
-import { ChatPlanDock, ChatWorkerDock, ChatWorkerSheet, useChatWorkers } from "./ChatWorkDock";
+import { type DesktopChatTranscriptPlaceholder } from "./DesktopChatTranscriptState";
 import { desktopChatFollowDistance, desktopChatJumpDistance, distanceFromChatTail, gestureReachesChatTranscript,
   readerReachedChatTail, type DesktopChatScrollPosition } from "./desktopChatScroll";
-import { ChatTurnDiffCard } from "./ChatTurnDiffCard";
-import { HistoryHandoff } from "./ChatHistoryActions";
 import type { ResumeHistoryRequest } from "./ChatResumeHistory";
 import { useChatReducedMotion } from "./useChatReplyStream";
 import { captureChatReadingAnchor, restoreChatReadingAnchor, useDesktopChatWidthAnchor, type ChatRowAnchor } from "./useDesktopChatWidthAnchor";
 import { chatBookmarkMessage, desktopChatBookmark, desktopChatBookmarkIndex, forgetDesktopChatBookmark, rememberDesktopChatBookmark, useChatDisclosures, useChatFindBar,
   type DesktopChatBookmark } from "./desktopChatViewMemory";
 import { useDesktopChatUnread } from "./useDesktopChatUnread";
-import { ReplyDetailPicker } from "./ReplyDetailPicker";
 import { chatTextSizes, setChatTextSize, useChatTextSize, useReplyDetail, setChatDiffVisible, useChatDiffVisible,
   useChatMarkNewMessages, useChatScrollOnSend, useChatWorkspaceVisible } from "./chatDisplayPreferences";
-import { ChatTextSizePicker } from "./ChatLayoutChoices";
-import { DesktopChatWorkspaceFooter, type DesktopChatWorkspaceTarget } from "./DesktopChatWorkspaceFooter";
-import { DesktopChatAntigravityAuth } from "./DesktopChatAntigravityAuth";
+import { type DesktopChatWorkspaceTarget } from "./DesktopChatWorkspaceFooter";
 import { chatWidths, setChatWidth, useChatWidth } from "./chatWidthPreference";
 import { setAgentForms, useAgentForms } from "./agentFormPreference";
 import { buildChatTurnDiff, chatDiffPatch, type ChatTurnDiff } from "./chatTurnDiff";
 import { browserAttachments, chatDraftKey, chooseAttachments, choosePhotos, emptyDraft, queueRecoveryKey, readDraft, restoreDetachedQueueEdit, stageQueueRecovery, writeDraft,
   type DetachedQueueEdit, type Draft, type PendingRewind, type RecoveredQueueDraft, type StoredDraft } from "./chatDrafts";
 import { approvalIcons, ComposerIcon, ComposerIconButton, iconTarget, ProviderIcon } from "./ComposerIcons";
-import { ComposerPopover } from "./ComposerPopover";
-import { ResumeMenu, ResumeMenuRow } from "./ResumeHistoryControls";
-import { DesktopChatImageGallery, DesktopSingleChatImage } from "./DesktopChatImageGallery";
-import { DesktopChatPrompt } from "./DesktopChatPrompt";
-import { DesktopChatMessageRail } from "./DesktopChatMessageRail";
-import { DesktopChatPlan } from "./DesktopChatPlan";
-import { DesktopChatFilePatch } from "./DesktopChatFilePatch";
 import { toolOutcome } from "./desktopChatToolActivity";
-import { DesktopChatToolRun } from "./DesktopChatToolRun";
 import { useDesktopChatFind } from "./desktopChatFind";
 import { appendChatQuote, DesktopChatSelectionQuote, type ChatSelectionActions } from "./desktopChatSelection";
 import { copyChatContextText, DesktopChatContextMenu, type ChatContextAction, type NativeChatFileAction, type OpenChatBrowser, type RemoteChatFileAction } from "./DesktopChatContextMenu";
 import { chatFileRequestPath, chatReadPath, chatWorkspaceFilePath, isHtmlReport, isMarkdownFile, type ChatFileTarget } from "./desktopChatFileLink";
-import { AndroidFileTransfer, exportAndroidReply } from "./AndroidFileTransfer";
-import { HtmlReportPreview } from "./HtmlReportPreview";
+import { exportAndroidReply } from "./AndroidFileTransfer";
 import { desktopBridge, type ReplyExportFormat } from "./connectionStorage";
 import { downloadChatWorkspaceFile } from "./downloadChatWorkspaceFile";
-import { DesktopChatToast } from "./DesktopChatToast";
 import { createChatFileLookup } from "./desktopChatFileLookup";
 import { copyChatText, reserveClipboardWrite } from "./chatWorkspaceClipboard";
 import { attachedChatImage, chatMessageImages, type ChatGalleryImage } from "./chatImageEntries";
-import { ChatMediaContext, ChatMediaPreview, ChatThumbnailContext } from "./ChatMediaPreview";
+import { ChatMediaContext, ChatThumbnailContext } from "./ChatMediaPreview";
 import { chatMedia, type ChatMedia } from "./chatMedia";
 import { copyMarkdownMathSelection } from "./chatMathSelection";
 import { insertDictationText, type DictationAnchor } from "./dictationText";
-import { ModelPicker } from "./ModelPicker";
 import { AndroidWorkingSpinner, ChatWorkingLine, MobileChatTurnStatus } from "./MobileChatTurnStatus";
 import { chatRowMessages, findMobileChatRow, isChatTurn, isDesktopChatWorkRun, isRunningChatTool, markMobileFork, mobileChatRows, runningChatCommands,
   restoreRewoundDraft, rewindMessageIds, chatRowFindOrder, type DesktopChatWorkRun, type MobileChatMessage, type MobileChatRow } from "./mobileChatTurns";
-import { PromptField, type PromptFieldHandle } from "./PromptField";
+import { type PromptFieldHandle } from "./PromptField";
 import { Button, canFinishTask, Dialog, ErrorText, Field, palette, Pending, stageStyle, taskDisplayStage } from "./ui";
 import type { Machine, useFleet } from "./useFleet";
-import { AndroidChatQueue } from "./AndroidChatQueue";
-import { DesktopChatQueue, type DesktopChatQueueHandle } from "./DesktopChatQueue";
+import { type DesktopChatQueueHandle } from "./DesktopChatQueue";
 import { appendRecoveredQueueDraft, queuedDraftKey } from "./queuedChatDraft";
 import type { QueueEditorMove } from "./useQueuedChatEditor";
-import { AndroidChatPrompt, AndroidWorkerForm } from "./AndroidChatPrompt";
-import { AgentDashboard } from "./AgentDashboard";
-import { ReplyModePicker } from "./ReplyModePicker";
 
 function requestId() {
   return Array.from(getRandomValues(new Uint8Array(16)), (part) => part.toString(16).padStart(2, "0")).join("");
@@ -111,6 +88,16 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   openBrowser?: OpenChatBrowser;
   openPortPreview?(url: string): void;
 }) {
+  const { AndroidDictationButton, AndroidDictationMeter, useAndroidDictation, DictationSetup, DesktopDictationButton, DesktopDictationStatus, useDesktopDictation } = useFeature("dictation");
+  const { AndroidChatSheet, AndroidChatActions, DesktopChatWorkspaceFooter, DesktopChatToast } = useFeature("chat-layout");
+  const { AndroidFileTransfer, HtmlReportPreview } = useFeature("workspace-files");
+  const { HistoryHandoff, ResumeMenu, ResumeMenuRow } = useFeature("history");
+  const { ChatMessage, AttachmentPreview, DesktopChatTranscriptState, ChatTurnDiffCard, DesktopChatMessageRail, DesktopChatPlan, DesktopChatFilePatch, DesktopChatToolRun } = useFeature("transcript");
+  const { ChatDraftImageThumbnail, DesktopChatImageGallery, DesktopSingleChatImage, ChatMediaPreview } = useFeature("media");
+  const { ChatPlanDock, ChatWorkerDock, ChatWorkerSheet, useChatWorkers, AndroidWorkerForm } = useFeature("chat-workers");
+  const { DesktopChatPrompt, AndroidChatPrompt, PromptField, ComposerPopover, ModelPicker, ReplyModePicker, ReplyDetailPicker, ChatTextSizePicker, DesktopChatAntigravityAuth } = useFeature("composer");
+  const { AndroidChatQueue, DesktopChatQueue } = useFeature("queue");
+  const { config: presentation } = useLayout();
   const navigateTeam = useContext(TeamNavigation);
   const key = `${machine.key}/${latest.id}`;
   const paneId = "agentboard2-chat-pane-" + useId();
@@ -2056,7 +2043,9 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     const searchQuery = insideToolRun && searchMatch ? query.trim() : undefined;
     const disclosure = `tool:${entry.id}`;
     const temporaryOpen = desktopFind.revealId === findId && !desktopFind.collapsedDetails?.has(disclosure);
-    const message = entry.ui && agentForms ? <AgentDashboard surface={entry.ui} /> :
+    const subject = { entry, task, machine, quote, agentForms };
+    const message = <Slot name="message.wrap" value={subject}>
+    <Slot name="message.content" value={subject}>
     <ChatMessage entry={entry} highlighted={highlight === entry.id} searchMatch={searchMatch} searchQuery={searchQuery}
     revealSearchMatch={temporaryOpen} findFileEdits={findFileEdits} findRenderedDetails={proseOnlyFind}
     insideToolRun={insideToolRun}
@@ -2084,7 +2073,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       const diff = buildChatTurnDiff([entry], task.cwd, false);
       return diff && <ChatTurnDiffCard diff={diff} cwd={task.cwd} expansion={inlineDiffExpansion} openFile={openFile} reveal />;
     }}
-    phoneLayout={phoneLayout} desktopTranscript={!phoneLayout && !terminalChatShown} fontSize={textSize} reducedMotion={reducedMotion}
+    phoneLayout={phoneLayout} desktopTranscript={!phoneLayout && !terminalChatShown} fontSize={Math.max(11, textSize + presentation.font - 14)} reducedMotion={reducedMotion}
     alignDesktopRow={desktopLayout && modern && !terminalChatShown ? alignTranscriptMessage : undefined}
     desktopResponseFooter={entry.desktopResponseFooter}
     exportReply={(entry.exportContent || entry.exportNeedsHistory) && (phoneLayout || desktopBridge?.exportReply)
@@ -2107,7 +2096,11 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
       if (pendingRewind.current || pendingRewindMessage) openRewindRecovery();
       else setRewind({ entry: { id: entry.id, text: entry.text, attachments: entry.attachments }, epoch: conversation?.epoch,
         total: conversation?.total, id: requestId() });
-    } : undefined} />;
+    } : undefined} />
+    </Slot>
+    <Slot name="message.footer" value={subject} />
+    <Slot name="message.actions" value={subject} />
+    </Slot>;
     return <>{Platform.OS === "web" && !phoneLayout
       ? <div data-chat-find-message={findId} data-chat-find-index={findIndexes.get(messageId)}
         data-chat-find-source={findId === messageId ? undefined : messageId} style={{ display: "contents" }}>{message}</div>
@@ -2126,6 +2119,23 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         onReadHistory={() => { follow.current = false; }} renderEntry={renderMessage} />
       {renderTurnDiff(run.turnDiff)}
     </>;
+  };
+  const composer: Composer = {
+    machine, task, disabled: !loaded || busy || !!recording,
+    insert(text) {
+      const current = latestDraft.current;
+      const next = { ...current, text: current.text + (current.text && !current.text.endsWith("\n") ? "\n" : "") + text + "\n" };
+      latestDraft.current = next;
+      setDraft(next);
+      setCaret(next.text.length);
+      setRecall(undefined);
+      requestAnimationFrame(() => prompt.current?.focus(next.text.length));
+    },
+  };
+  const changeText = (text: string) => {
+    unread.dismiss();
+    setDraft(current => ({ ...current, text }));
+    setRecall(undefined);
   };
   const taskStage = task.kind === "chat" ? undefined : stageStyle[taskDisplayStage(task)].title;
   const addAttachment = <ComposerIconButton icon="plus" phone={phoneLayout} hoverTip label={phoneLayout ? "添加到消息" : "添加附件"}
@@ -2653,11 +2663,13 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
         {collapsedComposer && addAttachment}
         {/* Keep the same native editor under the first tap as the toolbar moves below it. */}
         {!recording && <View style={collapsedComposer && styles.compactPromptField}>
+          <Slot name="composer.input" value={{ ...composer, text: draft.text, change: changeText, submit: () => send() }}>
           <PromptField ref={prompt} phoneLayout={phoneLayout} compact={collapsedComposer} focusChanged={setPromptFocused}
             label={task.stage === "review" ? "审核反馈" : "继续对话"} value={draft.text}
-            change={(text) => { unread.dismiss(); setDraft((current) => ({ ...current, text })); setRecall(undefined); }}
+            change={changeText}
             caret={setCaret} selectionChanged={(start, end) => { inputSelection.current = { start, end, text: draft.text }; }}
             keys={keys} receive={(files) => void act(async () => append(await browserAttachments(files)))} />
+          </Slot>
         </View>}
         {recording && <Text numberOfLines={3} style={[styles.phonePlaceholderText, styles.dictationPreview,
           (dictation.preview || draft.text) && { color: palette.ink }]}>{dictation.preview || draft.text || "随心输入"}</Text>}
@@ -2667,7 +2679,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
             <AndroidDictationMeter phase={dictation.phase} level={dictation.level} seconds={dictation.seconds}
               hostName={hostDictation ? machine.name : undefined} />
           </> : <>
-          {!collapsedComposer && addAttachment}
+          {!collapsedComposer && <Slot name="composer.toolbar" value={{ ...composer, attachment: addAttachment }} />}
           {visible && !phoneLayout && !collapsedComposer && modern && <ComposerPopover label="访问权限" width={212} height={244} align="start" triggerStyle={iconTarget}
             hoverTip={`访问权限 · ${approvalLabels[currentApproval]}`}
             trigger={<ComposerIcon name={approvalIcons[currentApproval]} />} disabled={!online || busy || task.active}>
@@ -2725,6 +2737,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
           {phoneLayout && <AndroidDictationButton key="dictation" phase={dictation.phase} disabled={!loaded || busy || queueVoice}
             start={() => { dictationAnchor.current = promptFocused ? inputSelection.current : undefined; void dictation.start(); }} stop={dictation.stop} />}
           {visible && desktopLayout && desktopVoiceClient && <DesktopDictationButton dictation={desktopDictation} />}
+          {!recording && !collapsedComposer && <Slot name="composer.actions" value={composer} />}
           {!recording && !phoneLayout && task.active && hasDraft && <ComposerIconButton icon="stop" label="停止" danger disabled={!online || busy || task.turnStopping} onPress={stop} />}
           {!recording && (task.active && !hasDraft && !desktopRecording
             ? <ComposerIconButton icon={phoneLayout ? "stopFilled" : "stop"} phone={phoneLayout} label="停止" danger disabled={!online || busy || task.turnStopping} onPress={stop} />
@@ -2735,13 +2748,15 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
               onPress={() => send()} onLongPress={canChooseFollowUp ? () => setFollowUp({ turn: task.activeChatTurn }) : undefined} />)}
         </View>
       </View>}
-      {visible && desktopWorkspace && workspaceVisible && !terminal && canReply && <DesktopChatWorkspaceFooter
+      <Slot name="workspace.statusBar" value={{ task, machine, footer:
+        visible && desktopWorkspace && workspaceVisible && !terminal && canReply && <DesktopChatWorkspaceFooter
         task={task} machineKey={machine.key} host={machine.name} workspace={desktopWorkspace}
         client={online ? fleet.connectedClient(machine.key) : undefined} details={Boolean(machine.snapshot?.capabilities?.workspaceComposer)}
         legacyIdentity={Boolean(machine.snapshot?.capabilities?.workspaceGitActions)}
         branchSwitch={Boolean(machine.snapshot?.capabilities?.workspaceBranchSwitch)}
         account={task.providerId === "antigravity" && machine.snapshot?.capabilities?.workspaceComposer
-          ? <DesktopChatAntigravityAuth client={online ? fleet.connectedClient(machine.key) : undefined} /> : undefined} />}
+          ? <DesktopChatAntigravityAuth client={online ? fleet.connectedClient(machine.key) : undefined} /> : undefined} />
+      }} />
       {!terminal && canManageTeams(machine) && task.teamId && navigateTeam &&
         <Button kind="ghost" onPress={() => navigateTeam({ machineKey:machine.key, id: task.teamId })}>查看团队</Button>}
       {canFinishTask(task, reviewActions) && !recording && !desktopRecording &&

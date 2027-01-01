@@ -13,7 +13,9 @@ const interval = 5 * 60_000;
 const previewLifetime = 24 * 60 * 60_000;
 
 function previewKey(p: PanelPlugin) {
-  return createHash("sha256").update(JSON.stringify([p.path, p.manifest?.version, p.values])).digest("hex");
+  const parts = [p.path, p.manifest?.version, p.values];
+  if (p.hostRevision) parts.push(p.hostRevision);
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
 
 function file(root: string, entry: string) {
@@ -29,25 +31,47 @@ function file(root: string, entry: string) {
 function manifest(path: string) {
   const value = panelManifest.parse(JSON.parse(readFileSync(file(path, "agentboard-plugin.json"), "utf8").replace(/^\uFEFF/, "")));
   if (value.main) file(path, value.main);
-  for (const panel of value.contributes.panels) file(path, panel.entry);
+  if (value.cordis?.host) file(path, value.cordis.host);
+  for (const entry of value.cordis?.watch ?? []) file(path, entry);
+  for (const panel of value.contributes.panels) {
+    if (panel.entry) file(path, panel.entry);
+    if (panel.client) file(path, panel.client);
+  }
   return value;
 }
 
 // A worker bounds the impact of a slow plugin. Enabled Node modules are trusted local code.
-const bootstrap = `
-  const { parentPort, workerData } = require("node:worker_threads");
-  import(workerData.url).then(mod => mod.refresh(workerData.context))
-    .then(value => parentPort.postMessage(value))
-    .catch(error => { throw new Error(error?.message || "插件执行失败"); });
-`;
+const bundled = typeof __filename === "string" && __filename.endsWith(".cjs");
+const workerPath = join(import.meta.dirname, bundled ? "panel-worker.cjs" : "panel-worker.js");
 
 export class PanelPlugins {
   private readonly config: string;
   private registrations: Registration[] = [];
   private configError?: Error;
-  private cache = new Map<string, Refresh>();
-  private running = new Map<string, { worker: Worker; result: Promise<Refresh> }>();
+  private cache = new Map<string, { value: Refresh; revision?: string }>();
+  private running = new Map<string, { worker: Worker; result: Promise<Refresh>; revision?: string }>();
   private timer?: NodeJS.Timeout;
+  private digests = new Map<string, { stamp: string; digest: string }>();
+
+  // A connected desktop checks revisions regularly. Only read the contents of
+  // changed modules, including files replaced by an editor's atomic rename.
+  private revision(path: string, entries: string[], inputs?: unknown) {
+    const hash = createHash("sha256");
+    if (inputs) hash.update(JSON.stringify(inputs));
+    for (const entry of entries) {
+      const target = file(path, entry);
+      const stat = statSync(target, { bigint: true });
+      const stamp = [stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join("/");
+      let known = this.digests.get(target);
+      if (!known || known.stamp !== stamp) {
+        known = { stamp, digest: createHash("sha256").update(readFileSync(target)).digest("hex") };
+        if (this.digests.size >= 1024) this.digests.clear();
+        this.digests.set(target, known);
+      }
+      hash.update(JSON.stringify([entry, known.digest]));
+    }
+    return hash.digest("hex");
+  }
 
   constructor(home: string, private board: Board) {
     this.config = join(home, "panel-plugins.json");
@@ -103,7 +127,14 @@ export class PanelPlugins {
         const info = manifest(p.path);
         if (info.id !== p.id) throw new Error("插件 ID 已改变，请重新添加");
         const values = Object.fromEntries(info.contributes.settings.map(s => [s.key, p.values[s.key] ?? s.default ?? ""]));
-        return { ...p, manifest: info, values };
+        const clients = info.contributes.panels.filter(panel => panel.client);
+        const clientRevisions = p.enabled && clients.length ? Object.fromEntries(clients.map(panel =>
+          [panel.id, this.revision(p.path, [panel.client!])])) : undefined;
+        // Updating a sidebar label or adding a UI entry must not restart a sync.
+        const hostRevision = p.enabled && info.cordis?.host
+          ? this.revision(p.path, [info.cordis.host, ...info.cordis.watch],
+            [info.version, info.tasks, info.cachePreview, info.contributes.settings]) : undefined;
+        return { ...p, manifest: info, values, hostRevision, clientRevisions };
       } catch (e) {
         return { ...p, error: String(e).slice(0, 500) };
       }
@@ -150,43 +181,48 @@ export class PanelPlugins {
     return this.save(id, this.registrations.filter(p => p.id !== id));
   }
 
-  panel({ id, panel }: Params<"plugin.panel">) {
+  panel({ id, panel, cordis }: Params<"plugin.panel">) {
     const p = this.active(id);
-    const entry = p.manifest.contributes.panels.find(item => item.id === panel)?.entry;
+    const target = p.manifest.contributes.panels.find(item => item.id === panel);
+    const entry = cordis ? target?.client : target?.entry;
     if (!entry) throw new Error("面板不存在");
     return readFileSync(file(p.path, entry), "utf8");
   }
 
   async refresh({ id, force, preferCached }: Params<"plugin.refresh">): Promise<Refresh> {
-    const cached = this.cache.get(id);
+    const p = this.active(id);
+    const entry = p.manifest.cordis?.host ?? p.manifest.main;
+    const record = this.cache.get(id);
+    const cached = record?.revision === p.hostRevision ? record?.value : undefined;
     const age = cached ? Date.now() - Date.parse(cached.syncedAt) : Infinity;
     if (cached && !force && age >= 0 && age < interval) return cached;
-    const p = this.active(id);
-    if (!p.manifest.main) return { items: [], syncedAt: new Date().toISOString(), data: p.values };
+    if (!entry) return { items: [], syncedAt: new Date().toISOString(), data: p.values };
     if (preferCached && !force && p.manifest.cachePreview) {
       if (cached && age >= 0 && age < previewLifetime) return { ...cached, stale: true };
       const preview = this.readPreview(p);
       if (preview) return preview;
     }
     const pending = this.running.get(id);
-    if (pending) return pending.result;
+    if (pending && pending.revision === p.hostRevision) return pending.result;
+    if (pending) this.invalidate(id);
     const linkedKeys = this.board.snapshot().tasks.flatMap(t => t.source?.pluginId === id ? [t.source.key] : []);
-    const worker = new Worker(bootstrap, {
-      eval: true, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 128 },
-      workerData: { url: pathToFileURL(file(p.path, p.manifest.main)).href, context: { settings: p.values, linkedKeys } },
+    const worker = new Worker(workerPath, {
+      execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 128 },
+      workerData: { url: pathToFileURL(file(p.path, entry)).href, cordis: !!p.manifest.cordis?.host,
+        context: { settings: p.values, linkedKeys } },
     });
     const result = new Promise<unknown>((done, fail) => {
       worker.once("message", done);
       worker.once("error", fail);
       worker.once("exit", () => fail(new Error("插件运行中断")));
     }).then(raw => {
-      if (this.running.get(id)?.worker !== worker) throw new Error("插件配置已变化");
+      if (this.running.get(id)?.worker !== worker || (p.hostRevision && this.active(id).hostRevision !== p.hostRevision)) throw new Error("插件配置已变化");
       const content = pluginContent.parse(raw);
       if (JSON.stringify(content).length > 4_000_000) throw new Error("插件结果过大，请缩小查询范围");
       if (new Set(content.items.map(i => i.key)).size !== content.items.length) throw new Error("插件返回了重复条目");
       if (p.manifest.tasks) this.board.syncPluginItems(id, content.items);
       const value = { ...content, syncedAt: new Date().toISOString() };
-      this.cache.set(id, value);
+      this.cache.set(id, { value, revision: p.hostRevision });
       if (p.manifest.cachePreview) {
         const items = content.items.map(item => ({ ...item, description: item.label }));
         try {
@@ -200,8 +236,20 @@ export class PanelPlugins {
       void worker.terminate();
     });
     const timeout = setTimeout(() => void worker.terminate(), 110_000);
-    this.running.set(id, { worker, result });
+    this.running.set(id, { worker, result, revision: p.hostRevision });
     return result;
+  }
+
+  link({ taskId, id, key, unlink }: Params<"plugin.link">) {
+    const p = this.active(id);
+    if (!p.manifest.tasks || !p.manifest.contributes.ui?.some(row => row.slot === "task.contextMenu"))
+      throw Error("插件未声明任务关联");
+    if (unlink) return this.board.linkPluginItem(taskId, id, key);
+    const record = this.cache.get(id);
+    const item = record?.value.items.find(item => item.key === key && !item.hidden);
+    if (!record || !item || record.revision !== p.hostRevision || Date.now() - Date.parse(record.value.syncedAt) >= interval)
+      throw Error("请先刷新面板再关联");
+    return this.board.linkPluginItem(taskId, id, key, item);
   }
 
   async start({ id, key }: Params<"plugin.start">, signal: AbortSignal) {
@@ -210,7 +258,8 @@ export class PanelPlugins {
     const snapshot = this.board.snapshot();
     const existing = snapshot.tasks.find(t => t.source?.pluginId === id && t.source.key === key);
     if (existing) return existing;
-    const item = this.cache.get(id)?.items.find(i => i.key === key && !i.hidden);
+    const record = this.cache.get(id);
+    const item = record?.revision === p.hostRevision && record?.value.items.find(i => i.key === key && !i.hidden);
     if (!item) throw new Error("请刷新面板后重试");
     const { projectId, providerId } = p.values;
     if (!snapshot.projects.some(project => project.id === projectId)) throw new Error("请在插件设置中选择任务项目");
@@ -228,7 +277,7 @@ export class PanelPlugins {
       execution: { providerId: provider.id, options: model ? {
         model, ...(effort && { effort }), ...(speed && { speed }),
       } : undefined },
-    }), { pluginId: id, key, url: item.url, label: item.label, status: item.status });
+    }), { pluginId: id, key, url: item.url, label: item.label, status: item.status, priority: item.priority });
     return this.board.start({ taskId: task.id }, signal);
   }
 }

@@ -12,7 +12,7 @@ const boardEvents = events - 1;
 // Explicit user actions only. Polling, discovery, previews, audio chunks and
 // history reads must not consume the credits reserved for interactive traffic.
 const controls = new Set([
-  "plugin.install", "plugin.configure", "plugin.remove", "plugin.start",
+  "plugin.install", "plugin.configure", "plugin.remove", "plugin.start", "plugin.link",
   "workspace.open", "account.host", "team.access", "team.manage", "team.roleTask", "team.start", "team.control", "team.plan",
   "task.create", "task.update", "task.setKey", "task.delete", "task.start", "task.message", "task.cancel", "task.finish", "task.permission",
   "project.create", "project.add", "project.remove", "project.associate", "project.setParent", "project.dictation.terms",

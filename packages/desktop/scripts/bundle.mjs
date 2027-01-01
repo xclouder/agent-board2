@@ -3,8 +3,9 @@ import { fileURLToPath } from "node:url";
 
 const file = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 await build({
-  entryPoints: [file("../../daemon/dist/main.js")],
-  outfile: file("../dist/daemon.cjs"),
+  entryPoints: { daemon: file("../../daemon/dist/main.js"), "panel-worker": file("../../daemon/dist/panel-worker.js") },
+  outdir: file("../dist"),
+  outExtension: { ".js": ".cjs" },
   define: { "import.meta.dirname": "__dirname" },
   bundle: true,
   platform: "node",

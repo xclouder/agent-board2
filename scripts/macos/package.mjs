@@ -73,7 +73,7 @@ function pack(arch) {
     assert.equal(bytes.readUInt32LE(), 0xfeedfacf, file);
     assert.equal(bytes.readUInt32LE(4), arch === "arm64" ? 0x100000c : 0x1000007, file);
   }
-  for (const file of ["daemon.cjs", "manage.cjs", "ui-mcp.cjs", "agentboard2-daemon"]) {
+  for (const file of ["daemon.cjs", "panel-worker.cjs", "manage.cjs", "ui-mcp.cjs", "agentboard2-daemon"]) {
     assert.deepEqual(readFileSync(join(check, file)), readFileSync(join(common, file)));
   }
   console.log("Verified", archive(arch));
@@ -82,13 +82,17 @@ function pack(arch) {
 
 try {
   await build({
-    entryPoints: { daemon: "packages/cli/dist/index.js", "ui-mcp": "packages/cli/dist/ui-mcp.js", manage: "scripts/macos/manage.mjs" },
+    entryPoints: { daemon: "packages/cli/dist/index.js", "panel-worker": "packages/daemon/dist/panel-worker.js",
+      "ui-mcp": "packages/cli/dist/ui-mcp.js", manage: "scripts/macos/manage.mjs" },
     outdir: common, outExtension: { ".js": ".cjs" }, define: { "import.meta.dirname": "__dirname" },
     bundle: true, platform: "node", format: "cjs", target: "node24", legalComments: "linked",
     external: ["bufferutil", "utf-8-validate", "koffi", "node-pty", "transcribe-cpp", "@vscode/ripgrep-universal"],
   });
   cpSync("THIRD_PARTY.md", join(common, "THIRD_PARTY.md"));
   cpSync("packages/daemon/licenses", join(common, "licenses"), { recursive: true });
+  for (const name of ["cordis", "cosmokit"]) {
+    cpSync(`node_modules/@deepseek-ai/${name}/LICENSE`, join(common, "licenses", name + "-LICENSE"));
+  }
   cpSync("packages/relay-wire/LICENSE", join(common, "licenses/relay-wire-LICENSE"));
   cpSync("packages/app/AGENT-BOARD-LICENSE", join(common, "licenses/AGENT-BOARD-LICENSE"));
   cpSync("node_modules/qrcode/license", join(common, "licenses/qrcode-LICENSE"));

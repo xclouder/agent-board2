@@ -62,6 +62,12 @@ daemon.command("start")
   .option("--name <name>", "Display name of the machine")
   .action(async (options) => runDaemon({ ...options, home: home() }));
 daemon.command("status").description("Show daemon and board status").action(() => call("board.get", {}));
+daemon.command("plugins").description("Show the active Cordis plugins and last reload error")
+  .action(() => call("plugin.runtime", {}));
+daemon.command("reload").description("Reload local plugins without restarting the daemon")
+  .action(() => call("plugin.reload", {}));
+daemon.command("call <name> [json]").description("Call a local Cordis command with JSON input")
+  .action((name, json) => call("plugin.call", { name, input: json === undefined ? {} : JSON.parse(json) }));
 program.command("board").description("Show the board snapshot").action(() => call("board.get", {}));
 const project = program.command("project").description("Manage projects on the selected machine");
 project.command("add <path>").option("--name <name>").action((path, options) => call("project.add", { path, name: options.name }));

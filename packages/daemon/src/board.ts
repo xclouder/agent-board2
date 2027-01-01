@@ -14,7 +14,7 @@ import { setImmediate as yieldToDaemon } from "node:timers/promises";
 import type {
   AgentControls, AgentOption, AgentQuestion, ApprovalContext, ChatAttachment, Conversation, ConversationPage, DictationCleanupProvider, Message, Params, PermissionRequest, PluginItem, ProviderInfo, QueuedMessage, Results, ResumeHistoryDepth, ResumeSessionSource, ServerFrame, Snapshot, Task, TimelineItem,
 } from "@agentboard2/protocol";
-import { internalTaskProjectId, acceptedChatPlan, changeDictationTerms, chatOutlineEntries, chatPlanDocumentText, precedingChatPlans, dictationTermsFor, formatWorkspaceReviewNotes, isChatClearCommand, isChatPlanDocument, isCodexCompactionCommand, logicalProjectId } from "@agentboard2/protocol";
+import { internalTaskProjectId, acceptedChatPlan, changeDictationTerms, chatPlanDocumentText, precedingChatPlans, dictationTermsFor, formatWorkspaceReviewNotes, isChatClearCommand, isCodexCompactionCommand, logicalProjectId } from "@agentboard2/protocol";
 import { chatApprovalModes, createConversationPreview, cursorTerminalSession, fileConversations, findAcpConversationLogs, findCodexConversationLog, findFileConversationLog, isAcpTranscriptProvider, listAcpModels, listAgyModels, listCodexModels, readPlanUsage,
   inspectAgyTextTarget, inspectCodexTextTarget, runAgyTextTask, runCodexTextTask,
   listCursorTerminalConversations, listNativeConversations, probeProvider, readAcpConversationPreview, readAcpTranscriptHistory,
@@ -24,8 +24,6 @@ import { chatApprovalModes, createConversationPreview, cursorTerminalSession, fi
 } from "@agentboard2/providers";
 import { findNativeExcerpt, NativeSearchCache, resumeExcerpt } from "./native-resume-search.js";
 import { chatWindow } from "./chat-page.js";
-import { findChatOccurrences } from "./chat-find.js";
-import { chatContextTranscript } from "./chat-context.js";
 import { openResumeLog, resumeLogCheckpoint, resumeLogIdentity, resumeLogPage, snapshotResumeLogs } from "./resume-log.js";
 import { AntigravityAccount } from "./antigravity-account.js";
 import { readJson, Store, type StoredTask, writeJson } from "./store.js";
@@ -36,7 +34,6 @@ import { supportsHostDictation } from "./host-dictation.js";
 import { createWorkspaceEntry, git, workspaceDiff, workspaceEntries, workspaceStage, workspaceStatus } from "./workspace-inspection.js";
 import { downloadWorkspaceFile, openWorkspaceFile, openWorkspaceImage, saveWorkspaceFile, workspaceNativePath } from "./workspace-content.js";
 import { chatReadTarget } from "./chat-read-target.js";
-import { searchWorkspace, workspaceFileLinks } from "./workspace-search.js";
 import { workspaceBranchCompare, workspaceBranchDiff, workspaceBranches, workspaceCommit, workspaceGitActions, workspaceHistory, workspaceIdentity, workspacePush, workspaceSwitchBranch } from "./workspace-git.js";
 import { assertReviewVersions, removeReviewNotes, reviewNotes, saveReviewNote } from "./workspace-review.js";
 import { addWorkspacePrLineComment, readWorkspacePrFileContext, readWorkspacePrFileViews, readWorkspacePrSection, readWorkspacePullRequest, samePrTarget, updateWorkspacePrDiscussion,
@@ -183,7 +180,7 @@ export class Board {
   teamRuntime?: Pick<import("./teams.js").Teams, "tools" | "invoke" | "mainTasks">;
   private readonly githubLinkPreviews = new GitHubLinkPreviews();
   private readonly sessions = new Map<string, AgentSession>();
-  private readonly sessionAccounts = new Map<string, { id?: string; revision?: number }>();
+  private readonly sessionAccounts = new Map<string, { plugin: ProviderPlugin; id?: string; revision?: number }>();
   private readonly opening = new Map<string, Promise<AgentSession>>();
   private readonly terminalOpening = new Set<string>();
   private readonly adopting = new Set<string>();
@@ -212,7 +209,7 @@ export class Board {
   constructor(
     private readonly store: Store,
     private readonly host: Snapshot["host"],
-    private readonly providers: ReadonlyMap<string, ProviderPlugin>,
+    private providers: ReadonlyMap<string, ProviderPlugin>,
     private readonly publish: (frame: ServerFrame) => void,
     private readonly home: string,
     private readonly remoteChatBrowser = false,
@@ -312,69 +309,17 @@ export class Board {
     savedPlan?: Message;
     precedingPlans?: ConversationPage["precedingPlans"];
   }>();
-  private readonly chatOutlines = new WeakMap<StoredTask, Results["chat.outline"]>();
 
-  conversationOutline(taskId: string): Results["chat.outline"] {
-    const entry = this.entry(taskId);
-    const epoch = entry.epoch ?? 0;
-    const total = entry.messages.length;
-    const cached = this.chatOutlines.get(entry);
-    if (cached?.epoch === epoch && cached.total === total) return cached;
-    const projected = chatOutlineEntries(entry.messages);
-    let omitted = projected.length;
-    let bytes = 0;
-    while (omitted > 0) {
-      bytes += Buffer.byteLength(JSON.stringify(projected[omitted - 1])) + 1;
-      if (bytes > 1_500_000) break;
-      omitted--;
-    }
-    const result = { epoch, total, rows: projected.slice(omitted), omitted };
-    this.chatOutlines.set(entry, result);
-    return result;
-  }
-
-  findMessages({ taskId, query, before, includePromptReplies }: Params<"chat.find">) {
-    const { messages } = this.entry(taskId);
-    const matches: Array<{ id: string; index: number; excerpt: string }> = [];
-    const needle = query.toLowerCase();
-    let index = Math.min(before ?? messages.length, messages.length) - 1;
-    for (; index >= 0 && matches.length < 25; index--) {
-      const row = messages[index];
-      if (row.timeline?.kind === "input" && !includePromptReplies) continue;
-      if (isChatPlanDocument(row.timeline) && !chatPlanDocumentText(row.timeline)) continue;
-      if (row.role === "system" && !row.timeline && row.text === "本轮已停止") continue;
-      const text = row.timeline ? [row.timeline.title, row.timeline.text,
-        ...(row.timeline.fileChanges?.files.flatMap(({ path, previousPath, patch }) => [path, previousPath, patch]) ?? []),
-      ].filter(Boolean).join(" · ") : row.text;
-      const match = text.toLowerCase().indexOf(needle);
-      if (match >= 0) matches.push({ id: row.id, index, excerpt: text.slice(Math.max(0, match - 45), match + query.length + 90) });
-    }
-    return { matches, ...(index >= 0 && { next: index + 1 }) };
-  }
-
-  findOccurrences(input: Params<"chat.find.occurrences">) {
-    const entry = this.entry(input.taskId);
-    const run = this.active.get(input.taskId);
-    function* messages() {
-      yield* entry.messages;
-      if (run) {
-        yield* run.timeline.values();
-        if (run.draft) yield run.draft;
-      }
-    }
-    return findChatOccurrences(messages(), input, Boolean(run));
+  chatHistory(taskId: string): {
+    entry: Pick<StoredTask, "messages" | "epoch">;
+    run?: Pick<ActiveRun, "timeline" | "draft">;
+  } {
+    return { entry: this.entry(taskId), run: this.active.get(taskId) };
   }
 
   sessionInfo(taskId: string) {
     const { task, sessionId } = this.entry(taskId);
     return { id: sessionId, cwd: task.cwd, providerId: task.providerId };
-  }
-
-  copyChatContext({ taskId, epoch }: Params<"chat.context.copy">): Results["chat.context.copy"] {
-    const entry = this.entry(taskId);
-    if (epoch !== undefined && epoch !== (entry.epoch ?? 0)) throw new Error("会话历史已变化，请重试");
-    const { messages, queued } = this.conversation(taskId);
-    return { text: chatContextTranscript(messages, queued ?? [], this.active.has(taskId)) };
   }
 
   private quickCommandProject(source: { taskId: string } | { projectId: string }) {
@@ -560,14 +505,6 @@ export class Board {
   async previewImage({ taskId, path }: Params<"chat.image">) {
     const target = await this.readTarget(taskId, path);
     return openWorkspaceImage(target.cwd, target.path);
-  }
-
-  searchWorkspace({ taskId, query }: Params<"chat.workspace.search">, signal: AbortSignal) {
-    return searchWorkspace(this.chatWorkspace(taskId), query, signal);
-  }
-
-  checkWorkspaceFileLinks({ taskId, paths, fresh }: Params<"chat.workspace.fileLinks">, signal: AbortSignal) {
-    return workspaceFileLinks(this.chatWorkspace(taskId), paths, signal, fresh);
   }
 
   async getWorkspaceNativePath({ taskId, path }: Params<"chat.workspace.nativePath">, local: boolean) {
@@ -893,7 +830,7 @@ export class Board {
     return workspaceStage(this.chatWorkspace(taskId), action, path);
   }
 
-  private chatWorkspace(taskId: string): string {
+  chatWorkspace(taskId: string): string {
     const { task } = this.entry(taskId);
     this.validateWorkspace(task);
     return task.cwd;
@@ -1032,7 +969,7 @@ export class Board {
         row.task.selectedOptions = selectedOptions;
       });
       this.sessions.set(taskId, next);
-      this.sessionAccounts.set(taskId, { id: accountId, revision });
+      this.sessionAccounts.set(taskId, { plugin, id: accountId, revision });
       this.publishTask(taskId);
       return updated.task;
     } finally { if (this.sessions.get(taskId) !== next) await next.close(); }
@@ -1138,6 +1075,25 @@ export class Board {
 
   projectDictationTerms(projectId: string) {
     return dictationTermsFor([], this.project(projectId));
+  }
+
+  replaceProviders(next: ReadonlyMap<string, ProviderPlugin>) {
+    const previous = this.providers;
+    this.providers = next;
+    for (const [id, plugin] of previous) {
+      if (next.get(id) === plugin) continue;
+      this.detection.delete(id);
+      this.detecting.delete(id);
+      this.invalidateModelCatalog(id);
+    }
+    // A running turn owns its session until it finishes. The next turn will
+    // reopen with the persisted session id and the new plugin implementation.
+    for (const [taskId, { plugin }] of this.sessionAccounts) {
+      if (next.get(plugin.id) !== plugin && !this.active.has(taskId) && !this.opening.has(taskId)) {
+        this.track(this.closeSession(taskId));
+      }
+    }
+    this.publishBoard();
   }
 
   setProvider({ providerId, config }: Params<"provider.set">): ProviderInfo {
@@ -2454,6 +2410,24 @@ export class Board {
     return { ...conversation, draftAttachments: this.store.draftAttachments(conversation.task) };
   }
 
+  linkPluginItem(taskId: string, pluginId: string, key: string, item?: PluginItem) {
+    const { task } = this.entry(taskId);
+    if (task.kind === "chat" || task.teamId || task.roleLabel) throw Error("请选择普通看板任务");
+    if (item) {
+      if (task.source) throw Error("任务已有来源，请先解除关联");
+      if (this.store.state.tasks.some(row => row.task.source?.pluginId === pluginId && row.task.source.key === key))
+        throw Error("该工单已关联其他任务");
+    } else if (task.source?.pluginId !== pluginId || task.source.key !== key) throw Error("任务关联已变化");
+    // Linking an existing task never transfers ownership of its title or prompt.
+    const changed = this.change(taskId, row => {
+      if (item) row.task.source = { key, pluginId, label: item.label, url: item.url, status: item.status,
+        priority: item.priority, customTitle: true, customDescription: true };
+      else delete row.task.source;
+    });
+    this.publishTask(taskId);
+    return this.visibleTask(changed);
+  }
+
   syncPluginItems(pluginId: string, items: PluginItem[]) {
     const byKey = new Map(items.map(item => [item.key, item]));
     const changes = new Map<string, Partial<Task>>();
@@ -2463,7 +2437,7 @@ export class Board {
       const item = byKey.get(source.key);
       if (!item) continue;
       const next = {
-        source: { ...source, label: item.label, status: item.status, url: item.url },
+        source: { ...source, label: item.label, status: item.status, url: item.url, priority: item.priority },
         title: source.customTitle ? task.title : item.title,
         description: source.customDescription ? task.description : item.description,
       };
@@ -3431,6 +3405,7 @@ export class Board {
       run.permission?.reject(new Error("Agent turn ended"));
       this.active.delete(taskId);
       if (!this.stopping) {
+        if (this.providers.get(plugin.id) !== plugin) this.track(this.closeSession(taskId));
         const updated = this.entry(taskId);
         // Only a new submission pauses the queue. Follow-up answers reuse the existing review.
         if (updated.queued?.some(({ heldByClear }) => !heldByClear) && (run.cancelled || updated.task.error || submitted)) {
@@ -3468,7 +3443,7 @@ export class Board {
     const accountId = this.accounts.status(plugin).selected;
     const revision = plugin.id === "antigravity" ? this.antigravity.revision : undefined;
     const previous = this.sessionAccounts.get(taskId);
-    if (current && !current.closed && previous?.id === accountId && previous?.revision === revision) return current;
+    if (current && !current.closed && previous?.plugin === plugin && previous.id === accountId && previous.revision === revision) return current;
     const open = (async () => {
       if (this.stopping || this.terminalOpening.has(taskId) || this.terminals.state(taskId)?.active) throw new Error("会话无法启动");
       await this.closeSession(taskId);
@@ -3543,7 +3518,7 @@ export class Board {
         throw error;
       }
       this.sessions.set(taskId, session);
-      this.sessionAccounts.set(taskId, { id: accountId, revision });
+      this.sessionAccounts.set(taskId, { plugin, id: accountId, revision });
       if (session.controls) this.updateControls(taskId, session.controls());
       return session;
     })();

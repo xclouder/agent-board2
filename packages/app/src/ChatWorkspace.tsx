@@ -1,3 +1,6 @@
+import { Slot } from "./client/Slot";
+import { ChatFrame } from "./client/ChatFrame";
+import { useFeature } from "./client/context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { copyChatText } from "./chatWorkspaceClipboard";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -5,25 +8,18 @@ import { AppState, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet,
 import { SafeAreaView } from "react-native-safe-area-context";
 import { internalTaskProjectId, type NativeConversation, type Project, type Task } from "@agentboard2/protocol";
 import { reconcileChats, syncDesktopTabs, syncPhoneTabs, type ChatReceipts, type PhoneTabs as Tabs } from "./chatTabSync";
-import { TaskSource } from "./PanelPlugins";
-import { ChatPane } from "./ChatPane";
-import { ChatSplitLanding } from "./ChatSplitLanding";
-import { DesktopChatGroups } from "./DesktopChatGroups";
-import { DesktopChatBrowser, chatBrowserUrl, type ChatBrowserTab } from "./DesktopChatBrowser";
-import { DesktopChatToast } from "./DesktopChatToast";
+import { chatBrowserUrl, type ChatBrowserTab } from "./DesktopChatBrowser";
 import { desktopBridge } from "./connectionStorage";
-import { DesktopChatFiles, type ChatSourceRequest } from "./DesktopChatSource";
+import { type ChatSourceRequest } from "./DesktopChatSource";
 import type { ChatFileTarget } from "./desktopChatFileLink";
 import { forgetDesktopChatView } from "./desktopChatViewMemory";
 import { chatTabAppearance, closeChatGroup, closeChatTab, emptyChatLayout, findChatGroup, findSiblingChatGroup, focusChatGroup, getChatGroup, measureChatLayout,
   openChatTab, placeSideChatTab, replaceChatTab, resizeChatSplit, restoreChatLayout, splitChatGroup, splitDropKeepsPosition, updateChatTabAppearance,
   type ChatGroup, type PaneDirection, type PaneEdge } from "./chatPaneLayout";
-import { ChatResumeHistory, type ResumeDestination, type ResumeHistoryRequest } from "./ChatResumeHistory";
-import { HistoryLog, type HistoryLogTab } from "./ChatHistoryLog";
-import { AndroidChatSheet } from "./AndroidChatSheet";
-import { AndroidWorkspacePanel, type WorkspacePanelKind } from "./AndroidWorkspacePanel";
+import { type ResumeDestination, type ResumeHistoryRequest } from "./ChatResumeHistory";
+import { type HistoryLogTab } from "./ChatHistoryLog";
+import { type WorkspacePanelKind } from "./AndroidWorkspacePanel";
 import { ComposerIcon, ComposerIconButton, ProviderIcon } from "./ComposerIcons";
-import { ProjectLocations } from "./ProjectLocations";
 import type { QueueEditorSnapshot } from "./useQueuedChatEditor";
 import { canChat, ChoiceList, preferredProvider } from "./forms";
 import { Button, Dialog, ErrorText, Field, Pending, palette } from "./ui";
@@ -54,6 +50,11 @@ export function ChatWorkspace({ machine, project, fleet, focus, clearFocus, hist
   openProjectWorkspace(machineKey: string, projectId: string): void;
   mobileActions: { back(): void; ask(): void; createTask(): void; openTodo(task: Task): void };
 }) {
+  const { ChatSplitLanding, DesktopChatGroups, AndroidChatSheet, ProjectLocations, DesktopChatToast } = useFeature("chat-layout");
+  const { DesktopChatFiles, AndroidWorkspacePanel } = useFeature("workspace-files");
+  const { DesktopChatBrowser } = useFeature("chat-browser");
+  const { ChatResumeHistory, HistoryLog } = useFeature("history");
+  const { ChatPane } = useFeature("conversation");
   const key = `agentboard2:tabs:${machine.key}:${project.id}`;
   const layoutKey = `agentboard2:chat-layout:${machine.key}:${project.id}`;
   const desktopLayout = Platform.OS === "web";
@@ -520,6 +521,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, clearFocus, hist
     <View style={styles.workspaceBody} nativeID={desktopLayout ? workspaceBodyId : undefined}>
     <View style={styles.chatSurface}>
     <ErrorText error={error} />
+    <Slot name="chat.tabs" value={{ project, machine }} />
     {desktopLayout ? ready && <DesktopChatGroups
       visible={visible} layout={layout} chats={chats} providers={usable}
       workspaceTabsFor={(id) => workspaceTabs.filter(({ group }) => group === id)
@@ -580,7 +582,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, clearFocus, hist
             if (!chat) return [];
             const shown = visible && id === group.selected && !selectedTab;
             return <View key={id} style={[styles.chatSurface, !shown && { display: "none" }]}>
-            {chat.source && <TaskSource task={chat} />}
+            <ChatFrame task={chat} machine={machine}>
             <ChatPane machine={machine} fleet={fleet} task={chat} desktopGroupActive={focused && shown} visible={shown}
               openSource={(target) => openSource(chat, target)}
               openBrowser={embeddedBrowser ? (url, placement) => openBrowserPage(group.id, url, placement, id) : undefined}
@@ -608,6 +610,7 @@ export function ChatWorkspace({ machine, project, fleet, focus, clearFocus, hist
               resumeHistory={(request) => setResumeHistory({ ...request, groupId: group.id })}
               split={(direction) => openChatGroup(group.id, direction, chat.cwd ?? group.cwd)}
               openSideChat={(id) => openSideChat(group, chat, id)} />
+            </ChatFrame>
             </View>;
           })}
           {!chat && !selectedTab && (layout.root.kind === "split" ? <ChatSplitLanding
@@ -659,10 +662,12 @@ export function ChatWorkspace({ machine, project, fleet, focus, clearFocus, hist
       </>}
       {selected ? <View style={[styles.chatSurface, phoneLayout && phoneTabsOpen && [styles.drawerPreview,
         { transform: [{ translateX: -(drawerWidth - width * 0.025) }, { scale: 0.91 }] }]]}>
+        <ChatFrame task={selected} machine={machine}>
         <ChatPane key={selected.id} machine={machine} fleet={fleet} task={selected}
           phoneNavigation={phoneLayout ? { workspace: project.name, tabs: openTabs.length, unread: openTabs.some(({ id }) => unread.has(id)), codeWrapChoices: codeWrapChoices.current,
             back: mobileActions.back, ask: mobileActions.ask, openTabs: openPhoneTabs, switchTab: switchPhoneTab } : undefined}
           chooseCliHistory={(task) => setCliHistory({ task })} open={openChat} resumeHistory={setResumeHistory} />
+        </ChatFrame>
       </View> : <View style={styles.empty}>
         <Text style={styles.emptyTitle}>打开一条对话</Text>
         <Text style={styles.hint}>选择 Agent 开始新的会话，或从此项目的会话历史继续。</Text>

@@ -29,7 +29,7 @@
     "files": ["src/**/*", "package.json"],
     "extraResources": [
       { "from": "../app/dist", "to": "app" },
-      { "from": "dist", "to": ".", "filter": ["daemon.cjs", "daemon.cjs.LEGAL.txt", "ui-mcp.cjs", "ui-mcp.cjs.LEGAL.txt", "port-preview.cjs", "port-preview.cjs.LEGAL.txt"] },
+      { "from": "dist", "to": ".", "filter": ["daemon.cjs", "daemon.cjs.LEGAL.txt", "panel-worker.cjs", "panel-worker.cjs.LEGAL.txt", "ui-mcp.cjs", "ui-mcp.cjs.LEGAL.txt", "port-preview.cjs", "port-preview.cjs.LEGAL.txt"] },
       { "from": "../daemon/windows-workspace-handles.cjs", "to": "windows-workspace-handles.cjs" },
       { "from": "../../node_modules/node-pty", "to": "node_modules/node-pty", "filter": ["package.json", "lib/**", "prebuilds/win32-*/**", "build/Release/**"] },
       { "from": "../../node_modules/transcribe-cpp", "to": "node_modules/transcribe-cpp", "filter": ["package.json", "dist/**", "LICENSE"] },
@@ -49,6 +49,8 @@
       { "from": "../app/licenses/dagre-graphlib.txt", "to": "licenses/dagre-graphlib-LICENSE" },
       { "from": "../../node_modules/dompurify/LICENSE", "to": "licenses/dompurify-LICENSE" },
       { "from": "../daemon/licenses/ripgrep", "to": "licenses/ripgrep" },
+      { "from": "../../node_modules/@deepseek-ai/cordis/LICENSE", "to": "licenses/cordis-LICENSE" },
+      { "from": "../../node_modules/@deepseek-ai/cosmokit/LICENSE", "to": "licenses/cosmokit-LICENSE" },
       { "from": "../../THIRD_PARTY.md", "to": "licenses/THIRD_PARTY.md" }
     ],
     "publish": [{ "provider": "github", "owner": "xclouder", "repo": "agent-board2" }],

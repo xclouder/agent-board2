@@ -2,7 +2,96 @@
 
 桌面客户端在「设置 → 插件管理」中注册本机目录。插件初次添加时停用，启用后立即出现在「全局看板」下方。停用会终止正在刷新的 Worker，停止后台同步。移除会清除注册和设置，保留插件目录与已创建的任务。配置保存在 daemon 数据目录的 `panel-plugins.json`，与 Provider 插件独立。
 
-## 最小示例
+## Cordis 双端插件
+
+参见 [TAPD 缺陷面板](plugins/tapd)。最小插件目录中放入以下三个文件。桌面端和本机 daemon 需要同时支持 Cordis 面板。
+
+**agentboard-plugin.json**
+
+```json
+{
+  "manifestVersion": 1, "id": "hello", "name": "问候", "version": "1.0.0",
+  "cordis": { "host": "host.mjs", "watch": [] },
+  "contributes": { "panels": [{ "id": "main", "title": "问候", "client": "client.mjs" }] }
+}
+```
+
+**host.mjs**
+
+```js
+export default {
+  name: "hello-host", inject: ["panel"],
+  apply(ctx) {
+    ctx.provide("panel:refresh", () => ({
+      data: { count: ctx.panel.linkedKeys.length }, items: [],
+    }));
+  },
+};
+```
+
+**client.mjs**
+
+```js
+export default {
+  name: "hello-client", inject: ["panel"],
+  apply(ctx) {
+    const { root } = ctx.panel;
+    ctx.provide("panel:render", ({ content }) => {
+      root.textContent = content ? "已关联 " + content.data.count + " 个任务" : "正在同步…";
+    });
+  },
+};
+```
+
+桌面端约每两秒检查本机清单和入口。打开的面板在新客户端模块完成挂载和首次渲染后再替换旧版。语法、依赖或首次渲染错误会显示在面板上，修正后保存即可重试。每个客户端入口使用单文件 ESM。可用 `ctx.effect` 清理监听器和定时器，用 `ctx.provide("panel:snapshot", () => state)` 在换版时传递临时状态。下一版通过 `ctx.panel.session` 读取。跨次打开时请使用偏好消息。
+
+客户端的 `ctx.panel` 包含 `root`（ShadowRoot）、面板 `id`、`preferences`、`session` 和 `send(message)`。下文的状态和操作消息同样适用。使用 `textContent` 展示远程文本。沙箱没有本机客户端、存储或直接网络访问权限。
+
+主机的 `ctx.panel` 包含 `settings` 和 `linkedKeys`。修改主机入口或 `watch` 中列出的相对路径会使旧结果失效，打开的面板重新同步。失败时原列表可供查看，禁止从旧结果创建新任务。新版优先使用 `cordis.host` 和面板的 `client`，可同时提供 `main` 和 `entry` 兼容旧版。
+
+## 工作台入口
+
+面板会自动注册导航项。在 `contributes` 中加入 `ui` 数组可以提供额外的工作台入口。以下示例使用 [TAPD 清单](plugins/tapd/agentboard-plugin.json) 的字段。
+
+```json
+{
+  "ui": [
+    {
+      "slot": "task.badges",
+      "label": "TAPD 状态与优先级"
+    },
+    {
+      "slot": "task.contextMenu",
+      "label": "关联 TAPD 缺陷"
+    },
+    {
+      "slot": "chat.header",
+      "label": "TAPD 工单"
+    },
+    {
+      "slot": "workspace.panels",
+      "label": "TAPD 工单详情"
+    },
+    {
+      "slot": "composer.toolbar",
+      "label": "引用 TAPD 单"
+    },
+    {
+      "slot": "settings.sections",
+      "label": "TAPD 设置"
+    }
+  ]
+}
+```
+
+每个位置最多声明一次，可选 `order` 控制初始顺序。桌面端会检测清单变化并更新这些入口。插件停用时入口一起卸载。宿主负责渲染原生控件，插件的客户端代码只在自己的面板沙箱运行。
+
+- `task.badges` 和 `chat.header` 展示已关联来源。条目顶层的 `priority` 是可选字符串，最多 80 字符。搭配 `workspace.panels` 可展开详情。
+- `task.contextMenu` 还需要 `tasks: true`。从任务右键菜单选择未关联的条目，本机接口 `plugin.link` 校验插件、来源、重复绑定、缓存时效与代码版本。手动关联的任务保留标题和描述，解除关联保留任务和会话。
+- `composer.toolbar` 提供搜索和引用，追加标题及链接到草稿。`message.actions` 可引用当前任务的来源链接。
+- `board.toolbar` 按插件 ID 筛选看板。`settings.sections` 在插件管理页提供该插件的设置入口。
+
+## 传统 HTML 面板
 
 目录中放入以下两个文件。在「插件管理」添加并启用该目录即可查看面板。
 
@@ -58,7 +147,7 @@ export async function refresh({settings, linkedKeys}) {
 }
 ```
 
-- 省略 `main` 时，宿主把设置作为 `content.data`。声明入口后仅传递 Worker 返回的 JSON，请过滤凭据。HTML 和脚本入口均须位于插件目录内，每个入口不超过 1 MB。每次刷新启动新 Worker，超时为 110 秒。
+- 同时省略 `main` 和 `cordis.host` 时，宿主把设置作为 `content.data`。声明入口后仅传递 Worker 返回的 JSON，请过滤凭据。HTML 和脚本入口均须位于插件目录内，每个入口不超过 1 MB。每次刷新启动新 Worker，超时为 110 秒。
 - 如需一键启动任务，在清单顶层声明 `"tasks": true`，在设置声明类型为 `project` 的 `projectId` 和类型为 `provider` 的 `providerId`。项目必选，Agent 留空使用本机默认可用项。任务按插件 ID 和条目 key 去重。条目应提供稳定的字符串 key、标题、排查提示、标签、状态和 HTTPS 链接。
 - 打开面板时加载数据，可手动刷新。成功结果缓存 5 分钟。有已关联任务时，关闭面板后 daemon 仍会检查更新。通过 `linkedKeys` 查询移出常规列表的条目并标记 `hidden: true`，可以继续同步且禁止新建。未返回的条目保留旧信息。同步保留手动修改的标题或描述，不重发对话、不改变任务阶段。
 - 在清单顶层声明 `"cachePreview": true` 可在缓存过期或服务重启后先显示 24 小时内的列表，再后台刷新。`content.stale` 为真时仍可打开关联任务，禁止新建。预览保存在 daemon 数据目录，条目 `description` 会替换为 `label`，其余字段（包括所有 `data`）会写入本地文件。仅在允许本机存储这些数据时启用。保存设置、停用或移除插件时清除预览。

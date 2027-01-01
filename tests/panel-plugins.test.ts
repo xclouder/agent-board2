@@ -3,8 +3,96 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "vitest";
 import { WebSocket } from "ws";
+import { panelManifest } from "@agentboard2/protocol";
 import { BoardClient } from "@agentboard2/client";
 import { startDaemon } from "@agentboard2/daemon";
+
+test("panel UI contributions reject unknown and duplicate slots", () => {
+  const check = (slots: string[]) => panelManifest.safeParse({
+    id: "demo", manifestVersion: 1, version: "1", name: "Demo",
+    contributes: { panels: [{ id: "list", title: "List", client: "ui.mjs" }],
+      ui: slots.map(slot => ({ slot, label: "Item" })) },
+  }).success;
+  expect(check(["chat.header", "task.badges"])).toBe(true);
+  expect(check(["root"])).toBe(false);
+  expect(check(["chat.header", "chat.header"])).toBe(false);
+});
+
+test("Cordis panels reload independent host and client files and reject stale starts", async () => {
+  const home = mkdtempSync(join(tmpdir(), "agentboard-panel-cordis-"));
+  const path = join(home, "plugin");
+  mkdirSync(path);
+  const id = "reports";
+  const manifest = join(path, "agentboard-plugin.json");
+  const info = {
+    manifestVersion: 1, name: "Reports", id, version: "1", tasks: true,
+    cordis: { host: "host.mjs", watch: ["query.mjs"] },
+    contributes: { ui: [{ slot: "task.contextMenu", label: "Link" }], panels: [{ id: "report", title: "Report", client: "client.mjs" }] },
+  };
+  const source = join(path, "client.mjs");
+  const query = join(path, "query.mjs");
+  const host = join(path, "host.mjs");
+  writeFileSync(source, "export default { name: 'client' }");
+  writeFileSync(query, "export default 1");
+  writeFileSync(host, `import value from "./query.mjs";
+    export default { name: "reports-host", inject: ["panel"], apply(ctx) {
+      ctx.provide("panel:refresh", () => ({ data: [value, ctx.panel.linkedKeys], items: [
+        { key: "one", title: "Task", label: "A", description: "Report", priority: "P" + value, status: "open", url: "https://example.org/a" },
+      ] }));
+    }}`);
+  const daemon = await startDaemon({ home, port: 0 });
+  const client = new BoardClient(daemon.connection.direct, {}, url => new WebSocket(url));
+  try {
+    await client.connect();
+    writeFileSync(manifest, JSON.stringify({ ...info, cordis: { ...info.cordis, watch: ["../connection.json"] } }));
+    await expect(client.call("plugin.install", { path })).rejects.toThrow("目录内");
+    writeFileSync(manifest, JSON.stringify(info));
+    await client.call("plugin.install", { path });
+    const panel = () => client.call("plugin.panel", { id, panel: "report", cordis: true });
+    await expect(panel()).rejects.toThrow("未启用");
+    const [first] = await client.call("plugin.configure", { id, enabled: true });
+    expect(await panel()).toContain("client");
+    const refresh = () => client.call("plugin.refresh", { id });
+    const cached = await refresh();
+    expect(cached.data).toEqual([1, []]);
+    writeFileSync(source, "export default { name: 'updated' }");
+    const [next] = await client.call("plugin.list", {});
+    expect(next.clientRevisions?.report).not.toEqual(first.clientRevisions?.report);
+    expect(next.hostRevision).toEqual(first.hostRevision);
+    expect(await panel()).toContain("updated");
+    expect(await refresh()).toEqual(cached);
+    info.contributes.ui[0].label = "New link title";
+    writeFileSync(manifest, JSON.stringify(info));
+    const [relabeled] = await client.call("plugin.list", {});
+    expect(relabeled.manifest?.contributes.ui?.[0].label).toBe("New link title");
+    expect(relabeled.hostRevision).toBe(first.hostRevision);
+    expect(await refresh()).toEqual(cached);
+    const project = await client.call("project.add", { path, name: "Project" });
+    const create = (title: string) => client.call("task.create", { projectId: project.id, title, description: "User prompt" });
+    const manual = await create("User title");
+    const other = await create("Another");
+    const link = (taskId: string, unlink = false, key = "one") => client.call("plugin.link", { id, key, taskId, unlink });
+    await expect(link(manual.id, false, "not-a-key")).rejects.toThrow("请先刷新");
+    await expect(link(manual.id)).resolves.toMatchObject({ source: { pluginId: id, key: "one", priority: "P1" } });
+    await expect(link(other.id)).rejects.toThrow("已关联其他任务");
+    await expect(link(manual.id, true, "another")).rejects.toThrow("关联已变化");
+    writeFileSync(query, "export default 2");
+    await expect(link(other.id)).rejects.toThrow("请先刷新");
+    expect((await refresh()).data).toEqual([2, ["one"]]);
+    const synced = (await client.call("board.get", {})).tasks.find(t => t.id === manual.id);
+    expect(synced).toMatchObject({ title: "User title", description: "User prompt", source: { priority: "P2" } });
+    expect((await link(manual.id, true)).source).toBeUndefined();
+    writeFileSync(host, 'export default { name: "broken", inject: ["absent"], apply() {} }');
+    await expect(refresh()).rejects.toThrow("panel:refresh");
+    await expect(client.call("plugin.start", { id, key: "one" })).rejects.toThrow("请刷新");
+    await client.call("plugin.configure", { id, enabled: false });
+    await expect(panel()).rejects.toThrow("未启用");
+  } finally {
+    client.close();
+    await daemon.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test("panel registration, isolated refresh, deduplicated start and source sync survive restart", async () => {
   const home = mkdtempSync(join(tmpdir(), "agentboard-panel-"));

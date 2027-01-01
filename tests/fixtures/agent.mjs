@@ -300,6 +300,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const catalog = { data: [{ model: "fixture-model", displayName: "Fixture model", isDefault: true,
         supportedReasoningEfforts: [{ reasoningEffort: "high" }] },
       { model: "fixture-alternate", displayName: "Fixture alternate", serviceTiers: [{ id: "priority" }], supportedReasoningEfforts: [{ reasoningEffort: "low" }] }] };
+      if (process.env.FIXTURE_TASK_EFFORTS === "1") {
+        catalog.data[0].supportedReasoningEfforts = ["low", "medium", "high"].map(reasoningEffort => ({ reasoningEffort }));
+        catalog.data[0].defaultReasoningEffort = "medium";
+      }
       if (process.env.FIXTURE_PERSISTENT === "1") catalog.data[1].supportedReasoningEfforts.push({ reasoningEffort: "persistent" });
       if (process.env.FIXTURE_LAZY_CODEX_ROLLOUT === "1") {
         writeFileSync(join(process.cwd(), ".agentboard-fixture-model-query"), sessionId ?? "");

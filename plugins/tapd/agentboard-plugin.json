@@ -1,0 +1,99 @@
+{
+  "manifestVersion": 1,
+  "id": "tapd",
+  "name": "TAPD 缺陷",
+  "version": "2.1.0",
+  "description": "查询当前迭代分配给我的缺陷，启动排查任务并同步工单信息。使用本机 TAPD CLI 登录。",
+  "tasks": true,
+  "cachePreview": true,
+  "contributes": {
+    "ui": [
+      { "slot": "task.badges", "label": "TAPD 状态与优先级" },
+      { "slot": "task.contextMenu", "label": "关联 TAPD 缺陷" },
+      { "slot": "chat.header", "label": "TAPD 工单" },
+      { "slot": "workspace.panels", "label": "TAPD 工单详情" },
+      { "slot": "composer.toolbar", "label": "引用 TAPD 单" },
+      { "slot": "settings.sections", "label": "TAPD 设置" }
+    ],
+    "panels": [
+      {
+        "id": "bugs",
+        "title": "TAPD 缺陷",
+        "client": "client.mjs"
+      }
+    ],
+    "settings": [
+      {
+        "key": "projectId",
+        "title": "排查项目",
+        "type": "project",
+        "description": "启动任务时使用该项目的工作目录。"
+      },
+      {
+        "key": "providerId",
+        "title": "默认 Agent",
+        "type": "provider"
+      },
+      {
+        "key": "modelId",
+        "title": "默认模型",
+        "type": "string",
+        "picker": "model",
+        "description": "仅影响新建的排查任务。推理强度和 Fast 需使用支持这些选项的 AgentBoard2。"
+      },
+      {
+        "key": "modelEffort",
+        "title": "推理强度（Effort）",
+        "type": "string"
+      },
+      {
+        "key": "modelSpeed",
+        "title": "Fast",
+        "type": "string"
+      },
+      {
+        "key": "workspace",
+        "title": "TAPD 项目 ID",
+        "type": "string",
+        "default": "69991863"
+      },
+      {
+        "key": "iteration",
+        "title": "指定迭代 ID（可选）",
+        "type": "string",
+        "description": "多个迭代长 ID 用逗号分隔。留空会选取日期覆盖今天且未结束的所有迭代。"
+      },
+      {
+        "key": "owner",
+        "title": "处理人账号（可选）",
+        "type": "string",
+        "description": "默认从 TAPD 登录用户的待办自动识别。无法识别时请填写英文账号。"
+      },
+      {
+        "key": "config",
+        "title": "TAPD CLI 配置文件（可选）",
+        "type": "string",
+        "description": "默认使用 ~/.tapd-cli/config.json 或 TAPD_MCP_ACCESS_TOKEN 环境变量。请勿在这里填写令牌。"
+      },
+      {
+        "key": "debuggerDir",
+        "title": "TapdDebuger 目录（可选）",
+        "type": "string",
+        "description": "填写后，用其中的 tapd_cookie.txt 补充已关联缺陷的网页详情。"
+      },
+      {
+        "key": "prompt",
+        "title": "排查要求",
+        "type": "multiline",
+        "default": "请排查下面的 TAPD 缺陷。结合项目代码、日志和复现步骤，给出根因、证据、建议修复方案及验证方法。不要直接修改 TAPD。"
+      }
+    ]
+  },
+  "cordis": {
+    "host": "host.mjs",
+    "watch": [
+      "query.mjs",
+      "tapd.mjs"
+    ]
+  }
+}

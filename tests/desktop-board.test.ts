@@ -75,6 +75,8 @@ test("desktop login shares a single board, scopes libraries and requires explici
     }
     const a = await login(first.token);
     const b = await login(second.token);
+    await expect(a.call("plugin.reload", {})).rejects.toThrow("仅本机主空间");
+    await expect(b.call("plugin.call", { name: "demo", input: {} })).rejects.toThrow("仅本机主空间");
     await a.call("task.update", { taskId: task.id, description: "after login" });
     for (const c of [local, a, b]) {
       const snapshot = await c.call("board.get", {});
@@ -133,6 +135,9 @@ test("desktop login shares a single board, scopes libraries and requires explici
     expect((await remote.call("board.get", {})).tasks[0].id).toBe(task.id);
     expect((await remote.call("team.library", {})).roles[0].name).toBe("only A");
     await expect(remote.call("account.host", { op: "unlink" })).rejects.toThrow("仅本机");
+    await expect(remote.call("plugin.runtime", {})).rejects.toThrow("仅本机");
+    await expect(remote.call("plugin.reload", {})).rejects.toThrow("仅本机");
+    await expect(remote.call("plugin.call", { name: "demo", input: {} })).rejects.toThrow("仅本机");
     const transfer = await begin(b, "two@example.com", original);
     await expect(remote.call("board.get", {})).rejects.toThrow();
     expect((await directory(first.token)).hosts).toHaveLength(0);

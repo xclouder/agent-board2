@@ -7,7 +7,7 @@ const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 test("only interactive RPCs can use the last two credits, in both directions", async () => {
   // Audit new methods explicitly: reads, polling and transfers keep normal priority.
   const normal = new Set<string>([
-    "plugin.list", "plugin.panel", "plugin.refresh",
+    "plugin.list", "plugin.panel", "plugin.refresh", "plugin.runtime", "plugin.reload", "plugin.call",
     "team.shared", "team.list", "team.library", "team.previewRole",
     "diagnostics.ping", "diagnostics.upload",
     "chat.browser", "chat.preview", "chat.linkPreview", "chat.githubReference", "chat.githubLinkPreview",

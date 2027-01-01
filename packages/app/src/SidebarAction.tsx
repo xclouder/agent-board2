@@ -3,7 +3,7 @@ import { ComposerIcon } from "./ComposerIcons";
 import { palette } from "./ui";
 
 export function SidebarAction({ icon, label, onPress }: {
-  icon: "settings" | "addProject" | "plus" | "close"; label: string; onPress(): void;
+  icon: Parameters<typeof ComposerIcon>[0]["name"]; label: string; onPress(): void;
 }) {
   const button = <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
     style={({ pressed }) => [styles.button, pressed && styles.pressed]}>

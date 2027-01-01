@@ -129,9 +129,16 @@ const pluginSetting = z.object({
 export const panelManifest = z.object({
   manifestVersion: z.literal(1), id: pluginKey, name: label, version: label,
   description: z.string().max(500).optional(), main: label.optional(),
+  cordis: z.object({ host: label.optional(), watch: z.array(label).max(32).default([]) }).optional(),
   contributes: z.object({
-    panels: z.array(z.object({ id: pluginKey, title: label, entry: label })).min(1).max(12),
+    panels: z.array(z.object({ id: pluginKey, title: label, entry: label.optional(), client: label.optional() })
+      .refine(p => p.entry || p.client, "面板缺少入口")).min(1).max(12),
     settings: z.array(pluginSetting).max(40).default([]),
+    ui: z.array(z.object({
+      slot: z.enum(["task.badges", "task.contextMenu", "chat.header", "workspace.panels", "composer.toolbar",
+        "board.toolbar", "settings.sections", "message.actions"]),
+      label, order: z.number().int().min(-1000).max(1000).optional(),
+    })).max(8).refine(rows => new Set(rows.map(r => r.slot)).size === rows.length, "重复的界面位置").optional(),
   }),
   tasks: z.boolean().default(false),
   cachePreview: z.boolean().optional(),
@@ -145,12 +152,14 @@ export const panelRegistry = z.array(z.object({
 }));
 export interface PanelPlugin {
   id: string; path: string; enabled: boolean; values: Record<string, string>; manifest?: PanelManifest; error?: string;
+  hostRevision?: string;
+  clientRevisions?: Record<string, string>;
 }
 export const pluginContent = z.object({
   data: z.json().optional(),
   items: z.array(z.object({
     key: id, title: label, description: text, label, status: label, url: z.string().max(2048).url().regex(/^https:\/\//),
-    hidden: z.boolean().optional(), data: z.json().optional(),
+    hidden: z.boolean().optional(), priority: z.string().max(80).optional(), data: z.json().optional(),
   })).max(2000).default([]),
 });
 export type PluginContent = z.infer<typeof pluginContent>;
@@ -191,7 +200,7 @@ export interface Task {
   teamNode?: { goal: string; name?: string; number: number; summary: boolean; historical: boolean };
   tokens?: TokenCounts;
   tokenBuckets?: TokenBucket[];
-  source?: Pick<PluginItem, "key" | "label" | "status" | "url"> & {
+  source?: Pick<PluginItem, "key" | "label" | "status" | "url" | "priority"> & {
     pluginId: string; customTitle?: boolean; customDescription?: boolean;
   };
   id: string;
@@ -650,6 +659,7 @@ export function protocolUpgradeMessage(side: UpgradeSide) {
 }
 
 export const rpcV2Methods: ReadonlySet<string> = new Set([
+  "plugin.runtime", "plugin.reload", "plugin.call",
   "chat.page", "chat.send", "chat.send.status", "chat.queue.edit", "chat.queue.move", "chat.queue.remove",
   "chat.context.copy", "chat.quick.list", "chat.quick.get", "chat.quick.save", "chat.quick.remove", "chat.quick.run",
   "chat.queue.send", "chat.queue.resume", "chat.queue.editLease", "chat.queue.editStatus", "chat.question", "chat.find", "chat.find.occurrences",
@@ -1108,12 +1118,16 @@ export const requests = {
     revision: z.number().int().nonnegative().optional(), text: z.string().trim().min(1).max(4000).optional(),
   }),
   "plugin.list": z.object({}),
+  "plugin.runtime": z.object({}),
+  "plugin.reload": z.object({}),
+  "plugin.call": z.object({ name: z.string().regex(/^[a-z][a-z0-9.-]{0,79}$/u), input: z.unknown() }),
   "plugin.install": z.object({ path: z.string().trim().min(1).max(4096) }),
   "plugin.configure": z.object({ id: pluginKey, enabled: z.boolean().optional(), values: pluginValues.optional() }),
   "plugin.remove": z.object({ id: pluginKey }),
-  "plugin.panel": z.object({ id: pluginKey, panel: pluginKey }),
+  "plugin.panel": z.object({ id: pluginKey, panel: pluginKey, cordis: z.boolean().optional() }),
   "plugin.refresh": z.object({ id: pluginKey, force: z.boolean().optional(), preferCached: z.boolean().optional() }),
   "plugin.start": z.object({ id: pluginKey, key: id }),
+  "plugin.link": z.object({ id: pluginKey, key: id, taskId: id, unlink: z.boolean().optional() }),
   "diagnostics.upload": diagnosticReport,
   "diagnostics.ping": z.object({}),
   "chat.browser": chatBrowserRequest,
@@ -1392,12 +1406,16 @@ export interface Results {
   "team.start": Team;
   "team.control": Team;
   "plugin.list": PanelPlugin[];
+  "plugin.runtime": { revision: number; plugins: string[]; providers: string[]; error?: string };
+  "plugin.reload": Results["plugin.runtime"];
+  "plugin.call": unknown;
   "plugin.install": PanelPlugin[];
   "plugin.configure": PanelPlugin[];
   "plugin.remove": PanelPlugin[];
   "plugin.panel": string;
   "plugin.refresh": PluginContent & { syncedAt: string; stale?: boolean };
   "plugin.start": Task;
+  "plugin.link": Task;
   "diagnostics.upload": { file: string };
   "diagnostics.ping": { relayMs?: number };
   "chat.browser": ChatBrowserResult;

@@ -47,7 +47,7 @@ export function MobileSettings({ pages, title, host, open, direct, select, back,
 
   const groups: { title: string; items: SettingsItem[] }[] = [];
   for (const item of pages) {
-    if ("group" in item) groups.push({ title: item.group, items: [] });
+    if (item.group || !groups.length) groups.push({ title: item.group ?? "设置", items: [] });
     groups[groups.length - 1].items.push(item);
   }
   const directoryX = progress.interpolate({ inputRange: [0, 1], outputRange: [0, -width * 0.24] });

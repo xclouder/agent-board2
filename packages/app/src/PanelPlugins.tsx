@@ -1,3 +1,4 @@
+import { useClient } from "./client/context";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import type { BoardClient } from "@agentboard2/client";
@@ -14,27 +15,57 @@ export function usePanelPlugins(fleet: ReturnType<typeof useFleet>) {
   const client = machine?.status === "online" ? fleet.connectedClient("local") : undefined;
   const [plugins, setPlugins] = useState<PanelPlugin[]>([]);
   const [error, setError] = useState<string>();
+  const [listError, setListError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const mutation = useRef(0);
   useEffect(() => {
     let current = true;
+    let timer: ReturnType<typeof setTimeout>;
     setPlugins([]);
     setError(undefined);
-    void client?.call("plugin.list", {}).then(list => {
-      if (current) setPlugins(list);
-    }).catch(() => { if (current) setError("无法读取插件列表，请检查本机服务版本和插件配置"); });
-    return () => { current = false; };
+    setListError(undefined);
+    async function check() {
+      if (!client) return;
+      const before = mutation.current;
+      try {
+        const list = await client.call("plugin.list", {});
+        if (!current || before !== mutation.current) return;
+        setListError(undefined);
+        setPlugins(previous => {
+          // Editors sometimes replace the manifest in several writes. Retain
+          // the open frame, but surface the error until a valid revision arrives.
+          const next = list.map(p => {
+            if (!p.enabled || !p.error) return p;
+            const last = previous.find(item => item.enabled && item.id === p.id && item.path === p.path);
+            return last?.manifest ? { ...last, error: p.error } : p;
+          });
+          return JSON.stringify(next) === JSON.stringify(previous) ? previous : next;
+        });
+      } catch {
+        if (current && before === mutation.current) setListError("无法读取插件列表，请检查本机服务版本和插件配置");
+      } finally {
+        if (current && watch) timer = setTimeout(check, 2000);
+      }
+    }
+    const watch = !!desktopBridge;
+    void check();
+    return () => { current = false; clearTimeout(timer); mutation.current++; };
   }, [client, machine?.connectionEpoch]);
   async function run(action: (client: BoardClient) => Promise<PanelPlugin[]>) {
     if (!client || busy) return;
     setBusy(true);
     setError(undefined);
-    try { setPlugins(await action(client)); }
-    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-    finally { setBusy(false); }
+    const ticket = ++mutation.current;
+    try {
+      const list = await action(client);
+      if (ticket === mutation.current) setPlugins(list);
+    } catch (e) {
+      if (ticket === mutation.current) setError(e instanceof Error ? e.message : String(e));
+    } finally { mutation.current++; setBusy(false); }
   }
   const panels = plugins.flatMap(p => p.enabled && p.manifest
     ? p.manifest.contributes.panels.map(panel => ({ ...panel, key: p.id + "/" + panel.id, plugin: p })) : []);
-  return { client, machine, plugins, panels, error, busy, run };
+  return { client, machine, plugins, panels, error: error ?? listError, busy, run };
 }
 
 type Manager = ReturnType<typeof usePanelPlugins>;
@@ -50,6 +81,7 @@ const styles = StyleSheet.create({
 });
 
 export function PluginSettings({ manager, initial }: { manager: Manager; initial?: string }) {
+  const graph = useClient();
   const [path, setPath] = useState("");
   const [editing, setEditing] = useState(initial ?? "");
   const [removing, setRemoving] = useState("");
@@ -105,7 +137,54 @@ export function PluginSettings({ manager, initial }: { manager: Manager; initial
           })} />}
       </SettingsGroup>;
     })}
+    <SettingsGroup title="客户端 Cordis" description="重新加载内置功能和界面入口，保留当前工作区。"
+      action={<Button onPress={graph.reload}>重新加载客户端插件</Button>}>
+      <View style={styles.section}>
+        <Text selectable style={ui.hint}>当前版本 {graph.revision} · {graph.names.join("、")}</Text>
+      </View>
+    </SettingsGroup>
+    <CordisStatus client={client} />
   </>;
+}
+
+function CordisStatus({ client }: { client: BoardClient }) {
+  const [status, setStatus] = useState<Results["plugin.runtime"]>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    if (busy) return;
+    let current = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      try {
+        const value = await client.call("plugin.runtime", {});
+        if (!current) return;
+        setStatus(value);
+        setError(undefined);
+        timer = setTimeout(check, 4000);
+      } catch {
+        // Older daemons and personal workspaces do not expose local runtime management.
+        if (current) setStatus(undefined);
+      }
+    };
+    void check();
+    return () => { current = false; clearTimeout(timer); };
+  }, [client, busy]);
+  if (!status) return null;
+  async function reload() {
+    setBusy(true);
+    try { setStatus(await client.call("plugin.reload", {})); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  }
+  return <SettingsGroup title="Cordis 热更新" description="本机服务会自动加载 settings.json 中的插件配置和入口文件变更。"
+    action={<Button disabled={busy} onPress={() => void reload()}>{busy ? "加载中…" : "重新加载"}</Button>}>
+    <View style={styles.section}>
+      <Text selectable style={ui.hint}>当前版本 {status.revision} · {status.plugins.join("、")}</Text>
+      {status.providers.length > 0 && <Text selectable style={ui.hint}>自定义 Provider · {status.providers.join("、")}</Text>}
+      <ErrorText error={error || (status.error && "加载失败，已保留上一版。" + status.error)} />
+    </View>
+  </SettingsGroup>;
 }
 
 function PluginModel({ client, provider, title, value, change, values, effortTitle, speedTitle, setOption }: {
@@ -167,7 +246,7 @@ function PluginModel({ client, provider, title, value, change, values, effortTit
   </>;
 }
 
-function PluginFields({ plugin, machine, client, busy, save }: {
+export function PluginFields({ plugin, machine, client, busy, save }: {
   plugin: PanelPlugin; machine: Machine; client: BoardClient; busy: boolean; save(values: PanelPlugin["values"]): void;
 }) {
   const [values, setValues] = useState(plugin.values);
@@ -238,41 +317,74 @@ export function TaskSource({ task }: { task: Task }) {
 const policy = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
  content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">`;
 
+function panelFrame() {
+  const bundle = new URL("/panels/runtime.js", window.location.href).href;
+  const nonce = crypto.randomUUID();
+  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'nonce-${nonce}' blob:; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+    <style>body { margin: 0 }</style><script nonce="${nonce}" src="${bundle}" defer></script>`;
+}
+
 export function PluginPanel({ client, machine, panel, open, configure }: {
   client: BoardClient; machine: Machine; panel: Panel; open(task: Task): void; configure(): void;
 }) {
   const id = panel.plugin.id;
-  const [html, setHtml] = useState<string>();
+  const revision = panel.plugin.clientRevisions?.[panel.id];
+  const [html, setHtml] = useState(() => revision ? panelFrame() : "");
+  const [clientError, setClientError] = useState<string>();
   const [port, setPort] = useState<MessagePort>();
   const [content, setContent] = useState<Results["plugin.refresh"]>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
   const [starting, setStarting] = useState<string>();
   const frame = useRef<HTMLIFrameElement>(null);
+  const loadTimeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const tasks = machine.snapshot?.tasks;
   const action = useRef<(message: { type: string; key: string; background?: boolean }) => void>(() => {});
   const refreshing = useRef(false);
+  const sequence = useRef(0);
   async function refresh(force = false, preferCached = false) {
     if (refreshing.current) return;
     refreshing.current = true;
+    const ticket = ++sequence.current;
     setError(undefined);
     setLoading(true);
     try {
       const result = await client.call("plugin.refresh", { id, force, preferCached });
+      if (sequence.current !== ticket) return;
       setContent(result);
-      if (result.stale) setContent(await client.call("plugin.refresh", { id }));
+      if (result.stale) {
+        const fresh = await client.call("plugin.refresh", { id });
+        if (sequence.current === ticket) setContent(fresh);
+      }
     }
     catch (e) {
+      if (sequence.current !== ticket) return;
       setContent(previous => previous && { ...previous, stale: true });
       setError(e instanceof Error ? e.message : String(e));
-    } finally { refreshing.current = false; setLoading(false); }
+    } finally {
+      if (sequence.current === ticket) { refreshing.current = false; setLoading(false); }
+    }
   }
   useEffect(() => {
-    void client.call("plugin.panel", { id, panel: panel.id }).then(setHtml).catch(e => setError(String(e)));
+    if (revision && !port) return;
+    let current = true;
+    const timer = revision ? setTimeout(() => {
+      if (current) setClientError("面板加载超时，请检查客户端入口");
+    }, 15000) : undefined;
+    loadTimeout.current = timer;
+    void client.call("plugin.panel", { id, panel: panel.id, cordis: !!revision }).then(source => {
+      if (!current) return;
+      if (revision) port?.postMessage({ type: "client", source });
+      else { setClientError(undefined); setHtml(policy + source); }
+    }).catch(e => { clearTimeout(timer); if (current) setClientError(String(e)); });
+    return () => { current = false; clearTimeout(timer); };
+  }, [client, id, panel.id, revision, revision ? port : undefined]);
+  useEffect(() => {
     void refresh(false, true);
     const timer = setInterval(() => void refresh(), 60_000);
-    return () => clearInterval(timer);
-  }, [client, id, panel.id]);
+    return () => { sequence.current++; refreshing.current = false; clearInterval(timer); };
+  }, [client, id, panel.id, panel.plugin.hostRevision]);
   useEffect(() => () => port?.close(), [port]);
   useEffect(() => {
     const links = tasks?.filter(t => t.source?.pluginId === id).map(t => ({
@@ -311,8 +423,9 @@ export function PluginPanel({ client, machine, panel, open, configure }: {
       <Button onPress={configure}>插件设置</Button>
     </View>
     <ErrorText error={error} />
+    <ErrorText error={panel.plugin.error || clientError} />
     {html && <iframe title={panel.title} ref={frame} sandbox="allow-scripts" referrerPolicy="no-referrer"
-      style={{ flex: 1, width: "100%", border: 0, minHeight: 0 }} srcDoc={policy + html}
+      style={{ flex: 1, width: "100%", border: 0, minHeight: 0 }} srcDoc={html}
       onLoad={() => {
         const channel = new MessageChannel();
         // The sandbox has no storage access. Only expose this panel's own preferences.
@@ -320,7 +433,10 @@ export function PluginPanel({ client, machine, panel, open, configure }: {
         let preferences: string | null = null;
         try { preferences = localStorage.getItem(storageKey); } catch {}
         channel.port1.onmessage = ({ data }) => {
-          if (data?.type === "preferences") {
+          if (data?.type === "client-ready" || data?.type === "client-error") {
+            clearTimeout(loadTimeout.current);
+            setClientError(data.type === "client-error" ? "面板加载失败。" + String(data.error) : undefined);
+          } else if (data?.type === "preferences") {
             try {
               if (data.value === null) localStorage.removeItem(storageKey);
               else if (typeof data.value === "string" && data.value.length <= 65536) localStorage.setItem(storageKey, data.value);

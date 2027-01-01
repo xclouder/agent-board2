@@ -168,7 +168,10 @@ try {
   await wait(page.getByText("已关闭", { exact: true }));
   assert.ok(!await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("Ctrl+Alt+Shift+F8")));
   await page.getByText("恢复默认", { exact: true }).click();
-  await wait(page.getByText("Ctrl+Shift+K", { exact: true }));
+  // A running desktop instance can own the default key in a shared test session.
+  if (process.env.AGENTBOARD2_TEST_SKIP_GLOBAL_SHORTCUT === "1") {
+    await wait(page.getByText("Ctrl+Shift+K", { exact: true }).or(page.getByText(/快捷键已被占用/u)));
+  } else await wait(page.getByText("Ctrl+Shift+K", { exact: true }));
   const middleClickSwitch = page.getByRole("switch", { name: "全局连续两次按鼠标滚轮打开全局看板", exact: true });
   await wait(middleClickSwitch);
   if (process.platform === "win32") {
@@ -186,7 +189,7 @@ try {
   await checkQuickAsk(app, page, client);
   await client.call("provider.set", {
     providerId: "codex", config: { command: process.execPath, args: [resolve("tests/fixtures/agent.mjs"), "codex"],
-      env: { AGENTBOARD2_A2UI: "1" } },
+      env: { AGENTBOARD2_A2UI: "1", FIXTURE_TASK_EFFORTS: "1" } },
   });
   await client.call("provider.set", {
     providerId: "cursor", config: { command: process.execPath, args: [resolve("tests/fixtures/agent.mjs"), "cursor"] },
@@ -277,6 +280,16 @@ try {
   const closeDraft = page.getByRole("button", { name: "关闭弹窗", exact: true });
   const discard = page.getByRole("button", { name: "放弃并关闭", exact: true });
   const newTask = page.getByRole("button", { name: "新建任务", exact: true });
+  const executionSettings = page.getByRole("button", { name: "执行设置", exact: true });
+  const defaultEffort = page.getByRole("button", { name: "默认推理强度", exact: true });
+  const selectedEffort = (effort, model = "fixture-model") =>
+    page.getByText(`codex · ${model} · ${effort}`, { exact: true });
+  await executionSettings.click();
+  await defaultEffort.waitFor({ state: "visible", timeout: 30_000 });
+  await wait(selectedEffort("medium"));
+  await defaultEffort.click();
+  await page.getByRole("menuitem", { name: "high", exact: true }).click();
+  await wait(selectedEffort("high"));
   await closeDraft.click();
   await draft.waitFor({ state: "hidden" });
   await newTask.click();
@@ -320,9 +333,10 @@ try {
   const capture = page.getByRole("button", { name: "预览图片 capture.png", exact: true });
   await wait(capture);
   await wait(page.getByRole("button", { name: "预览附件 brief.txt" }));
-  await page.getByRole("button", { name: "执行设置", exact: true }).click();
+  await executionSettings.click();
+  await wait(selectedEffort("high"));
   await page.getByText("Fixture alternate", { exact: true }).click();
-  await wait(page.getByText("low", { exact: true }));
+  await wait(selectedEffort("low", "fixture-alternate"));
   await page.getByRole("switch", { name: "Fast", exact: true }).click();
   await closeDraft.click();
   await page.getByRole("button", { name: "继续编辑", exact: true }).click();
@@ -352,10 +366,14 @@ try {
   await wait(picker.getByText("UI Checkout", { exact: true }));
   assert.equal(await page.getByRole("switch", { name: "Fast", exact: true }).isChecked(), true);
   await page.getByText("Fixture model", { exact: true }).click();
-  await wait(page.getByText("high", { exact: true }));
+  await wait(selectedEffort("high"));
+  await page.getByRole("button", { name: "low", exact: true }).click();
+  await wait(selectedEffort("low"));
+  assert.match(await defaultEffort.innerText(), /high/u);
   assert.equal(await page.getByRole("switch", { name: "Fast", exact: true }).count(), 0);
   await page.getByRole("button", { name: "加入待办", exact: true }).click();
   const queued = await client.call("board.get", {});
+  assert.equal(queued.tasks.find(({ title }) => title === "Desktop workflow")?.execution?.options?.effort, "low");
   assert.equal(queued.tasks.find(({ title }) => title === "Desktop workflow")?.projectId,
     queued.projects.find(({ name }) => name === "UI Checkout")?.id);
   await page.getByRole("button", { name: /全局看板/u }).click();
@@ -366,10 +384,16 @@ try {
   assert.equal(await finishItem.count(), 0);
   await page.getByRole("menuitem", { name: "编辑", exact: true }).click();
   await page.getByLabel("任务描述", { exact: true }).fill("Submit the edited briefing");
+  await executionSettings.click();
+  await wait(selectedEffort("low"));
+  await defaultEffort.click();
+  await page.getByRole("menuitem", { name: "跟随模型", exact: true }).click();
+  await wait(selectedEffort("low"));
+  assert.match(await defaultEffort.innerText(), /跟随模型/u);
   await wait(capture);
   await page.getByRole("button", { name: "移除附件 brief.txt" }).click();
   await page.getByRole("button", { name: "保存修改", exact: true }).click();
-  await wait(page.getByText("Submit the edited briefing", { exact: true }));
+  await wait(workflowCard.getByText("Submit the edited briefing", { exact: true }));
   const disposable = await client.call("task.create", {
     projectId: queued.projects.find(({ name }) => name === "UI Checkout").id,
     title: "Disposable task", description: "Wait forever " + "long-path".repeat(40),
@@ -463,6 +487,9 @@ try {
   await wait(capture);
   assert.equal(await page.getByRole("button", { name: "预览附件 brief.txt" }).count(), 0);
   await page.getByRole("button", { name: "启动任务", exact: true }).click();
+  // Launch stays on the board. Reopen the running task from its card.
+  await wait(page.getByTestId("task-column-review").getByRole("button", { name: "Desktop workflow", exact: true }));
+  await workflowCard.click();
   await wait(page.getByText("fixture session", { exact: false }));
   await page.getByLabel("审核反馈", { exact: true }).fill("Which branch?");
   await page.getByRole("button", { name: "发送追问", exact: true }).click();
@@ -735,7 +762,8 @@ try {
   await page.getByLabel("新环境变量名称", { exact: true }).fill("DESKTOP_TEST");
   await page.getByLabel("DESKTOP_TEST", { exact: true }).fill("fixture value");
   await page.getByRole("button", { name: "保存", exact: true, disabled: false }).click();
-  await wait(page.getByRole("button", { name: "移除", exact: true }));
+  await wait(page.getByLabel("DESKTOP_TEST", { exact: true }).locator("..")
+    .getByRole("button", { name: "移除", exact: true }));
   await page.getByRole("button", { name: "AI Provider 账号", exact: true }).click();
   await wait(page.getByRole("heading", { name: "Antigravity Chat 登录", exact: true }));
   await page.getByRole("button", { name: "Chat 账号类型", exact: true }).click();

@@ -14,6 +14,11 @@ await cp(fonts, target, { recursive: true });
 
 // A classic script can run in an opaque-origin sandbox without importing the desktop renderer.
 await build({
+  entryPoints: [fileURLToPath(new URL("panel-frame.mjs", import.meta.url))],
+  outfile: fileURLToPath(new URL(dev ? "../public/panels/runtime.js" : "../dist/panels/runtime.js", import.meta.url)),
+  bundle: true, platform: "browser", format: "iife", target: "chrome120", minify: true, legalComments: "linked",
+});
+await build({
   entryPoints: [fileURLToPath(new URL("mermaid-frame.mjs", import.meta.url))],
   outfile: fileURLToPath(new URL(dev ? "../public/mermaid/renderer.js" : "../dist/mermaid/renderer.js", import.meta.url)),
   bundle: true,

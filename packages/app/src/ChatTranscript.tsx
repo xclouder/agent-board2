@@ -693,7 +693,8 @@ export function ChatMessage({ entry, highlighted, searchMatch, searchQuery, reve
   const foldedProse = mayFold && <View style={!full && { maxHeight: foldedHeight }}>
     <View onLayout={({ nativeEvent }) => setProseHeight(nativeEvent.layout.height)}>{prose}</View>
   </View>;
-  const message = <><Pressable nativeID={desktopTranscript ? rowId : undefined} onLongPress={longPress} accessibilityRole="summary"
+  const MessageBody = desktopTranscript ? View : Pressable;
+  const message = <><MessageBody nativeID={desktopTranscript ? rowId : undefined} onLongPress={longPress} accessibilityRole="summary"
     style={[styles.message, phoneLayout && styles.phoneMessage, phoneLayout && !user && styles.phoneReply,
       desktopTranscript && styles.desktopMessage, user && (phoneLayout ? styles.phoneUser : desktopTranscript ? styles.desktopUser : styles.user),
       highlighted && styles.marked]}>
@@ -757,7 +758,7 @@ export function ChatMessage({ entry, highlighted, searchMatch, searchQuery, reve
         ...(fork ? [{ icon: "branch" as const, label: "从这条回复创建分支", disabled: forkDisabled, run: () => { closeActions(); fork(); } }] : []),
       ]} /></ScrollView> : <ScrollView contentContainerStyle={styles.selectBody}><Text selectable style={styles.selectText}>{selection}</Text></ScrollView>}
     </AndroidChatSheet> : <Dialog title="消息操作" close={() => setActions(false)}>{messageActions}</Dialog>)}
-  </Pressable>
+  </MessageBody>
     {phoneLayout && user && rewind && <View style={styles.phoneRewind}>
       <ComposerIconButton icon="rewind" label="回退到这条消息" onPress={rewind} />
     </View>}

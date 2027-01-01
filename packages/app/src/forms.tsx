@@ -2,13 +2,14 @@ import { cachedLibrary, loadLibrary } from "./libraryCache";
 import { Definitions, ModeTabs, TaskPreview, resolveMembers, type Mode } from "./TaskPreview";
 import { SettingMenu } from "./ProviderSettings";
 import { canManageTeams, TeamNavigation } from "./teamNavigation";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useWindowDimensions, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { effortChoice, internalTaskProjectId, organizationVersions, type ChatAttachment, type Params, type Project, type Results, type Role, type Task, type TaskExecution } from "@agentboard2/protocol";
 import { TaskAttachments, TaskInput, useTaskAttachments } from "./TaskAttachments";
 import type { Machine } from "./useFleet";
 import { boardMachines } from "./boardMachines";
 import { desktopBridge } from "./connectionStorage";
+import { preference } from "./preference";
 import { cachedProviderModels, loadProviderModels, providerModelSignature } from "./providerModelsCache";
 import { Button, Dialog, ErrorText, Field, palette } from "./ui";
 import { ProjectPicker, ProjectRow, useRecentProjects } from "./ProjectPicker";
@@ -53,6 +54,11 @@ export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, o
   const providerSignature = providerModelSignature(activeProvider);
   const [model, setModel] = useState(task?.selectedOptions?.model ?? task?.execution?.model ?? undefined);
   const [effort, setEffort] = useState(task?.selectedOptions?.effort ?? task?.execution?.effort ?? undefined);
+  const effortPreference = useMemo(() => preference<string | undefined>(
+    providerId && !lockedProvider ? "agentboard2:task-effort:" + providerId : undefined,
+    "", undefined, value => value, String,
+  ), [providerId, lockedProvider]);
+  const preferredEffort = effortPreference.useVisible();
   const [fast, setFast] = useState(task?.selectedOptions?.speed === "priority");
   const supported = machine?.snapshot?.capabilities?.taskSettings;
   const client = machine?.status === "online" && supported ? fleet.clientFor(machine.key) : undefined;
@@ -139,8 +145,10 @@ export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, o
     choices.find(({ id }) => id === (catalog?.current ?? catalog?.defaultModel))?.id ?? choices[0]?.id;
   const settings = selected ? catalog?.settings?.[selected] : undefined;
   const efforts = settings?.efforts ?? [];
-  const intensity = [effort, settings?.defaultEffort].find((id) => id && efforts.includes(id)) ?? efforts[0];
-  const execution: Params<"task.create">["execution"] = providerId && (!supported || catalog) ? {
+  const effortOptions = efforts.map(id => effortChoice(providerId, id));
+  const intensity = [effort, preferredEffort, settings?.defaultEffort].find(id => id && efforts.includes(id)) ?? efforts[0];
+  const loadingEffort = efforts.length > 0 && preferredEffort === undefined;
+  const execution: Params<"task.create">["execution"] = providerId && (!supported || catalog) && !loadingEffort ? {
     providerId, options: selected ? {
       model: selected, effort: intensity, speed: settings?.fast ? fast ? "priority" : "default" : undefined,
     } : undefined,
@@ -179,9 +187,17 @@ export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, o
         </View>
         {error && <ErrorText error={error} />}
         <ChoiceList options={choices} selected={selected} onChange={(id) => { if (id !== selected) { onEdit?.(); changeModel(id); } }} />
-        {!!intensity && <>
-          <Text style={style.choiceLabel}>推理强度</Text>
-          <ChoiceList options={efforts.map((id) => effortChoice(providerId, id))} selected={intensity} onChange={(id) => { if (id !== intensity) { onEdit?.(); setEffort(id); } }} />
+        {!!intensity && !loadingEffort && <>
+          <View style={style.row}>
+            <Text style={style.choiceLabel}>推理强度</Text>
+            <SettingMenu label="默认推理强度"
+              value={`默认 · ${preferredEffort ? effortChoice(providerId, preferredEffort).label : "跟随模型"}`}
+              options={[{ id: "", label: "跟随模型" }, ...effortOptions]}
+              onSelect={effortPreference.setVisible} />
+          </View>
+          <ChoiceList options={effortOptions} selected={intensity} onChange={(id) => { if (id !== intensity) { onEdit?.(); setEffort(id); } }} />
+          {!!preferredEffort && !efforts.includes(preferredEffort) && !efforts.includes(effort ?? "") &&
+            <Text style={style.hint}>当前模型不支持默认强度 {effortChoice(providerId, preferredEffort).label}，本次使用模型默认值。</Text>}
           {providerId === "codex" && intensity === "persistent" && <Text style={style.hint}>Codex 将持续处理长任务，可随时停止。</Text>}
         </>}
         {settings?.fast && <View style={style.row}>

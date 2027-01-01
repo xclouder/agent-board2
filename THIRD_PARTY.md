@@ -1,5 +1,7 @@
 # Third-party code
 
+- The daemon uses the MIT-licensed `@deepseek-ai/cordis` and `@deepseek-ai/cosmokit` packages from DeepSeek Harness. Their license notices are included in the daemon packages.
+
 - The standalone macOS daemon includes the Node.js runtime and its LICENSE, node-pty, ripgrep, Koffi and transcribe.cpp with their native libraries and notices. The licenses directory includes notices for QRCode, the Model Context Protocol SDK, Agent Board and relay-wire.
 
 - Interactive forms use the Apache-2.0 licensed A2UI React renderer, web core and Markdown integration, and the MIT-licensed Model Context Protocol TypeScript SDK. Their licenses are included in the Windows desktop package.
