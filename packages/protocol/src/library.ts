@@ -24,7 +24,26 @@ export const mcpDefinition = z
   })
   .strict();
 export type McpDefinition = z.infer<typeof mcpDefinition>;
+export const createLocalSkill = z.object({
+  name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+  description: z.string().trim().min(1).max(400),
+  instructions: z.string().trim().min(1).max(300000),
+  files: z.array(z.object({ path: z.string().min(1).max(320), content: z.string().max(300000) })).max(64).optional(),
+}).strict();
+export const localSkillTool = {
+  name: "create_local_skill",
+  description: "When requested, create a reusable Skill in the current host's local library. Supply a lowercase slug, description, Markdown instructions (without front matter) and optional UTF-8 files with relative paths such as scripts/check.py. Never include credentials. Does not overwrite existing skills.",
+  input: createLocalSkill,
+};
+export interface LocalCandidate {
+  path: string;
+  name: string;
+  description?: string;
+  digest?: string;
+  error?: string;
+}
 export interface Artifact {
+  localOrigin?: "agent" | "import" | "directory";
   name: string;
   kind: "skill" | "mcp";
   version: string;
@@ -84,6 +103,8 @@ export const roleConfig = z.object({
 export type RoleConfig = z.infer<typeof roleConfig>;
 export type Role = RoleConfig & { id: string };
 export interface Library {
+  localLibrary?: { location: string; defaultLocation: string; sourceId?: string; scope: string };
+  localPreview?: LocalCandidate[];
   revision: number;
   sources: Source[];
   releases: Release[];
@@ -91,7 +112,13 @@ export interface Library {
   roles: Role[];
   bindings: { projectId: string; alias: string; name: string }[];
 }
+const directoryPath = z.string().trim().min(1).max(2048);
 export const libraryChange = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("previewSkills"), location: directoryPath }),
+  z.object({ op: z.literal("importSkills"), location: directoryPath,
+    items: z.array(z.object({ path: z.string().max(2048), digest: z.string().regex(/^[a-f0-9]{64}$/) })).min(1).max(500) }),
+  z.object({ op: z.literal("localDirectory"), location: directoryPath, preview: z.boolean().optional() }),
+  z.object({ op: z.literal("refreshLocal") }),
   z.object({ op: z.literal("sync"), source: sourceConfig.partial({ scope: true }) }),
   z.object({ op: z.literal("forget"), id: key }),
   z.object({ op: z.literal("select"), sourceId: key, name: key, digest: key }),

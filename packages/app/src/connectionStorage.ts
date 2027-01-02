@@ -14,6 +14,7 @@ export interface DesktopBridge {
   loginStart?(enabled?:boolean):Promise<boolean|null>;
   account?(action:"protect"|"read",value:string):Promise<string|null>;
   localConnection(workspace?:import("@agentboard2/protocol").Params<"workspace.open">): Promise<Connection>;
+  openSkills?(): Promise<void>;
   pickFolder(): Promise<string | null>;
   writeClipboardText?(text: string): Promise<void>;
   exportReply?(request: { format: ReplyExportFormat; question: string; answer: string }): Promise<{ path: string; copied: boolean }>;

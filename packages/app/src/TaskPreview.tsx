@@ -1,9 +1,8 @@
-import { modes as teamModes } from "./teamPlanning";
+import { edgeLabel } from "@agentboard2/protocol";
 import { useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { Catalog, Role, Roster } from "@agentboard2/protocol";
 import { ComposerIcon } from "./ComposerIcons";
-import { TeamGraph } from "./TeamGraph";
 import { Field, palette as p } from "./ui";
 
 export type Mode = "agent" | "role" | "team";
@@ -48,9 +47,9 @@ export function Definitions({db,mode,value,choose}: {
   return <View style={s.stack}>
     {items.length>5 && <Field label="筛选" placeholder="名称、组织或命名空间" value={query} onChange={search}/>}
     {list.map(item=>card(item.id,item.name,"members" in item?
-      item.members.map(m=>m.title).join(" · "):[item.providerId,item.model||"默认模型",item.persona].filter(Boolean).join(" · "),origin(db,item.id)))}
-    {!list.length && <Text style={s.hint}>{query?"没有匹配的配置":"暂无可用配置，请在「设置 → 能力库」添加或同步来源。"}</Text>}
-    {mode==="team"&&card("","临时组队","根据任务目标规划成员和分工","本次任务")}
+      item.canvas?[item.members.length+" 个角色",...item.canvas.edges.map(e=>edgeLabel(e)+(e.limit===undefined?"":"（最多 "+e.limit+" 次）"))].join(" · "):item.members.map(m=>m.title).join(" · "):[item.providerId,item.model||"默认模型",item.persona].filter(Boolean).join(" · "),origin(db,item.id)))}
+    {!list.length && <Text style={s.hint}>{query?"没有匹配的配置":mode==="team"?"还没有团队，点击「创建团队」开始编排。":"暂无可用配置，请在「设置 → 能力库」添加或同步来源。"}</Text>}
+
   </View>;
 }
 
@@ -78,37 +77,19 @@ function roleInfo(r: Role, fields?: ReactNode) {
 }
 
 export function TaskPreview({db,mode,value,agent,project,roleFields}:{
-  db?:Catalog;mode:Mode;value:string;agent:string;project:string;roleFields?:ReactNode;
+  db?:Catalog;mode:Exclude<Mode,"team">;value:string;agent:string;project:string;roleFields?:ReactNode;
 }) {
   const role=mode==="role"?db?.roles.find(r=>r.id===value):undefined;
-  const team=mode==="team"?db?.rosters.find(t=>t.id===value):undefined;
-  const item=role||team;
+  const item=role;
   const ref=db?.references?.[value];
-  const members=team&&db?resolveMembers(db,team):[];
-  const steps=members.filter((m,i)=>team?.mode==="autonomous"?i===0:!m.standby);
   return <View style={s.preview}>
-    <Text accessibilityRole="header" style={s.title}>{mode==="team"?"团队分工":mode==="role"?"角色预览":"执行预览"}</Text>
+    <Text accessibilityRole="header" style={s.title}>{mode==="role"?"角色预览":"执行预览"}</Text>
     {mode==="agent"?<>{line("执行器",agent)}{line("工作目录",project||"主机默认任务目录")}</>:
-      !item||!db?<Text style={s.hint}>{mode==="team"&&!value?"进入团队计划后可添加成员、设置依赖和审批分工。":"选择左侧配置后可查看执行详情。"}</Text>:
+      !item||!db?<Text style={s.hint}>选择角色后可查看执行详情。</Text>:
       <>
         <View style={s.row}><Text style={[s.bold,{flex:1}]}>{item.name}</Text><Text style={s.tag}>{origin(db,item.id)}</Text></View>
         {ref && <Text style={s.hint}>@{ref.scope} · {ref.commit?.slice(0,8)} · 只读</Text>}
         {role && roleInfo(role,roleFields)}
-        {team && <>
-          <Text style={s.hint}>{teamModes[team.mode??"temporary"].name} · {steps.length} 项任务 · {members.length-steps.length} 名候选专家　·　并行上限 {team.maxParallel}　·　最多修复 {team.maxRepairs} 次</Text>
-          {team.workflow && line("交叉评审", (team.workflow.trackMR ? "允许推送并创建或更新 MR" : "仅本地") +
-            " · 阻断至 " + team.workflow.threshold + (team.workflow.resume ? " · 原会话修复" : " · 新会话修复"))}
-          <TeamGraph key={team.id} compact members={[...steps,{...team.captain,title:"负责人汇总",write:false,needs:steps.map((_,i)=>i),instruction:"核对成员交付并汇总结果。"}]}/>
-          {line("负责人",team.captain.providerId+" · "+(team.captain.model||"默认模型"))}
-          {!!team.executionPrompt && line("执行要求",team.executionPrompt)}
-          {members.map((m,i)=><View key={i} style={s.card}>
-            <Text style={s.bold}>{i<steps.length?"T"+(i+1):"候选专家"} · {m.title}　{m.write?"可写":"只读"}</Text>
-            <Text style={s.body}>{m.instruction}</Text>
-            {!!m.verify && line("验收",m.verify)}
-            {line("执行", [m.role||m.providerId,m.model,m.policy==="manual"?"手动审批":""].filter(Boolean).join(" · "))}
-          </View>)}
-          {db.roles.filter(r=>members.some(m=>m.roleId===r.id)).map(r=><View key={r.id} style={s.card}><Text style={s.bold}>{r.name}</Text>{roleInfo(r)}</View>)}
-        </>}
         {ref && <Text style={s.hint}>启动时核对 Git 版本。配置变化后需重新确认。</Text>}
       </>}
   </View>;

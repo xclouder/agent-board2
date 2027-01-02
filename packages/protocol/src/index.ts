@@ -1,3 +1,5 @@
+export * from "./team-canvas.js";
+import {canvasSchema,type TeamCanvas,type CanvasRun} from "./team-canvas.js";
 import { Buffer } from "buffer";
 import { z } from "zod";
 import { sourceConfig, type SourceConfig, libraryChange, type Library, type RoleLock, roleConfig } from "./library.js";
@@ -479,6 +481,7 @@ export interface ChatTurnEnd {
 }
 
 export interface Message {
+  savedSkill?: { name:string; version:string; location:string; files:string[] };
   teamReply?: "submitted" | "waiting";
   ui?: import("./agent-ui.js").AgentSurface;
   id: string;
@@ -722,7 +725,7 @@ export interface Snapshot {
   tasks: Task[];
   providers: ProviderInfo[];
   chats?: Task[];
-  capabilities?: { teamAccess?: TeamAccess; providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; providerUsage?: boolean; chatProviderSwitch?: boolean; personalWorkspaces?: boolean; singleHostBoard?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; keyTasks?: boolean; taskSettings?: boolean; roleTaskOptions?: boolean; taskReviewActions?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; todoExecution?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
+  capabilities?: { teamAccess?: TeamAccess; providerDetection?: boolean; providerSettings?: boolean; providerModels?: boolean; providerUsage?: boolean; chatProviderSwitch?: boolean; personalWorkspaces?: boolean; singleHostBoard?: boolean; chatWorkspace?: boolean; chatWorkspaceWrite?: boolean; chatQueueActions?: boolean; chatQueueEditReceipts?: boolean; chatRewindReceipts?: boolean; chatForkFromReply?: boolean; chatCompaction?: boolean; chatContextClear?: boolean; chatMessageOutline?: boolean; chatFindOccurrences?: boolean; chatFindOrdered?: boolean; chatFindProse?: boolean; chatFindFileEdits?: boolean; chatContextCopy?: boolean; chatQuickCommands?: boolean; chatQuickCommandToolbar?: boolean; chatResumeHistory?: boolean; chatResumeScopes?: boolean; chatResumeHostWide?: boolean; chatResumePreview?: boolean; chatResumeSummaries?: boolean; chatResumeDepth?: boolean; chatResumeActions?: boolean; projectAssociations?: boolean; projectRemoval?: boolean; taskEditing?: boolean; keyTasks?: boolean; taskSettings?: boolean; roleTaskOptions?: boolean; taskReviewActions?: boolean; taskAttachments?: boolean; diagnostics?: boolean; taskWorkspace?: boolean; todoExecution?: boolean; teamCanvas?: boolean; quickAsk?: boolean; dictationVocabulary?: boolean; chatImages?: boolean; chatWorkers?: boolean; chatLinkPreview?: boolean; chatGitHubLinkPreview?: boolean; hostDictation?: boolean; workspaceDocuments?: boolean; workspaceFileLinks?: boolean; workspaceNativePaths?: boolean; workspaceDownload?: boolean; remoteChatBrowser?: boolean; remotePortPreview?: boolean; workspaceGitActions?: boolean; workspaceBranchCompare?: boolean; workspaceBranchSwitch?: boolean; workspaceComposer?: boolean; workspaceReview?: boolean; workspacePullRequest?: boolean; workspacePullRequestDiscussion?: boolean; workspacePullRequestFiles?: boolean; workspacePullRequestLines?: boolean };
   projectParent?: string;
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
@@ -1002,6 +1005,7 @@ export function teamCoverage(goal: string, members: TeamNode[]) {
   });
 }
 export interface Team {
+  canvas?: TeamCanvas; flow?: CanvasRun; queued?: boolean;
   mode?: TeamMode;
   experts?: TeamMember[];
   memory?: { from: number; text: string; at: string }[];
@@ -1039,6 +1043,7 @@ export interface Team {
 const teamAccess = z.enum(["off", "shared", "manage"]);
 export type TeamAccess = z.infer<typeof teamAccess>;
 export const rosterConfig = z.object({
+  canvas: canvasSchema.optional(),
   mode: teamMode.optional(),
   workflow: reviewWorkflow.optional(),
   shared: z.boolean().optional(),
@@ -1169,7 +1174,7 @@ export const requests = {
   "team.designer": z.object({}),
   "team.configureDesigner": workflowDesigner,
   "team.plan": z.object({ effort:id.optional(), providerId:id.optional(), mode: teamMode.optional(), projectId: id, goal: z.string().trim().min(1).max(8000), model: id.optional() }),
-  "team.start": z.object({ todo, orgVersions, mode: teamMode.optional(),
+  "team.start": z.object({ queued:z.boolean().optional(), todo, orgVersions, mode: teamMode.optional(),
     workflow: reviewWorkflow.optional(),
     rosterId: id.optional(), taskTitle: z.string().trim().max(180).optional(),
     executionPrompt: z.string().trim().max(2000).optional(),
@@ -1181,7 +1186,7 @@ export const requests = {
     members: z.array(teamMember).min(1).max(48),
   }),
   "team.control": z.object({ orgVersions,
-    id, action: z.enum(["pause", "resume", "cancel", "complete", "retry", "archive", "restore", "halt", "add", "amend", "remove", "assign", "release", "message", "claim", "dismiss"]),
+    id, action: z.enum(["pause", "resume", "cancel", "complete", "retry", "archive", "restore", "halt", "add", "amend", "remove", "assign", "release", "message", "claim", "dismiss","supplyMR","chooseRoute","allowReturn","finishIssues"]),
     index: z.number().int().nonnegative().optional(), member: teamMember.optional(),
     revision: z.number().int().nonnegative().optional(), text: z.string().trim().min(1).max(4000).optional(),
   }),

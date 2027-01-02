@@ -7,7 +7,7 @@ export function installGlobalShortcut(assertRenderer, channel, filename, default
   let shortcut = defaultKey;
   let registered = false;
   const valid = value => typeof value === "string" && (!value ||
-    /^(?:(?:Ctrl|Alt|Shift|Super)\+){1,4}(?:Space|[A-Z0-9]|F(?:[1-9]|1[0-2]))$/.test(value));
+    /^(?:(?:Ctrl|Alt|Shift|Super)\+){1,4}(?:Space|[A-Z0-9`=\[\]\\;',./-]|F(?:[1-9]|1[0-2]))$/.test(value));
   try {
     const saved = JSON.parse(readFileSync(path, "utf8")).shortcut;
     if (valid(saved)) shortcut = saved;

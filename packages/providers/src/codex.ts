@@ -1,3 +1,5 @@
+import { teamBridge } from "./team-mcp.js";
+import { localSkillTool } from "@agentboard2/protocol";
 import { codexPlan } from "./plan-usage.js";
 import { registerSkills, skillInput } from "./role-skills.js";
 import { mcpOverrides, verifyMcp } from "./role-mcp.js";
@@ -312,6 +314,8 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
   const declineForm = (method: string, params: Record<string, unknown>) =>
     replyMode === "plain" && method === "mcpServer/elicitation/request" && params.serverName === "agentboard2_ui";
   const rpc = new JsonRpcProcess(configured, false, signal);
+  let bridge: Awaited<ReturnType<typeof teamBridge>> | undefined;
+  let call: RunHooks["teamTool"];
   try {
     await initializeCodex(rpc);
     const roleSkills = await registerSkills(launch, rpc);
@@ -322,8 +326,17 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
       sandbox: launch.approval === "full-access" ? "danger-full-access"
         : launch.approval === "manual" ? "read-only" : "workspace-write",
     };
+    const overrides = await mcpOverrides(launch,rpc);
+    if (launch.localSkills && launch.roleMcp?.mode !== "only") {
+      bridge = await teamBridge([localSkillTool], () => call);
+      const {name, command, args, env} = bridge.config;
+      const servers = overrides.config?.mcp_servers ?? {};
+      if (Object.hasOwn(servers,name)) throw Error("内置能力库 MCP 名称冲突");
+      servers[name] = {command,args,env:Object.fromEntries(env.map(item=>[item.name,item.value]))};
+      overrides.config = {mcp_servers:servers};
+    }
     const response = record(await rpc.request(previousId ? "thread/resume" : "thread/start", {
-      ...await mcpOverrides(launch,rpc),
+      ...overrides,
       ...(!previousId && launch.teamTools?.length && { dynamicTools: launch.teamTools }),
       ...(previousId && { threadId: previousId, excludeTurns: true }),
       cwd: launch.cwd,
@@ -359,7 +372,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
         },
       }, workers.approvalContext(threadId, turnId, itemId));
     };
-    const closeWorkers = (error: Error) => workers.close(error);
+    const closeWorkers = (error: Error) => { bridge?.close(); workers.close(error); };
     rpc.onNotify = background;
     rpc.onRequest = backgroundRequest;
     rpc.onClose = closeWorkers;
@@ -740,6 +753,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
             early.some(({ method, params }) => bindCompactTurn(method, params));
             return await completion.promise;
           }
+          call = hooks.teamTool;
           await roleSkills?.verify();
           const skill = /^\/([\w-]+)(?=\s|$)/u.exec(prompt)?.[1];
           if (skill && !loadedSkills) await refreshControls();
@@ -768,6 +782,7 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
           bindTurn(startedId);
           return await completion.promise;
         } finally {
+          call = undefined;
           boundTurn.resolve(undefined);
           clearTimeout(timer);
           rpc.onNotify = background;
@@ -781,9 +796,10 @@ export async function codexSession(launch: Launch, previousId?: string, signal?:
           activeTurn = undefined;
         }
       },
-      close: () => rpc.close(),
+      close: () => { bridge?.close(); return rpc.close(); },
     };
   } catch (error) {
+    bridge?.close();
     await rpc.close();
     throw error;
   }

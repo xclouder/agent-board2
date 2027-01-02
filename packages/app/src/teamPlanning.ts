@@ -2,7 +2,7 @@ import { teamMember, type Team, requests, splitTeamPlan, type Catalog, type Team
 
 export const modes: Record<TeamMode, {name:string; hint:string}> = {
   fixed:{name:"固定流程",hint:"描述必须经过的步骤。按依赖和验收结果派发，执行方法交给成员。"},
-  temporary:{name:"临时组队",hint:"输入目标，由规划助手分工。运行时可增补成员、调整任务，满意后保存为团队。"},
+  temporary:{name:"旧版计划",hint:"兼容已有团队的分工与执行记录。"},
   autonomous:{name:"自主协作",hint:"先启动一名协调者。专家只在收到请求后加入，独立会话完成后自动回信。"},
 };
 

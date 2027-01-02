@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -220,6 +220,16 @@ if (ownsInstance) void app.whenReady().then(() => {
     else activeWorkspaces.delete(event.sender);
     const direct=await startDaemon();
     return workspace?daemonRequest(direct,"workspace.open",workspace):direct;
+  });
+  ipcMain.handle("agentboard2:open-skills", async (event) => {
+    assertRenderer(event);
+    const local = await startDaemon();
+    const workspace = activeWorkspaces.get(event.sender);
+    const direct = workspace ? await daemonRequest(local, "workspace.open", workspace) : local;
+    const { localLibrary } = await daemonRequest(direct, "team.library");
+    if (!localLibrary || !(await lstat(localLibrary.location)).isDirectory()) throw Error("本地能力库目录不可用");
+    const failure = await shell.openPath(localLibrary.location);
+    if (failure) throw Error(failure);
   });
   ipcMain.handle("agentboard2:folder", async (event) => {
     assertRenderer(event);

@@ -1,3 +1,4 @@
+import { validateCanvas, beginCanvas, advanceCanvas, canvasPrompt, type CanvasRun } from "@agentboard2/protocol";
 import { expertTask, checkWaits, queueReason, roleKey } from "./team-scheduler.js";
 import { randomUUID } from "node:crypto";
 import { defaultDesignerPrompt, type WorkflowDesigner, splitTeamPlan, teamCoverage, teamTools, teamToolSpecs, teamMember, type TeamMember, type Team, type TeamNote, type Params, type TokenCounts } from "@agentboard2/protocol";
@@ -67,6 +68,7 @@ export class Teams {
   // Derive the outbox from settled replies. The board persists delivery receipts
   // with the receiving turn so a restart cannot redeliver the same request.
   private notes(team: Team) {
+    if(team.canvas)return [];
     const notes: TeamNote[] = (team.mail ?? []).map(n => {
       const target = this.entry(team.members[n.to]);
       return { ...n, delivered: !!target && (!!target.accepted?.includes(n.id) || target.messages.some(m => m.id === n.id)) };
@@ -127,7 +129,7 @@ export class Teams {
       }
       return { ...m, submitted: !!output, tokens: totals(rows),
         activity:recentSteps.at(-1),recentSteps,
-        waitingFor:waiting.length ? "等待回信 "+waiting.join("、") : !entry && !m.removed && m.needs.every(i=>this.result(team.members[i])) ? this.waitReason(team,m) : undefined,
+        waitingFor:waiting.length ? "等待回信 "+waiting.join("、") : (!team.flow || team.flow.active===index) && !entry && !m.removed && m.needs.every(i=>this.result(team.members[i])) ? this.waitReason(team,m) : undefined,
         evidence: output?.slice(-1800), error: m.error || (entry && entry.task.error) || undefined };
     });
     return { ...team, notes: this.notes(team), members, plannerTokens };
@@ -144,13 +146,13 @@ export class Teams {
       const tokens = totals(this.store.state.tasks.flatMap(({ task }) => ids.has(task.id) && task.tokens ? [task.tokens] : []));
       const done = nodes.filter(n => this.result(n)).length;
       const last = tasks.find(task => task.id === nodes.at(-1)?.taskId);
-      const issue = t.status === "completed" ? undefined : t.staged ? "待批准" : t.status === "paused" ? "调度已暂停" :
+      const issue = t.status === "completed" ? undefined : t.queued ? "待启动" : t.flow?.waiting ? ({mr:"等待 MR 链接",limit:"达到退回上限",choice:"等待选择交接"})[t.flow.waiting] : t.staged ? "待批准" : t.status === "paused" ? "调度已暂停" :
         tasks.some(task => task.permission) ? "等待授权" :
         nodes.some((n,i) => n.error || n.taskId && !rows[i] || n.released && n.pool) || tasks.some(task => task.error) ? "需要处理" :
         tasks.some(task => task.stage === "running" && !task.active) ? "等待继续" : undefined;
       const createdAt = t.createdAt ?? tasks[0]?.createdAt ?? new Date(0).toISOString();
       const updatedAt = [createdAt,t.events?.at(-1)?.at ?? "",...tasks.map(task => task.updatedAt)].sort().at(-1)!;
-      const stage = t.staged ? "todo" : t.status === "completed" ? "done" : last?.stage === "review" ? "review" : "running";
+      const stage = t.staged || t.queued ? "todo" : t.status === "completed" ? "done" : !t.canvas && last?.stage === "review" ? "review" : "running";
       return [{ id:t.todoId ?? "objective-" + t.id, teamId:t.id, projectId:t.projectId, cwd:"",
         title:t.taskTitle || t.goal, description:t.goal, createdAt, updatedAt, stage, active:stage === "running" && !issue,
         tokens, teamMain:{ label:t.rosterId ? t.name || "常驻团队" : t.name ? "临时团队 · " + t.name : "临时团队",
@@ -168,7 +170,7 @@ export class Teams {
 
   private remember(state: import("./store.js").State, t: Team) {
     const rows = (state.projectRoles ??= {})["project:"+t.projectId] ??= [];
-    for (const m of [...(t.experts ?? []), ...t.members.slice(0,-1)]) {
+    for (const m of [...(t.experts ?? []), ...(t.canvas?t.members:t.members.slice(0,-1))]) {
       if (!m.role || m.pool || rows.some(r => roleKey(r) === roleKey(m)) || rows.length >= 128) continue;
       rows.push({ role:m.role, title:m.role, roleId:m.roleId, persona:m.persona,
         instruction:m.persona || m.role, providerId:m.providerId, model:m.model, effort:m.effort,
@@ -232,7 +234,7 @@ export class Teams {
 
   tools(taskId: string) {
     const actor = this.identity(taskId);
-    if (!actor) return [];
+    if (!actor || actor.team.canvas) return [];
     if (actor.team.designerTaskId === taskId)
       return teamToolSpecs.filter(t => ["agent_teams_status","agent_teams_create","agent_teams_edit_plan"].includes(t.name));
     return teamToolSpecs.filter(t => {
@@ -392,7 +394,7 @@ export class Teams {
     return "团队已更新";
   }
 
-  start({ todo, orgVersions, mode, workflow, rosterId, taskTitle, executionPrompt, stagedId, revision, captainControl, projectId, goal, members, captain, name, maxParallel, maxRepairs, sourceTaskId }: Params<"team.start">) {
+  start({ queued, todo, orgVersions, mode, workflow, rosterId, taskTitle, executionPrompt, stagedId, revision, captainControl, projectId, goal, members, captain, name, maxParallel, maxRepairs, sourceTaskId }: Params<"team.start">) {
     const snapshot = this.board.snapshot();
     if (!snapshot.projects.some(p => p.id === projectId)) throw new Error("请选择有效项目");
     if (sourceTaskId) {
@@ -404,7 +406,9 @@ export class Teams {
     const roster = this.board.library.roster(rosterId);
     if (rosterId && !roster) throw new Error("常驻团队已移除");
     if (roster) name = roster.name;
-    if (roster && rosterId?.startsWith("org:")) {
+    const canvas=roster?.canvas;
+    if((canvas||queued) && stagedId) throw Error("不能将草稿切换为画布或待办");
+    if (roster && (canvas || rosterId?.startsWith("org:"))) {
       ({ members, captain, executionPrompt, maxParallel, maxRepairs, workflow, mode } = roster);
       captainControl = false;
     }
@@ -421,16 +425,24 @@ export class Teams {
     const locks = this.board.library.plan(members,projectId);
     for (const member of members) {
       const lock = locks.find(l => l.role.id === member.roleId);
-      if (lock && lock.role.providerId !== member.providerId) throw new Error("角色执行器已变更，请重新绑定");
+      if (!canvas && lock && lock.role.providerId !== member.providerId) throw new Error("角色执行器已变更，请重新绑定");
     }
     members = steps;
+    if (canvas) {
+      if(mode!=="fixed" || workflow || experts.length)throw Error("不兼容的画布配置");
+      validateCanvas(canvas,members);
+      members=members.map(m=>{
+        const r=locks.find(l=>l.role.id===m.roleId)!.role;
+        return {...m,role:r.name,providerId:r.providerId,model:r.model,effort:r.effort};
+      });
+    }
     if (workflow) {
       // Bind verification to the approved commands even when the implementation report is truncated.
       members = members.map(m => m.kind === "verification" && !m.verify ? { ...m, verify: members[0].verify } : m);
       captainControl = false;
       maxRepairs ??= 2;
     }
-    const plan: Member[] = [...members.map(m => workflow ? { ...m, workflowStep: true } : m), {
+    const plan: Member[] = canvas ? members : [...members.map(m => workflow ? { ...m, workflowStep: true } : m), {
       ...captain, title: "负责人汇总", write: false, needs: members.map((_, i) => i),
       instruction: "核对各成员交付与团队目标，汇总成果、验证情况、冲突和未解决的问题，提交给用户验收。",
     }];
@@ -452,9 +464,10 @@ export class Teams {
       return this.get(stagedId);
     }
     const original = todo && this.board.executionTodo(todo);
-    const team: Team = { id: randomUUID(), mode, experts, workflow, todoId: original?.id, organizationVersions, rosterId, taskTitle, projectId, goal, members: plan, status: "running", revision: 0,
+    const team: Team = { id: randomUUID(), mode, experts, workflow, todoId: original?.id, organizationVersions, rosterId, taskTitle, projectId, goal, members: plan, status: queued?"paused":"running", revision: 0,
+      queued,canvas,flow:canvas?beginCanvas(canvas,goal):undefined,
       createdAt: original?.createdAt ?? new Date().toISOString(), name, executionPrompt, sourceTaskId, maxParallel: maxParallel ?? 6, maxRepairs: maxRepairs ?? 0 };
-    logEvent(team, "批准计划，开始调度");
+    logEvent(team, queued?"加入待办":"开始执行团队任务");
     this.store.update(state => {
       this.remember(state,team);
       // Replace the pending card with the team objective in one transaction.
@@ -507,6 +520,14 @@ export class Teams {
     if (team.staged && ["resume", "pause", "halt", "message", "retry", "complete"].includes(action)) throw new Error("请先批准团队计划");
     if (team.archived && action !== "restore") throw new Error("归档团队只读");
     if (closed && !["archive", "restore"].includes(action)) throw new Error("团队已结束");
+    if(action==="supplyMR"||action==="allowReturn"||action==="chooseRoute"||action==="finishIssues"){
+      if(!team.canvas||!team.flow?.waiting||revision===undefined)throw Error("交接状态已变化");
+      this.transition(team,advanceCanvas(team.canvas,team.flow,{action,index,text}));
+      return this.view(this.get(id));
+    }
+    if(team.canvas && (!["archive","restore","cancel","pause","halt","resume","retry"].includes(action)
+      || (team.flow?.waiting && !["archive","cancel","restore"].includes(action))
+      || (action==="retry" && index!==team.flow?.active))) throw Error("请按画布交接规则处理当前任务");
     if (team.frozen && !["archive", "resume", "cancel", "complete", "dismiss"].includes(action)) throw new Error("请先显式恢复团队");
     if (!team.staged && team.mode === "fixed" && !(node?.requestedBy && action==="remove") && ["remove","release","amend","assign","claim"].includes(action))
       throw Error("固定流程不能变更已批准节点，请复用为新计划");
@@ -544,6 +565,7 @@ export class Teams {
           t.status = "completed";
           t.manuallyCompleted = true;
         } else if (!closed) t.status = action === "resume" ? "running" : action === "cancel" || action === "archive" ? "cancelled" : "paused";
+        if(action==="resume" || action==="cancel" || action==="archive" || action==="complete") delete t.queued;
         t.frozen = action === "halt";
         delete t.pendingDecision;
         if (action === "archive") Object.assign(t, this.view(t), { archived: true });
@@ -875,23 +897,55 @@ export class Teams {
     return false;
   }
 
+  private transition(team:Team, next:CanvasRun) {
+    const from=team.flow!.active;
+    this.mutate(team.id,t=>{
+      t.flow=next;
+      if(next.waiting){
+        t.status="paused";
+        logEvent(t, {mr:"等待补充 MR 链接",limit:"已达退回上限，等待处理",choice:"未能确定交接条件，请选择"}[next.waiting],from);
+      }else if(next.outcome){
+        t.status="completed";
+        logEvent(t,next.outcome==="done"?"交付结论":"保留遗留问题并结束",from);
+      }else{
+        t.status="running";
+        const target=t.members[next.active];
+        if(target.taskId)this.detach(target,"画布再次交接");
+        logEvent(t,t.members[from].title+" → "+target.title,next.active);
+      }
+    });
+    if(next.outcome && team.sourceTaskId) this.board.teamReport(team.sourceTaskId,"report-"+team.id,
+      (next.outcome==="done"?"团队结论":"团队遗留问题")+"\n"+(next.report??"").slice(-4000));
+  }
+
   private dispatch(team: Team) {
-    if (team.staged || team.archived || this.fallback(team)) return;
-    if (team.workflow ? this.inspectWorkflow(team) : this.inspect(team)) return;
-    const last = this.entry(team.members.at(-1)!);
-    const captain = this.store.state.tasks.find(e => e.task.id === (team.captainTaskId ?? team.sourceTaskId));
-    const report = last && this.result(team.members.at(-1)!);
-    if (captain && report && last) this.board.teamReport(captain.task.id, "report-" + last.task.id,
-      "团队汇总 · " + (team.name || team.goal) + "\n" + report.slice(0, 4000));
-    if (last && last.task.stage === "done") {
-      this.mutate(team.id, t => { t.status = "completed"; logEvent(t, "团队验收完成"); });
-      return;
+    if (team.staged || team.archived) return;
+    if(team.canvas && team.flow){
+      const member=team.members[team.flow.active];
+      const report=this.reportText(member);
+      if(report){
+        this.transition(team,advanceCanvas(team.canvas,team.flow,{report,taskId:member.taskId}));
+        return;
+      }
+    } else {
+      if (this.fallback(team)) return;
+      if (team.workflow ? this.inspectWorkflow(team) : this.inspect(team)) return;
+      const last = this.entry(team.members.at(-1)!);
+      const captain = this.store.state.tasks.find(e => e.task.id === (team.captainTaskId ?? team.sourceTaskId));
+      const report = last && this.result(team.members.at(-1)!);
+      if (captain && report && last) this.board.teamReport(captain.task.id, "report-" + last.task.id,
+        "团队汇总 · " + (team.name || team.goal) + "\n" + report.slice(0, 4000));
+      if (last && last.task.stage === "done") {
+        this.mutate(team.id, t => { t.status = "completed"; logEvent(t, "团队验收完成"); });
+        return;
+      }
     }
     const results = team.members.map(m => this.result(m));
-    if (this.recordReports(team, results)) return;
+    if (!team.canvas && this.recordReports(team, results)) return;
     const notes = this.notes(team);
     for (const [index, member] of team.members.entries()) {
       const entry = this.entry(member);
+      if(team.flow && index!==team.flow.active)continue;
       if (member.error || member.removed || (member.taskId && !entry) || this.busy(this.get(team.id), member) ||
           member.needs.some(n => !results[n]) || (member.write && this.writerBusy(team.projectId))) continue;
       let attemptId = member.taskId;
@@ -952,7 +1006,7 @@ export class Teams {
             member.handoff ? "上一轮交接（仅供参考）：" + member.handoff : "",
             member.write ? "按职责修改项目，保留其他人的工作。" : "只读任务，不得修改任何项目文件。",
             "完成后请提交结果，说明证据和限制。不要派生其他团队。",
-            !team.workflow && index < team.members.length-1 && !team.experts?.length ? "用 agent_teams_context 共享发现、读取报告，不要发布密钥。" : "",
+            !team.canvas && !team.workflow && index < team.members.length-1 && !team.experts?.length ? "用 agent_teams_context 共享发现、读取报告，不要发布密钥。" : "",
             team.experts?.length && index < team.members.length-1 ? [
               "批准的专家目录：" + JSON.stringify(this.directory(team).map(x=>[x.expert,x.group,x.name,x.capability.slice(0,160)])),
               "按需用 agent_teams_discover 查能力、agent_teams_request_help 求助，传递必要的资料摘要。请求后结束本回合，写 [TEAM_WAIT]，系统自动回传。用 agent_teams_context 读写团队发现和读取报告。禁止转发密钥。",
@@ -960,7 +1014,7 @@ export class Teams {
               "团队发现（仅供参考）：" + JSON.stringify(team.memory?.slice(-4) ?? []),
             ].join("\n") : "",
             "你是成员 " + (index + 1) + "。团队：" + team.members.map((m, n) => (n + 1) + "." + m.title).join("，"),
-            "可单独一行写 [TEAM_TO:编号] 留言正文，最多500字，累计最多30条。对方启动或回合结束后送达。" +
+            team.canvas && team.flow ? canvasPrompt(team.canvas,team.flow) : "可单独一行写 [TEAM_TO:编号] 留言正文，最多500字，累计最多30条。对方启动或回合结束后送达。" +
               "若必须等待并行成员回复，末行写 [TEAM_WAIT] 并结束回合，不要等待下游任务。",
             index === team.members.length - 1 && team.members.some(n => n.acceptance) ?
               "按覆盖表逐项核对，明确列出未分配或未通过的目标：" + JSON.stringify(teamCoverage(team.goal, this.view(team).members)) : "",

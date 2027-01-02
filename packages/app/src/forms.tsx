@@ -1,4 +1,5 @@
 import { cachedLibrary, loadLibrary } from "./libraryCache";
+import { CanvasEditor } from "./TeamCanvas";
 import { Definitions, ModeTabs, TaskPreview, resolveMembers, type Mode } from "./TaskPreview";
 import { SettingMenu } from "./ProviderSettings";
 import { canManageTeams, TeamNavigation } from "./teamNavigation";
@@ -224,6 +225,8 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
   const navigate = useContext(TeamNavigation);
   const [mode, setMode] = useState<Mode>("agent");
   const {width,height} = useWindowDimensions();
+  const [editingTeam, editTeam] = useState<string>();
+  const supportsCanvas=machine?.snapshot?.capabilities?.teamCanvas;
   const [choice, chooseMode] = useState("");
   const todo = draft && { id: draft.id, updatedAt: draft.updatedAt };
   const availableTeams = (!draft || (machine?.snapshot?.capabilities?.todoExecution && !draft.roleLabel && !draft.teamId && !draft.source)) && kind==="task" && canManageTeams(machine) && !!navigate;
@@ -339,20 +342,17 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
     if (custom && draft?.draftAttachmentCount) throw new Error("请先移除附件并保存待办，再使用角色或团队");
     if (custom && !availableTeams) throw new Error("团队管理权限已关闭，请重新选择执行方式");
     if (custom && (!selectedProject || path.trim() || files.items.length)) throw new Error("角色和团队任务请选择主机上的项目，使用项目目录和纯文本描述");
-    if (custom && (!catalog || (mode==="role" ? !role : choice && !roster)))
+    if (custom && (!catalog || (mode==="role" ? !role : !roster)))
       throw new Error("配置不可用，请重新选择");
-    if (mode==="team" && start && roster && catalog) {
+    if (mode==="team" && roster && catalog) {
+      if(!supportsCanvas && (!start || roster.canvas)) throw Error("请先更新主机以使用团队画布和待办");
       const team=await fleet.clientFor(key).call("team.start",{
-        todo, projectId:selectedProject!.id,goal:body.trim(),taskTitle:title.trim()||undefined,
+        queued:!start||undefined,todo, projectId:selectedProject!.id,goal:body.trim(),taskTitle:title.trim()||undefined,
         mode:roster.mode, rosterId:roster.id, name:roster.name, executionPrompt:roster.executionPrompt,
         captain:roster.captain, members:resolveMembers(catalog,roster),maxParallel:roster.maxParallel,
         maxRepairs:roster.maxRepairs, workflow:roster.workflow, orgVersions:organizationVersions(catalog),
       });
-      navigate?.({machineKey:key,projectId:selectedProject!.id,id:team.id});
-      return;
-    }
-    if (custom && mode==="team") {
-      navigate?.({todo,machineKey:key,projectId:selectedProject!.id,goal:body.trim(),taskTitle:title.trim(),rosterId:choice||undefined});
+      if(start)navigate?.({machineKey:key,projectId:selectedProject!.id,id:team.id});
       return;
     }
     const client = fleet.clientFor(key);
@@ -381,7 +381,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
   }
 
   useEffect(() => {
-    if (Platform.OS !== "web" || kind !== "task" || picking || confirmExit) return;
+    if (Platform.OS !== "web" || kind !== "task" || picking || confirmExit || editingTeam!==undefined) return;
     // React Native Web closes modals on keyup. The IME may have ended composition
     // by then, or consumed the keydown entirely. Require a matching plain Escape.
     let composing = false;
@@ -400,17 +400,17 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
       escapePressed = false;
     }, options);
     return () => controller.abort();
-  }, [kind, picking, confirmExit]);
+  }, [kind, picking, confirmExit, editingTeam]);
 
   useEffect(() => {
-    if (Platform.OS !== "web" || kind !== "task" || picking || confirmExit) return;
+    if (Platform.OS !== "web" || kind !== "task" || picking || confirmExit || editingTeam!==undefined) return;
     const submit = (event: KeyboardEvent) => {
       if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.repeat || event.isComposing || event.defaultPrevented) return;
       if (document.querySelectorAll('[role="dialog"]').length !== 1 || document.querySelector('[role="menu"]')) return;
       event.preventDefault();
       event.stopPropagation();
-      if (!canSave || (mode === "role" && !choice) || (expanded && !custom && !execution)) return;
-      submitTask(expanded && mode !== "team");
+      if (!canSave || (custom && !choice) || (expanded && !custom && !execution)) return;
+      submitTask(expanded);
     };
     window.addEventListener("keydown", submit, true);
     return () => window.removeEventListener("keydown", submit, true);
@@ -427,11 +427,13 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
     recent={recent} selected={selectedProject?.id} close={() => setPicking(false)} choose={chooseProject} />;
 
   const previewing=kind==="task" && expanded && availableTeams;
-  const split=previewing && width>=940;
-  const preview=previewing && <TaskPreview db={catalog} mode={mode} value={choice} roleFields={role && fields}
+  const split=previewing && mode!=="team" && width>=940;
+  const preview=previewing && mode!=="team" && <TaskPreview db={catalog} mode={mode} value={choice} roleFields={role && fields}
     agent={[execution?.providerId??"自动",execution?.options?.model||"默认模型",execution?.options?.effort].filter(Boolean).join(" · ")}
     project={path||selectedProject?.path||""}/>;
-  const invalidChoice = custom && (!catalog || (mode==="role" ? !role : !!choice && !roster));
+  const invalidChoice = custom && (!catalog || (mode==="role" ? !role : !roster || !selectedProject || !body.trim() || files.items.length>0));
+  if(editingTeam!==undefined && catalog && libraryClient)return <CanvasEditor client={libraryClient} db={catalog} roster={catalog.rosters.find(r=>r.id===editingTeam)}
+    goal={body} useAfter close={()=>editTeam(undefined)} saved={(_,id)=>{chooseMode(id);markEdited();setError(undefined);editTeam(undefined);}}/>;
   return <Dialog title={previewing?"执行设置":labels[kind]} close={requestClose}
     keyboardClose={kind === "task" && !draft ? () => { if (!busy && !reading) setConfirmExit(true); } : undefined}
     maxWidth={split ? 1100 : kind === "task" ? expanded ? 720 : 600 : undefined}>
@@ -441,11 +443,11 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
       {kind === "task" && <>
         <View style={style.section}>
           {!expanded && <Text style={style.heading}>记录想法</Text>}
-          <TaskInput add={addFiles} disabled={busy || reading || files.pending} remaining={3 - attachmentCount}
+          {mode==="team"&&!files.items.length?<Field label={draft?"任务描述":"任务详情"} value={body} onChange={value=>{markEdited();setBody(value)}} multiline placeholder="想做什么？希望得到什么结果？"/>:<><TaskInput add={addFiles} disabled={busy || reading || files.pending} remaining={3 - attachmentCount}
             error={unsupported ? "请更新主机 Daemon 后再保存带附件的任务" : fileError}>
             <Field label={draft ? "任务描述" : "任务详情"} value={body} onChange={(value) => { markEdited(); setBody(value); }} multiline autoFocus={!expanded} placeholder="想做什么？希望得到什么结果？" />
           </TaskInput>
-          <TaskAttachments files={files} edit={editFiles} disabled={busy || reading} />
+          <TaskAttachments files={files} edit={editFiles} disabled={busy || reading} /></>}
           <Field label="任务标题（可选）" value={title} onChange={(value) => { markEdited(); setTitle(value); }} placeholder="留空将在执行时根据详情生成" />
         </View>
         <View style={style.section}>
@@ -490,6 +492,10 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
               }}/>
               {custom && !!libraryError && <ErrorText error={libraryError}/>}
               {custom && !catalog && !libraryError && <Text style={style.hint}>正在读取能力库…</Text>}
+              {mode==="team"&&catalog&&<View style={style.row}>
+                {supportsCanvas?<><Button onPress={()=>editTeam("")}>＋ 创建团队</Button>
+                  {!!roster?.canvas&&<Button onPress={()=>editTeam(roster.id)}>{catalog.references?.[roster.id]?"查看团队":"编辑团队"}</Button>}</>:<Text style={style.hint}>更新主机后可以创建画布团队。</Text>}
+              </View>}
               {custom && catalog && <Definitions key={mode} db={catalog} mode={mode} value={choice}
                 choose={id=>{chooseMode(id);setError(undefined);markEdited();}}/>}
             </>}
@@ -514,9 +520,9 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
     </View>
     <ErrorText error={error} />
     {kind === "task" && <View style={style.actions}>
-      <Button kind={expanded ? "secondary" : "primary"} disabled={!canSave || invalidChoice} onPress={() => submitTask(false)}>{custom && mode==="team" ? roster ? "调整计划" : "配置团队计划" : draft ? "保存修改" : "加入待办"}</Button>
+      <Button kind={expanded ? "secondary" : "primary"} disabled={!canSave || invalidChoice || (mode==="team"&&!supportsCanvas)} onPress={() => submitTask(false)}>{mode==="team" ? "加入待办" : draft ? "保存修改" : "加入待办"}</Button>
       {expanded && (mode!=="team" || roster) && <Button kind="primary" loading={pending === "start"} disabled={!canSave || invalidChoice || (!custom && !execution)}
-        onPress={() => submitTask(true)}>{roster?"批准并运行":"启动任务"}</Button>}
+        onPress={() => submitTask(true)}>{roster?"开始执行":"启动任务"}</Button>}
     </View>}
     {confirmExit && <Dialog confirmation title={draft ? "放弃本次修改？" : "关闭新建任务窗口？"} close={() => setConfirmExit(false)}>
       <Text style={style.confirmText}>{draft ? "未保存的修改将丢失，原待办仍会保留。" : "退出后，已填写的任务内容和执行设置将丢失。"}</Text>

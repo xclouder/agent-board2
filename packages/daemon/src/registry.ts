@@ -18,7 +18,7 @@ import {
   type SourceConfig,
 } from "@agentboard2/protocol";
 
-export type Install = { root: string; reusable: Map<string, string> };
+export type Install = { root: string; reusable?: Map<string, string> };
 type Contents = {
   digest: string;
   hashes: Record<string, string>;
@@ -55,7 +55,7 @@ const hashText = (value: string) => createHash("sha256").update(value).digest("h
 
 const execute = promisify(execFile);
 const ignored = new Set([".git", "node_modules", "__pycache__", ".venv", "dist", "build", ".cache", ".idea"]);
-const clean = (name: string) => {
+export const clean = (name: string) => {
   if (
     name
       .split("/")
@@ -164,7 +164,7 @@ export class DirectoryRegistry implements Registry {
       try {
         if (install && dest) {
           mkdirSync(dirname(dest), { recursive: true });
-          const candidate = install.reusable.get((executable ? "x:" : "-:") + pkg.hashes?.[name]);
+          const candidate = install.reusable?.get((executable ? "x:" : "-:") + pkg.hashes?.[name]);
           let linked = false;
           if (candidate) {
             try {
@@ -189,18 +189,18 @@ export class DirectoryRegistry implements Registry {
       hashes[name] = hash.digest("hex");
       sizes[name] = size;
       if (executable) executables.push(name);
-      if (install && dest) install.reusable.set((executable ? "x:" : "-:") + hashes[name], dest);
+      if (install && dest) install.reusable?.set((executable ? "x:" : "-:") + hashes[name], dest);
     }
     return { hashes, sizes, executables, digest: overall.digest("hex") };
   }
-  async scan(): Promise<Source> {
+  async scan(singleSkill = false): Promise<Source> {
     const names = (await this.list()).filter(
       (n) => !n.split("/").some((p) => ignored.has(p) || /^\.env($|\.)|\.pem$|^id_rsa$/i.test(p)),
     );
     const packages: Artifact[] = [];
     const anonymous = new Set<Artifact>();
-    const manifest = names.includes("agentboard.yaml") ? parse(String(await this.read("agentboard.yaml"))) : {};
-    const portable = this.source.kind === "git" || this.source.kind === "local";
+    const manifest = !singleSkill && names.includes("agentboard.yaml") ? parse(String(await this.read("agentboard.yaml"))) : {};
+    const portable = !singleSkill && (this.source.kind === "git" || this.source.kind === "local");
     let scope = this.source.scope;
     let scopeOrigin: Source["scopeOrigin"] = portable ? "legacy" : "builtin";
     const claim = (value: unknown, file: string, origin: "manifest" | "package") => {
@@ -221,6 +221,7 @@ export class DirectoryRegistry implements Registry {
       .filter((n) => n === "SKILL.md" || n.endsWith("/SKILL.md"))
       .map((n) => (dirname(n) === "." ? "" : dirname(n) + "/"));
     for (const entry of names.filter((n) => /(^|\/)(SKILL\.md|mcp\.(yaml|json))$/.test(n))) {
+      if (singleSkill && entry !== "SKILL.md") continue;
       const dir = dirname(entry) === "." ? "" : dirname(entry);
       const skill = entry.endsWith("SKILL.md");
       const declared = (skill ? skills : servers).find((e) => e.path === (dir || "."));

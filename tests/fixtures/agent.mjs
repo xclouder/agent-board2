@@ -112,7 +112,12 @@ function reply(prompt) {
   const workflow = prompt.startsWith("团队目标：Submit cross") && prompt.includes("交付类型 ");
   const review = workflow && prompt.includes("交付类型 review");
   const again = review && prompt.includes("上一轮交接");
-  const result = workflow ? "[TEAM_RESULT] " + JSON.stringify({
+  const canvas = prompt.includes("团队目标：Submit canvas") && prompt.includes("[HANDOFF:");
+  const canvasReply = prompt.includes("你的职责：Dev")
+    ? prompt.includes("缺少测试")?"已补充测试":"已修改"
+    : !prompt.includes("本次 MR：https://example.org/team/merge_requests/10")?"缺少 MR"
+    : prompt.includes("已补充测试")?"评审已通过，已验证修改\n[HANDOFF:3]":"缺少测试\n[HANDOFF:2]";
+  const result = canvas ? canvasReply + "\n" + marker : workflow ? "[TEAM_RESULT] " + JSON.stringify({
     verdict: "pass", checks: [{ pass: true, evidence: "verified" }], paths: [], commands: ["npm test"],
     version: prompt.startsWith("团队目标：Submit cross remote") ? JSON.parse(readFileSync(".fixture-version","utf8")) : undefined,
     findings: review ? [

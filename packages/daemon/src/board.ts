@@ -230,7 +230,7 @@ export class Board {
         chatWorkspace: true, chatWorkspaceWrite: true, chatQueueActions: true, chatQueueEditReceipts: true,
         chatRewindReceipts: true, chatForkFromReply: true, chatCompaction: true, chatContextClear: true,
         chatResumeHistory: true, chatResumeScopes: true, chatResumeHostWide: true, chatResumePreview: true, chatResumeSummaries: true, chatResumeDepth: true, chatResumeActions: true, chatMessageOutline: true, chatFindOccurrences: true, chatFindOrdered: true, chatFindProse: true, chatFindFileEdits: true,
-        projectAssociations: true, projectRemoval: true, taskEditing: true, keyTasks: true, taskSettings: true, roleTaskOptions: true, taskReviewActions: true, taskWorkspace: true, todoExecution: true, quickAsk: true, dictationVocabulary: true,
+        projectAssociations: true, projectRemoval: true, taskEditing: true, keyTasks: true, taskSettings: true, roleTaskOptions: true, taskReviewActions: true, taskWorkspace: true, todoExecution: true, teamCanvas: true, quickAsk: true, dictationVocabulary: true,
         hostDictation: supportsHostDictation, workspaceDocuments: true, workspaceFileLinks: true, workspaceNativePaths: true, workspaceDownload: true,
         chatImages: true, taskAttachments: true, diagnostics: true, chatWorkers: true, chatLinkPreview: true, chatGitHubLinkPreview: true,
         remoteChatBrowser: this.remoteChatBrowser, remotePortPreview: this.remotePortPreview,
@@ -3307,6 +3307,7 @@ export class Board {
             o.current === selected.effort)) throw new Error("该模型不支持指定的推理强度");
       const roleContext = entry.roleLock && !compact ? rolePrompt(this.skillHome(entry.roleLock.profile), entry.roleLock) : "";
       const codexRole = plugin.id === "codex" && !!roleContext;
+      const library = this.library;
       const text = await session.run(!codexRole && roleContext ? roleContext + "\n\n" + firstPrompt : firstPrompt, {
         roleContext: codexRole ? roleContext : undefined,
         firstRoleTurn: !entry.roleSkillsStarted,
@@ -3320,6 +3321,15 @@ export class Board {
         },
         interrupted: () => { run.cancelled = true; },
         teamTool: async (name, args) => {
+          if (name === "create_local_skill" && entry.roleLock?.role.mode !== "only") {
+            const active = () => !run.cancelled && !run.settling && this.active.get(taskId) === run && !this.stopping;
+            if (!active()) throw Error("执行轮次已结束");
+            const savedSkill = await library.createSkill(args, active);
+            const receipt = message("system", "已保存到本地能力库 · " + savedSkill.name);
+            run.timeline.set(receipt.id, {...receipt, savedSkill, turnOrder: ++run.order});
+            publishDraft();
+            return savedSkill;
+          }
           if (!this.teamRuntime || run.cancelled || run.settling || this.active.get(taskId) !== run || this.stopping)
             throw new Error("团队执行轮次已结束");
           return this.teamRuntime.invoke(taskId, name, args);
@@ -3549,6 +3559,7 @@ export class Board {
         if (plugin.id !== "codex") throw new Error("该执行器不支持角色 MCP 隔离");
         launch.roleMcp = { mode:entry.roleLock.role.mode, servers:entry.roleLock.servers };
       }
+      launch.localSkills = launch.roleMcp?.mode !== "only";
       if (entry.teamId) launch.teamTools = this.teamRuntime?.tools(taskId);
       if (entry.task.chatApproval) launch.approval = entry.task.chatApproval;
       let session: AgentSession;
@@ -3789,7 +3800,7 @@ export class Board {
     const index = team?.members.findIndex(m => m.taskId === task.id || m.attempts?.some(a => a.taskId === task.id)) ?? -1;
     const teamNode = team && index >= 0 ? {
       goal: team.goal, name: team.name, number: index + 1,
-      summary: index === team.members.length - 1, historical: team.members[index].taskId !== task.id,
+      summary: !team.canvas && index === team.members.length - 1, historical: team.members[index].taskId !== task.id,
     } : undefined;
     const current = this.active.get(task.id);
     const permission = current?.permission?.detail;

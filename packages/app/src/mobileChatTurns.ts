@@ -148,7 +148,7 @@ function replyExportContent(opener: Message, entries: ChatMessagePart[], footer:
   const analysis = /^(?:#{1,6}\s+)?(?:\*\*)?(?:关键分析|关键发现|核心分析|根因分析|主要发现|Key findings)(?:\*\*)?\s*(?:[:：](?:\*\*)?|$)/iu;
   for (const row of entries) {
     if (row === footer) break;
-    if (row.timeline || row.pending || row.ui || row.command) continue;
+    if (row.timeline || row.pending || row.ui || row.savedSkill || row.command) continue;
     if (row.role === "user") questions.push(row.text);
     if (row.role !== "assistant") continue;
     const lines = row.text.trim().split(/\r?\n/u);
@@ -167,7 +167,7 @@ function replyExportContent(opener: Message, entries: ChatMessagePart[], footer:
 
 function keyEvent(entry: MobileChatMessage) {
   const item = entry.timeline;
-  return !!entry.ui || !!entry.attachments?.length || !!item && (
+  return !!entry.savedSkill || !!entry.ui || !!entry.attachments?.length || !!item && (
     item.kind === "plan" || item.kind === "file" || item.kind === "input" ||
     item.kind === "context-clear" || (item.exitCode != null && item.exitCode !== 0) || !!item.approval || !!item.approvalDecision ||
     /^(failed|error|interrupted|denied|rejected|cancelled|canceled)$/i.test(item.status ?? "")
@@ -217,7 +217,7 @@ export function mobileChatRows(messages: readonly Message[], active: boolean, {
       // Only the last prose part represents the conclusion. Keep approvals and failure states actionable.
       const conclusion = !working && parentEntries.findLast(row => row.role === "assistant" && !row.timeline &&
         (row.text.trim() || row.attachments?.length));
-      publish(parentEntries.filter(row => row === conclusion || row.ui || row.timeline?.kind === "input" ||
+      publish(parentEntries.filter(row => row === conclusion || row.ui || row.savedSkill || row.timeline?.kind === "input" ||
         (!working && !conclusion && row.timeline?.kind === "plan") ||
         (!row.timeline && row.role !== "assistant")));
       if (outcome === "failed" || outcome === "interrupted") {

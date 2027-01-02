@@ -247,8 +247,9 @@ export async function acpSession(
   try {
     const init = await initializeAcp(rpc, launch.authMethod);
     piAdapter = record(init.agentInfo).name === "pi-acp";
-    if (launch.teamTools?.length && !launch.roleMcp) {
-      bridge=await teamBridge(launch.teamTools,()=>hooks?.teamTool);
+    const tools = [...(launch.teamTools ?? []), ...(launch.localSkills ? [{name:"create_local_skill"}] : [])];
+    if (tools.length && !launch.roleMcp) {
+      bridge=await teamBridge(tools,()=>hooks?.teamTool);
       if (rpc.closed) { bridge.close(); throw Error("ACP 会话已关闭"); }
     }
     const params = { cwd: launch.cwd, mcpServers: bridge ? [bridge.config] : [] };

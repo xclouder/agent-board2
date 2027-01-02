@@ -3,11 +3,11 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { basename, join, resolve } from "node:path";
 import { existsSync } from "node:fs";
-import type { Launch } from "./rpc.js";
+import { localSkillTool } from "@agentboard2/protocol";
 import type { RunHooks } from "./index.js";
 
 // A dedicated endpoint per ACP session. The agent never supplies sender or team identity.
-export async function teamBridge(tools: NonNullable<Launch["teamTools"]>, active:()=>RunHooks["teamTool"]) {
+export async function teamBridge(tools: {name:string}[], active:()=>RunHooks["teamTool"]) {
   const script = typeof __filename === "string" && basename(__filename)==="daemon.cjs"
     ? join(__dirname,"team-mcp.cjs") : resolve(import.meta.dirname,"../../cli/dist/team-mcp.js");
   if (!existsSync(script)) throw Error("缺少团队 MCP，请重新构建 CLI");
@@ -39,7 +39,7 @@ export async function teamBridge(tools: NonNullable<Launch["teamTools"]>, active
   if(!address || typeof address==="string") {server.close();throw Error("团队工具启动失败");}
   const env={ELECTRON_RUN_AS_NODE:"1",AB2_TEAM_PORT:String(address.port),AB2_TEAM_TOKEN:key,
     AB2_TEAM_TOOLS:tools.map(t=>t.name).join(",")};
-  return {config:{name:"agentboard2_team",command:process.execPath,args:[script],
+  return {config:{name:tools.length===1 && tools[0].name===localSkillTool.name?"agentboard2_library":"agentboard2_team",command:process.execPath,args:[script],
     env:Object.entries(env).map(([name,value])=>({name,value}))},
     close(){server.close();server.closeAllConnections();}};
 }

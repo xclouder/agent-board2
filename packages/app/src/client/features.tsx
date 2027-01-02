@@ -1,3 +1,4 @@
+import { SkillReceipt } from "../LocalLibrary";
 import { installShell, installNavigation, OutlineInput, Bubble } from "./shell";
 import { MenuItem } from "../WorkbenchUI";
 import { feature } from "./runtime";
@@ -131,6 +132,8 @@ export const builtins = [
       "composer.actions": ["list", "发送区操作"], "workspace.statusBar": ["list", "会话状态栏"],
     },
     setup({ slots }) {
+      slots.register("message.content", { id: "saved-skill", label: "已保存 Skill", select: v => !!v.entry.savedSkill,
+        component: ({ entry }) => <SkillReceipt skill={entry.savedSkill!} /> });
       slots.register("message.content", { id: "dashboard", label: "交互表单", select: v => !!v.entry.ui && v.agentForms,
         component: ({ entry }) => <AgentDashboard surface={entry.ui!} /> });
       slots.register("message.wrap", { id: "bubble", label: "气泡边框", component: Bubble, hidden: true });

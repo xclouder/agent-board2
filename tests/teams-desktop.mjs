@@ -38,18 +38,43 @@ try {
   }
   client = new BoardClient(readConnection(home).direct, {}, url => new WebSocket(url));
   await client.connect();
-  await client.call("project.add", { path: checkout, name: "Teams project" });
+  const project=await client.call("project.add", { path: checkout, name: "Teams project" });
   const configure = (file, ...args) => client.call("provider.set", { providerId: "codex",
     config: { command: process.execPath, args: [resolve("tests/fixtures/" + file), ...args] } });
   await configure("quick-ask.mjs");
   await page.getByText("Teams project", { exact: true }).first().waitFor();
   await library();
+  const libraryProjects = page.getByRole("button", { name: /^(当前项目|执行环境预览项目|映射项目)$/u });
+  for (const tab of ["能力源", "Skills", "团队"]) {
+    await button(tab).click();
+    assert.equal(await libraryProjects.count(), 0);
+  }
+  await button("MCP 服务").click();
+  await button("映射项目").click();
+  await page.getByRole("menuitem", { name: "Teams project", exact: true }).click();
+  await button("角色").click();
+  await button("＋ 新建角色").click();
+  await button("执行环境预览项目").click();
+  await page.getByRole("menuitem", { name: "Teams project", exact: true }).click();
+  await button("取消").click();
+  await button("能力源").click();
+  // Existing legacy teams can still reuse their plans. New team creation opens the canvas.
+  await client.call("team.start",{projectId:project.id,goal:"Legacy",queued:true,captain:{providerId:"codex"},
+    members:[{title:"Legacy",instruction:"Check",write:false,providerId:"codex",needs:[]}]});
   await button("团队协作").click();
+  await button("团队控制台").click();
+  await button("查看团队").first().click();
+  async function reuseLegacy(count){
+    await button("复用此计划并保存为常驻团队").click();
+    for(let i=0;i<count;i++)await button("移除").last().click();
+  }
+  await reuseLegacy(1);
+  await button("项目").waitFor();
   await button("固定流程").click();
   await button("设置流程设计师").click();
   await page.getByLabel("设计师提示词").fill("设计师测试：请规划验收");
-  await page.getByLabel("模型 ID（可选）",{exact:true}).fill("fixture-alternate");
-  await page.getByLabel("推理强度 ID（可选）",{exact:true}).fill("low");
+  await page.getByLabel("模型 ID（可选）",{exact:true}).first().fill("fixture-alternate");
+  await page.getByLabel("推理强度 ID（可选）",{exact:true}).first().fill("low");
   await button("保存设计师设置").click();
   await button("设置流程设计师").waitFor();
   assert.equal((await client.call("team.designer",{})).model,"fixture-alternate");
@@ -77,7 +102,9 @@ try {
   await button("打开节点会话").click();
   await page.getByText(/fixture session .*团队目标：Submit team demo/u).first().waitFor();
   await button("查看团队").first().click();
-  await button("新建团队").click();
+  await button("全局看板").click();
+  await button("团队任务 · Legacy").click();
+  await reuseLegacy(1);
   await page.getByLabel("目标与验收要求").fill("Submit staged");
   await button("在项目会话中规划").click();
   await page.getByText(/Draft ready/u).first().waitFor().catch(async error => {
@@ -91,7 +118,7 @@ try {
   await button("批准并运行").click();
   await page.getByText(/2 \/ 2 已提交/u).waitFor();
   console.log("Team planning, approval, console, usage, summary and project session passed");
-  await button("新建团队").click();
+  await reuseLegacy(1);
   await button("自主协作").click();
   await page.getByLabel("目标与验收要求").fill("Submit summon");
   await button("新增专家").click();
@@ -115,7 +142,8 @@ try {
     await page.screenshot({path:join(process.env.AB2_PREVIEW,name+".png")});
   };
   await page.setViewportSize({width:1380,height:1040});
-  await button("新建团队").click();
+  await reuseLegacy(2);
+  await button("固定流程").click();
   await page.getByLabel("目标与验收要求").fill("Submit cross desktop");
   await button("MR 交叉评审").click();
   await button("交付方式").click();
@@ -149,16 +177,16 @@ try {
   await button("扫描并订阅").click();
   await page.getByText("@android",{exact:true}).waitFor();
   await button("Skills").click();
-  await page.getByText(/包大小.*预计新增/u).first().waitFor();
   await button("查看版本与引用").click();
+  await page.getByText(/包大小.*预计新增/u).first().waitFor();
   await button("重新同步").waitFor();
   await shot("skills");
   await button("角色").click();
   await button("＋ 新建角色").click();
   await page.getByLabel("角色名称").fill("客户端开发");
   await page.getByLabel("角色提示词").fill("审查 Android 客户端性能，列出可复现的证据和修复建议。");
-  await button("添加技能").click();
-  await menu("@android/trace-review").click();
+  await page.getByRole("checkbox",{name:"@android/trace-review",exact:true}).click();
+  await button("高级设置").click();
   await button("强制验收").click();
   await page.getByLabel("验收命令（JSON 参数数组）").fill('["node","scripts/check.mjs"]');
   await page.getByText(/执行环境预览.*trace-review.*强制验收/u).waitFor();
@@ -172,14 +200,13 @@ try {
   await button("取消共享").waitFor();
   await shot("roles");
   await button("团队").click();
-  await button("＋ 新建常驻团队").click();
-  await button("添加任务").click();
-  await button("绑定角色").click();
-  await menu("客户端开发").click();
-  await page.getByLabel("职责与交付物").fill("定位启动瓶颈并汇总检查结果");
-  await page.getByLabel("常驻团队名称").fill("客户端性能小组");
-  await button("保存为常驻团队").click();
-  await button("更新常驻配置").waitFor();
+  await button("＋ 创建团队").click();
+  await button("添加角色 客户端开发").click();
+  await page.getByLabel("角色职责").fill("定位启动瓶颈并汇总检查结果");
+  await button("从 客户端开发 连线").dragTo(button("交付结论"));
+  await page.getByLabel("团队名称").fill("客户端性能小组");
+  await button("保存团队").click();
+  await button("编辑团队").waitFor();
   await library();
   await button("团队").click();
   await button("创建任务").waitFor();
@@ -198,10 +225,10 @@ try {
   await button("Teams project").last().click();
   await button("团队协作").click();
   await button("客户端性能小组 · 个人").click();
-  await button("节点 2 · 负责人汇总").waitFor();
+  await button("编辑团队").waitFor();
   await shot("create-team-task");
-  await button("批准并运行").click();
-  await page.getByText(/0 \/ 2 已提交/u).waitFor();
+  await button("开始执行").click();
+  await button("打开当前会话").waitFor();
   await button("全局看板").click();
   await button("团队任务 · 分析首页启动卡顿").waitFor();
   await button("新建任务").click();

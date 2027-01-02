@@ -29,6 +29,11 @@ export function useAndroidAsk(open: () => void) {
   }, [open]);
 }
 
+const shortcutSymbols: Record<string, string> = {
+  Backquote: "`", Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]",
+  Backslash: "\\", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/",
+};
+
 export function DesktopShortcutSettings({ title, description, defaultKey, shortcut }: {
   title: string;
   description: string;
@@ -52,13 +57,14 @@ export function DesktopShortcutSettings({ title, description, defaultKey, shortc
       event.stopImmediatePropagation();
       if (event.key === "Escape") { setRecording(false); return; }
       if (event.repeat || ["Control", "Shift", "Alt", "Meta"].includes(event.key)) return;
+      const symbol = shortcutSymbols[event.code];
       const key = event.code.replace(/^(Key|Digit)/, "");
-      if (!(event.ctrlKey || event.altKey || event.metaKey) || !/^(Space|[A-Z0-9]|F([1-9]|1[0-2]))$/.test(key)) {
-        setError("请同时按下 Ctrl、Alt 或系统键与字母、数字、空格或 F1–F12");
+      if (!(event.ctrlKey || event.altKey || event.metaKey) || (!symbol && !/^(Space|[A-Z0-9]|F([1-9]|1[0-2]))$/.test(key))) {
+        setError("请同时按下 Ctrl、Alt 或系统键与字母、数字、标点符号、空格或 F1–F12");
         return;
       }
       void update([event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift",
-        event.metaKey && "Super", key].filter(Boolean).join("+"));
+        event.metaKey && "Super", symbol ?? key].filter(Boolean).join("+"));
     }
     window.addEventListener("keydown", capture, true);
     return () => window.removeEventListener("keydown", capture, true);

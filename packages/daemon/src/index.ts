@@ -465,7 +465,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           }
           else if (method === "chat.history") reply = board.nativeHistory(requests[method].parse(params), !protectedRelay);
           else {
-            const library = profile && (method.startsWith("team.") || method === "task.start")
+            const library = profile && (method.startsWith("team.") || method.startsWith("task.") || method.startsWith("chat."))
               ? profiles.library(profile) : board.library;
             const invoke = () => board.usingLibrary(library, () => extensions.invoke(method, params, owner, peer.signal));
             const startId=method==="task.start"?requests["task.start"].parse(params).taskId:undefined;

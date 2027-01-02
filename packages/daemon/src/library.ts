@@ -1,4 +1,4 @@
-import { splitTeamPlan, matchesGitSource, portableGitSource } from "@agentboard2/protocol";
+import { validateCanvas, splitTeamPlan, matchesGitSource, portableGitSource } from "@agentboard2/protocol";
 import { parse as yaml } from "yaml";
 import type { Launch } from "@agentboard2/providers";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -6,6 +6,7 @@ import { organizationReferences, authorizedSource, type DefinitionCache, type Lo
 import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
+  mkdirSync,
   lstatSync,
   readdirSync,
   renameSync,
@@ -29,6 +30,8 @@ import type {
   TeamMember,
 } from "@agentboard2/protocol";
 import { readJson, writeJson, type Store } from "./store.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { agentFiles, directory, existingSkills, LocalCopies, overlaps, scanSkills } from "./local-skills.js";
 import { registry, SkillHeader } from "./registry.js";
 
 export type LibraryState = Omit<Catalog, "storage">;
@@ -378,12 +381,173 @@ export class LibraryService {
     }
     return paths;
   }
+  private localInfo() {
+    const defaultLocation = resolve(this.home, "local-skills");
+    const prior = this.db.localLibrary;
+    if (prior) return { ...prior, defaultLocation };
+    let scope = "local";
+    for (let n = 1; this.db.sources.some((s) => s.scope === scope); n++) scope = "local-" + n;
+    return { location: defaultLocation, defaultLocation, scope, sourceId: undefined };
+  }
+
+  private writingLocal = false;
+  private async localWrite<T>(action: () => Promise<T>) {
+    if (this.writingLocal) throw Error("本地能力库正在更新，请稍后重试");
+    this.writingLocal = true;
+    try {
+      return await action();
+    } finally {
+      this.writingLocal = false;
+    }
+  }
+
+  async createSkill(args: unknown, active: () => boolean = () => true) {
+    return this.localWrite(async () => {
+      const local = this.localInfo();
+      const root = await directory(local.location, true);
+      const stage = await mkdtemp(join(root, ".agent-"));
+      try {
+        const { dest: location, count } = await agentFiles(stage, args);
+        const db = structuredClone(this.db);
+        const { source } = this.localSource(db);
+        const [candidate] = await scanSkills(location, source);
+        if (!candidate?.pkg) throw Error(candidate?.error ?? "无效 Skill");
+        if (candidate.pkg.files.length !== count) throw Error("包含不支持的附带文件");
+        await this.updateLocal(
+          db,
+          { op: "importSkills", location, items: [{ path: "", digest: candidate.pkg.digest }] },
+          active,
+        );
+        const pkg = db.releases.find((r) => r.name === candidate.name)!;
+        return {
+          name: pkg.name,
+          version: pkg.version,
+          files: pkg.files,
+          location: join(db.localLibrary!.location, pkg.path),
+        };
+      } finally {
+        await rm(stage, { recursive: true, force: true });
+      }
+    });
+  }
+
+  private localSource(db: LibraryState) {
+    const info = this.localInfo();
+    const source: Catalog["sources"][number] = db.sources.find((s) => s.id === info.sourceId) ?? {
+      id: randomUUID(),
+      kind: "local",
+      scope: info.scope,
+      scopeOrigin: "builtin",
+      location: info.location,
+      packages: [],
+      updatedAt: new Date().toISOString(),
+    };
+    return { info, source };
+  }
+
+  private async updateLocal(
+    db: LibraryState,
+    action: Extract<
+      Params<"team.manage">["change"],
+      { op: "previewSkills" | "importSkills" | "localDirectory" | "refreshLocal" }
+    >,
+    active?: () => boolean,
+  ): Promise<Catalog> {
+    const { info, source } = this.localSource(db);
+    const check = () => {
+      if (db.revision !== this.db.revision) throw Error("能力库已更新，请刷新后重试");
+      if (active && !active()) throw Error("执行轮次已结束");
+    };
+    const moving = action.op === "localDirectory";
+    const old = await directory(info.location, true);
+    const target = moving ? await directory(action.location, false, true) : old;
+    if (moving) {
+      if (overlaps(old, target) || overlaps(target, old)) throw Error("新旧目录不能相同或相互包含");
+      for (const reserved of ["capability-store", "repositories"])
+        if (overlaps(resolve(this.home, reserved), target)) throw Error("请选择缓存以外的目录");
+      if (db.sources.some((s) => s.id !== source.id && s.kind === "local" && samePath(s.location, target)))
+        throw Error("此目录已作为能力源订阅");
+    }
+    // Creation must not silently activate edits to unrelated skills.
+    const prior = moving || action.op === "refreshLocal" ? await existingSkills(source) : [...source.packages];
+    source.location = target;
+    const packages = moving ? (existsSync(target) ? await existingSkills(source) : []) : prior;
+    const byName = new Map(packages.map((p) => [p.name, p]));
+    const copies = new LocalCopies(source);
+    let committed = false;
+    try {
+      if (moving) {
+        const needed = prior.filter((pkg) => {
+          const other = byName.get(pkg.name);
+          if (other && (other.digest !== pkg.digest || !isDeepStrictEqual(other.executables, pkg.executables)))
+            throw Error("同名 Skill 内容冲突：" + pkg.name);
+          if (!other && existsSync(join(target, pkg.name.split("/")[1]))) throw Error("目标目录冲突：" + pkg.name);
+          return !other;
+        });
+        if (action.preview) {
+          check();
+          return this.list();
+        }
+        await directory(target, true, true);
+        for (const pkg of needed) packages.push(await copies.copy(old, pkg, pkg.localOrigin));
+      } else if (action.op === "previewSkills" || action.op === "importSkills") {
+        const candidates = await scanSkills(action.location, source);
+        for (const row of candidates) {
+          if (
+            row.pkg &&
+            (byName.has(row.name) ||
+              db.releases.some((r) => r.name === row.name) ||
+              existsSync(join(target, row.name.split("/")[1])))
+          )
+            row.error = "已存在，跳过";
+        }
+        if (action.op === "previewSkills") {
+          check();
+          return { ...this.list(), localPreview: candidates.map(({ pkg, ...row }) => row) };
+        }
+        for (const item of action.items) {
+          const row = candidates.find((r) => r.path === item.path);
+          if (!row?.pkg || row.error || row.digest !== item.digest)
+            throw Error(row?.error ?? "目录内容已变化，请重新扫描");
+          packages.push(await copies.copy(action.location, row.pkg, active ? "agent" : "import"));
+          db.removed = db.removed?.filter((name) => name !== row.name);
+        }
+      }
+      if (packages.length > 500) throw Error("本地能力库最多 500 个 Skill");
+      check();
+      await copies.publish();
+      source.packages = packages;
+      source.updatedAt = new Date().toISOString();
+      db.localLibrary = { ...info, location: target, sourceId: source.id };
+      if (!db.sources.includes(source)) db.sources.push(source);
+      for (const pkg of packages) {
+        if (db.removed?.includes(pkg.name)) continue;
+        if (action.op === "importSkills" && byName.has(pkg.name)) continue;
+        const priorRelease = db.releases.find((p) => p.name === pkg.name);
+        if (priorRelease?.digest === pkg.digest && priorRelease.path === pkg.path && !priorRelease.missing) continue;
+        await this.activate(db, source, pkg);
+      }
+      for (const pkg of db.releases.filter((p) => p.sourceId === source.id))
+        pkg.missing = !packages.some((p) => p.name === pkg.name);
+      check();
+      db.revision++;
+      this.persist(db);
+      committed = true;
+      return this.list();
+    } finally {
+      await copies.cleanup(committed);
+    }
+  }
+
   list(): Catalog {
     const db = this.db,
       refs = this.refs;
     const reusable = this.reusable();
+    const localLibrary = this.localInfo();
+    if (!localLibrary.sourceId) mkdirSync(localLibrary.location, { recursive: true, mode: 0o700 });
     return {
       ...db,
+      localLibrary,
       ...(this.personal.getStore()?.conflict && { syncIssue: this.personal.getStore()?.conflict }),
       sources: db.sources.map((source) => ({
         ...source,
@@ -568,6 +732,14 @@ export class LibraryService {
     };
     check();
     const db = structuredClone(this.db);
+    if (c.op === "previewSkills" || c.op === "localDirectory" || c.op === "importSkills" || c.op === "refreshLocal")
+      return this.localWrite(() => this.updateLocal(db, c));
+    if (
+      db.localLibrary?.sourceId &&
+      ((c.op === "forget" && c.id === db.localLibrary.sourceId) ||
+        (c.op === "sync" && c.source.id === db.localLibrary.sourceId))
+    )
+      throw Error("请通过本地能力库管理此目录");
     const personal = this.personal.getStore();
     let edited: string | undefined;
     let scannedSource: Catalog["sources"][number] | undefined;
@@ -593,6 +765,10 @@ export class LibraryService {
     const saveRoster = (input: Omit<Catalog["rosters"][number], "id"> & { id?: string }) => {
       const roster = { ...input, id: input.id ?? randomUUID() };
       splitTeamPlan(roster.mode,roster.members);
+      if(roster.canvas){
+        if(roster.workflow || roster.mode!=="fixed") throw Error("画布团队不能混用旧版流程");
+        validateCanvas(roster.canvas,roster.members);
+      }
       if (db.rosters.some((r) => r.id !== roster.id && r.name === roster.name)) throw new Error("团队名称已存在");
       if (
         roster.members.some(
@@ -688,10 +864,17 @@ export class LibraryService {
       if (roster) saveRoster({ ...roster, shared: false });
     } else if (c.op === "sync") {
       const existing = db.sources.find((s) => s.id === c.source.id);
+      if (!existing && c.source.kind === "local" && samePath(c.source.location, this.localInfo().location))
+        throw Error("此目录是本地能力库，请直接重新扫描");
       if (!existing && c.source.kind !== "local" && c.source.kind !== "git")
         throw new Error("新增能力源仅支持本地目录和 Git 仓库");
       const declared = c.source.organizationId
-        ? this.refs?.sources.find(s=>s.organization.id===c.source.organizationId && s.location===c.source.location && s.ref===c.source.ref)?.scope
+        ? this.refs?.sources.find(
+            (s) =>
+              s.organization.id === c.source.organizationId &&
+              s.location === c.source.location &&
+              s.ref === c.source.ref,
+          )?.scope
         : c.source.scope;
       const input = { ...c.source, scope: declared ?? existing?.scope ?? "" };
       if (!authorizedSource(this.refs, input)) throw Error("组织来源已失效，请刷新");
@@ -706,9 +889,11 @@ export class LibraryService {
       )
         throw new Error("不能替换已有来源的身份");
       // Preserve the source UUID used by references in synced personal teams.
-      const subscribed = input.organizationId ? undefined : personal?.config.gitSources?.find(repo=>matchesGitSource(repo,input));
-      const cacheId = input.kind === "git" && !existing ? subscribed?.id ?? randomUUID() : undefined;
-      if (cacheId && db.sources.some(s=>s.id===cacheId)) throw Error("本机已有相同标识的来源，请先检查 Git 订阅");
+      const subscribed = input.organizationId
+        ? undefined
+        : personal?.config.gitSources?.find((repo) => matchesGitSource(repo, input));
+      const cacheId = input.kind === "git" && !existing ? (subscribed?.id ?? randomUUID()) : undefined;
+      if (cacheId && db.sources.some((s) => s.id === cacheId)) throw Error("本机已有相同标识的来源，请先检查 Git 订阅");
       const fresh = cacheId && !existsSync(join(this.home, "repositories", cacheId));
       const source = await (async () => {
         try {
@@ -842,16 +1027,16 @@ export class LibraryService {
     if (db.origins && (c.op === "deleteRole" || c.op === "deleteRoster")) delete db.origins[c.id];
     if (personal?.supportsPersonalGit && (c.op === "sync" || c.op === "forget")) {
       const id = c.op === "sync" ? c.source.id : c.id;
-      const previous = this.db.sources.find(s=>s.id===id);
+      const previous = this.db.sources.find((s) => s.id === id);
       const old = previous && portableGitSource(previous);
       const next = scannedSource && portableGitSource(scannedSource);
       const repos = personal.config.gitSources ?? [];
       // A regular refresh must not re-publish an address removed on another device.
       const changed = !(old && next && matchesGitSource(old, next));
-      const retained = repos.filter(repo => !old || !matchesGitSource(repo, old));
-      if (changed && (retained.length !== repos.length || (next && !repos.some(s => matchesGitSource(s, next))))) {
-        if (next && !retained.some(s => matchesGitSource(s, next))) retained.push(next);
-        await personal.publish({...personal.config,gitSources:retained});
+      const retained = repos.filter((repo) => !old || !matchesGitSource(repo, old));
+      if (changed && (retained.length !== repos.length || (next && !repos.some((s) => matchesGitSource(s, next))))) {
+        if (next && !retained.some((s) => matchesGitSource(s, next))) retained.push(next);
+        await personal.publish({ ...personal.config, gitSources: retained });
         check();
         if (!personal.conflict) this.applied = { remote: personal.revision + 1, local: revision + 1 };
       }

@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld("agentboard2", {
   loginStart: enabled => ipcRenderer.invoke("agentboard2:login-start", enabled),
   account: (action,value) => ipcRenderer.invoke("agentboard2:account",action,value),
   localConnection: workspace => ipcRenderer.invoke("agentboard2:local",workspace),
+  openSkills: () => ipcRenderer.invoke("agentboard2:open-skills"),
   pickFolder: () => ipcRenderer.invoke("agentboard2:folder"),
   writeClipboardText: (text) => ipcRenderer.invoke("agentboard2:clipboard-text", text),
   exportReply: (request) => ipcRenderer.invoke("agentboard2:export-reply", request),

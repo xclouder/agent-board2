@@ -1,3 +1,5 @@
+import { CanvasEditor,CanvasExecution } from "./TeamCanvas";
+import { Definitions,resolveMembers } from "./TaskPreview";
 import { fixedSteps, bindProfile, designTeam, modes, roleChoices } from "./teamPlanning";
 import { defaultDesignerPrompt, type WorkflowDesigner, splitTeamPlan, teamMember, type TeamMode } from "@agentboard2/protocol";
 import { loadLibrary, rememberLibrary } from "./libraryCache";
@@ -11,6 +13,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { TeamConsole } from "./TeamConsole";
 import { RolesContext, MemberFields, TeamRoute, delivery, crossReview } from "./TeamEditor";
 import type { TeamTarget } from "./teamNavigation";
+import { errorAfterTeamRefresh } from "./teamRefresh";
 import { Button, ErrorText, Field, palette } from "./ui";
 
 type Plan = Params<"team.start">;
@@ -24,7 +27,9 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
   const [taskTitle,setTaskTitle] = useState(target?.taskTitle);
   const [saved,notice] = useState("");
   const [teams, setTeams] = useState<Team[]>([]);
-  const [draft, setDraft] = useState(!!target && !target.id);
+  const [draft, setDraft] = useState(!target?.id);
+  const [legacy,showLegacy]=useState(!!target?.profile);
+  const [editingCanvas,editCanvas]=useState(target?.manage?target.rosterId||"":undefined);
   const [selected, select] = useState<string | undefined>(target?.id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -155,7 +160,11 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
     void loadLibrary(client).then(data=>{
       if (!current) return;
       setCatalog(data);
-      if(target?.rosterId)loadRoster(data,target.rosterId);
+      if(target?.manage && target.rosterId && !data.rosters.some(r=>r.id===target.rosterId)){
+        editCanvas(undefined); setError("团队已移除");
+      }else if(target?.manage && target.rosterId && !data.rosters.find(r=>r.id===target.rosterId)?.canvas){
+        editCanvas(undefined);showLegacy(true);loadRoster(data,target.rosterId);
+      }
       if(target?.manage)more(true);
     }).catch(e=>{if(current)setError(reason(e));});
     void AsyncStorage.getItem(key).then(raw => {
@@ -180,10 +189,10 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
   }, [key]);
 
   useEffect(() => {
-    if (!loaded || todo || stage || target?.manage || target?.id && !draft) return;
+    if (!legacy || !loaded || todo || stage || target?.manage || target?.id && !draft) return;
     void AsyncStorage.setItem(key, JSON.stringify({ templates, draft: !rosterId?.startsWith("org:")&&(goal || members.length) ? planData : undefined }))
       .catch(() => setError("本机草稿保存失败"));
-  }, [loaded, mode, workflow, rosterId, taskTitle, templates, goal, members, captain, projectId, providerId, parallel, repairs, name, source, executionPrompt, key]);
+  }, [legacy, loaded, mode, workflow, rosterId, taskTitle, templates, goal, members, captain, projectId, providerId, parallel, repairs, name, source, executionPrompt, key]);
 
   const [designer,setDesigner] = useState<WorkflowDesigner>();
   const [designerDraft,editDesigner] = useState<WorkflowDesigner>();
@@ -224,8 +233,14 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
       const request = ++revision.current;
       try {
         const result = await client.call("team.list", {});
-        if (!stopped && request === revision.current) { setTeams(result); setLoadError(undefined); }
-      } catch (e) { if (!stopped) setLoadError(reason(e)); }
+        if (!stopped && request === revision.current) {
+          setTeams(result);
+          setLoadError(undefined);
+          setError(errorAfterTeamRefresh);
+        }
+      } catch (e) {
+        if (!stopped && request === revision.current) setLoadError(reason(e));
+      }
       if (!stopped) timer = setTimeout(refresh, 2500);
     }
     void refresh();
@@ -301,17 +316,27 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
     });
   }
 
+  const picked=catalog?.rosters.find(r=>r.id===rosterId);
+  if(editingCanvas!==undefined && catalog && snapshot.capabilities?.teamCanvas) return <CanvasEditor
+    client={client} db={catalog} roster={catalog.rosters.find(r=>r.id===editingCanvas)} goal={goal}
+    close={()=>{editCanvas(undefined);setDraft(true);showLegacy(false);}}
+    saved={(next,id)=>{setCatalog(next);choose(id);editCanvas(undefined);showLegacy(false);setDraft(true);browse(false);notice("已保存团队");}} />;
+  if(!creating && !overview && team.canvas && team.flow)return <CanvasExecution key={team.id}
+    canvas={team.canvas} flow={team.flow} team={team} task={snapshot.tasks.find(task=>task.id===team.members[team.flow!.active]?.taskId)} members={team.members} name={team.name||team.goal} goal={team.goal}
+    busy={busy} error={loadError??error} act={control} open={id=>open({id,projectId:team.projectId})} back={()=>browse(true)}/>;
   return <RolesContext.Provider value={catalog?.roles.map(r=>({...r,displayName:displayDefinition(catalog,r)})) ?? []}><ScrollView ref={scroll} style={{ flex: 1, backgroundColor: palette.canvas }} contentContainerStyle={s.page}>
     <View style={s.row}>
       <Text accessibilityRole="header" style={s.heading}>团队协作</Text>
       <View style={{ flex: 1 }} />
       {!stage && !!teams.length && <Button onPress={() => browse(!overview)}>{overview ? "返回团队" : "团队控制台"}</Button>}
       {!stage && !!teams.length && <SettingMenu label="团队记录" value={creating ? "团队记录" : team.goal.slice(0, 22)}
-        options={teams.map(t => ({ id: t.id, label: (t.staged ? "待审批" : t.manuallyCompleted ? "手动完成" : labels[t.status]) + " · " + t.goal.slice(0, 36) }))}
+        options={teams.map(t => ({ id: t.id, label: (t.queued ? "待启动" : t.staged ? "待审批" : t.manuallyCompleted ? "手动完成" : labels[t.status]) + " · " + t.goal.slice(0, 36) }))}
         disabled={busy} onSelect={id => { setTodo(undefined); select(id); setDraft(false); browse(false); setError(undefined); }} />}
-      {!creating && <Button kind="primary" disabled={busy} onPress={() => { setDraft(true); browse(false); setError(undefined); }}>新建团队</Button>}
+      {(!creating||overview)&&<Button disabled={busy} onPress={()=>{setDraft(true);browse(false);showLegacy(false);setError(undefined)}}>发起任务</Button>}
+      {!stage&&<Button kind="primary" disabled={busy||!catalog||!snapshot.capabilities?.teamCanvas} onPress={()=>{editCanvas("");setError(undefined);}}>＋ 创建团队</Button>}
     </View>
     <ErrorText error={loadError ?? error} />
+    {!snapshot.capabilities?.teamCanvas&&<Text style={s.hint}>请更新主机以使用团队画布。</Text>}
     {overview ? <>
       <Field label="查找团队" value={filter} onChange={search} placeholder="按名称、项目、目标或成员搜索" />
       {["活动团队", "已结束", "已归档"].map((section, i) => <View key={i} style={s.card}>
@@ -322,27 +347,34 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
           .map(({ t, project }) => <View key={t.id} style={s.row}>
             <View style={{ flex: 1 }}>
               <Text numberOfLines={2} style={s.body}>{t.taskTitle || t.goal}</Text>
-              <Text style={s.hint}>{project} · {t.name || "临时团队"} · {t.staged ? "待审批" : t.manuallyCompleted ? "手动完成" : labels[t.status]} · {t.members.filter(m => m.submitted).length}/{t.members.filter(m => !m.removed).length}
+              <Text style={s.hint}>{project} · {t.name || "团队任务"} · {t.queued ? "待启动" : t.flow?.outcome==="issues"?"带问题结束":t.staged ? "待审批" : t.manuallyCompleted ? "手动完成" : labels[t.status]} · {t.members.filter(m => m.submitted).length}/{t.members.filter(m => !m.removed).length}
                 {t.createdAt ? " · " + new Date(t.createdAt).toLocaleString() : ""}</Text>
             </View>
             <Button onPress={() => { setTodo(undefined); select(t.id); setDraft(false); browse(false); }}>查看团队</Button>
           </View>)}
       </View>)}
-    </> : creating ? <>
+    </> : creating && !legacy && !stage ? <View style={s.card}>
+      <Text style={s.title}>选择团队</Text>
+      {!!saved&&<Text style={s.hint}>{saved}</Text>}
+      {catalog&&<Definitions mode="team" db={catalog} value={rosterId||""} choose={id=>{choose(id);notice("");}}/>}
+      {!!picked?.canvas&&<Button onPress={()=>editCanvas(picked.id)}>{catalog?.references?.[picked.id]?"查看团队":"编辑团队"}</Button>}
+      <SettingMenu label="项目" value={projects.find(p=>p.id===projectId)?.label||"选择项目"} options={projects} onSelect={setProject}/>
+      <Field label="目标与验收要求" value={goal} onChange={setGoal} multiline placeholder="想做什么？希望得到什么结果？"/>
+      <Button kind="primary" disabled={busy||!goal.trim()||!picked||!projectId} onPress={()=>run(async()=>{
+        if(!picked||!catalog)return;
+        const created=await client.call("team.start",{...picked,rosterId:picked.id,members:resolveMembers(catalog,picked),orgVersions:organizationVersions(catalog),goal,projectId,taskTitle,todo,sourceTaskId:source});
+        revision.current++; setTeams(rows=>[created,...rows.filter(r=>r.id!==created.id)]);
+        select(created.id);setDraft(false);setGoal("");setSource(undefined);setTodo(undefined);setTaskTitle(undefined);notice("");
+      })}>开始执行</Button>
+    </View> : creating ? <>
       <View style={s.card}>
         <View style={s.row}>
-          {(Object.keys(modes) as TeamMode[]).map(k=><Button key={k} kind={mode===k?"primary":"secondary"}
+          {(Object.keys(modes) as TeamMode[]).filter(k=>k!=="temporary").map(k=><Button key={k} kind={mode===k?"primary":"secondary"}
             disabled={busy||gitTeam||!!workflow||!!stage} onPress={()=>changeMode(k)}>{modes[k].name}</Button>)}
         </View>
         <Text style={s.hint}>{modes[mode].hint}</Text>
         <Text style={s.title}>{target?.manage ? "常驻团队配置" : taskTitle || "团队目标"}</Text>
-        {catalog && !stage && !target?.manage && <View style={s.row}>
-          <SettingMenu label="选择常驻团队" value={catalog.rosters.filter(t=>t.id===rosterId).map(t=>displayDefinition(catalog,t))[0] || "临时组队"}
-            options={[{id:"",label:"临时组队"},...catalog.rosters.map(t=>({id:t.id,label:displayDefinition(catalog,t)}))]}
-            onSelect={id=>{if(id)loadRoster(catalog,id);else{choose(undefined);markOutdated(false);setName("");}}}/>
-          {outdated&&<ErrorText error="组织团队已更新或移除，请重新选择团队并检查分工"/>}
-          <Text style={s.hint}>{gitTeam?"Git 团队只读，运行前会重新核对版本。如需修改分工，请切换到临时组队。":rosterId?"调整只用于本次任务，不修改常驻配置。":"临时团队仅用于本次任务，可在下方保存为常驻团队。"}</Text>
-        </View>}
+        {outdated&&<ErrorText error="组织团队已更新或移除，请重新选择团队并检查分工"/>}
         <View style={s.row}>
           <Text style={s.hint}>项目</Text>
           <SettingMenu label="项目" value={projects.find(p => p.id === projectId)?.label ?? "请先添加项目"}
@@ -467,7 +499,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
             options={Object.keys(templates).map(k => ({ id: k, label: k }))} onSelect={k => {applyPlan(templates[k], true);setProfile(k);more(true);}} />}
         </View>
         {advanced && <>
-          {!target?.manage && !rosterId && <Field label="临时团队名称（可选）" value={name} onChange={setName} placeholder="默认使用团队目标" />}
+          {!target?.manage && !rosterId && <Field label="团队名称（可选）" value={name} onChange={setName} placeholder="默认使用团队目标" />}
           <Field label="全员执行要求" multiline value={executionPrompt} onChange={setPrompt} placeholder="例如：统一以中文提交，附验证命令和结果" />
           <Text style={s.hint}>负责人模型</Text>
           <TeamRoute key={providerId} client={client} member={{ ...captain, providerId }} change={patch => configure(v => ({ ...v, ...patch }))} />
@@ -582,10 +614,10 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
       {!team.workflow && team.status==="completed" && <Button onPress={()=>run(async()=>{
         applyPlan({mode:"fixed",goal:team.goal,projectId:team.projectId,captain:team.members.at(-1)!,
           members:fixedSteps(team),executionPrompt:team.executionPrompt,maxParallel:team.maxParallel});
-        setStage(undefined);allow(false);setDraft(true);more(true);
+        setStage(undefined);allow(false);showLegacy(true);setDraft(true);more(true);
         notice("已将专家回信转为前置步骤。请核对任务中的具体资料，再保存为常驻团队。");
       })}>将本次协作转为固定流程</Button>}
-      {!team.rosterId && <Button onPress={()=>{editStage(team);setStage(undefined);choose(undefined);setName(team.name||"");more(true);}}>复用此计划并保存为常驻团队</Button>}</>}
+      {!team.rosterId && <Button onPress={()=>{editStage(team);showLegacy(true);setStage(undefined);choose(undefined);setName(team.name||"");more(true);}}>复用此计划并保存为常驻团队</Button>}</>}
   </ScrollView></RolesContext.Provider>;
 }
 
