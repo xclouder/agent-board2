@@ -12,7 +12,7 @@ import { registerIntegration, integrationError } from "./integration.js";
 const program = new Command()
   .name("agentboard2")
   .description("Manage AgentBoard2 machines, projects and tasks")
-  .version("0.0.39")
+  .version("0.0.40")
   .option("--home <folder>", "Local daemon data directory", defaultHome());
 
 function write(value: unknown): void { console.log(JSON.stringify(value, null, 2)); }
