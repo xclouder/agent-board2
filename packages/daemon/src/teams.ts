@@ -1,5 +1,6 @@
+import { expertTask, checkWaits, queueReason, roleKey } from "./team-scheduler.js";
 import { randomUUID } from "node:crypto";
-import { teamCoverage, teamTools, teamToolSpecs, teamMember, type TeamMember, type Team, type TeamNote, type Params, type TokenCounts } from "@agentboard2/protocol";
+import { defaultDesignerPrompt, type WorkflowDesigner, splitTeamPlan, teamCoverage, teamTools, teamToolSpecs, teamMember, type TeamMember, type Team, type TeamNote, type Params, type TokenCounts } from "@agentboard2/protocol";
 import type { Board } from "./board.js";
 import type { Store } from "./store.js";
 
@@ -33,7 +34,7 @@ export class Teams {
   }
 
   private entry(member: Member) {
-    return member.taskId && this.store.state.tasks.find(e => e.task.id === member.taskId);
+    return member.taskId ? this.store.state.tasks.find(e => e.task.id === member.taskId) : undefined;
   }
 
   private reportText(member: Member) {
@@ -92,20 +93,41 @@ export class Teams {
         }
       }
     });
+    // Receipts live on the receiving task, so restart and redelivery are idempotent.
+    team.members.forEach((m,from) => {
+      if (!m.requestedBy) return;
+      const report = m.removed ? "协作请求已撤回" : this.result(m);
+      if (!report) return;
+      for (const to of m.requestedBy) {
+        const target = this.entry(team.members[to]) || undefined;
+        const id = "expert-" + team.id + "-" + from + "-" + to + "-" + (m.taskId || "removed");
+        notes.push({ id,from,to,text:"协作回信 T"+(from+1)+" · "+m.title+"\n"+report.slice(0,3600),
+          delivered:!!(target?.accepted?.includes(id) || target?.messages.some(n=>n.id===id)) });
+      }
+    });
     return notes;
   }
 
   private view(team: Team): Team {
     if (team.archived) return team;
-    const plannerTokens = this.store.state.tasks.find(e => e.task.id === team.captainTaskId)?.task.tokens;
-    const members = team.members.map(m => {
+    const plannerTokens = this.store.state.tasks.find(e => e.task.id === (team.designerTaskId ?? team.captainTaskId))?.task.tokens;
+    const members = team.members.map((m,index) => {
       const entry = this.entry(m);
       const rows = [...(m.attempts ?? []).map(a => a.taskId), m.taskId].flatMap(id => {
         const usage = this.store.state.tasks.find(e => e.task.id === id)?.task.tokens;
         return usage ? [usage] : [];
       });
       const output = this.result(m);
+      const waiting = team.members.flatMap((n,j)=>n.requestedBy?.includes(index) && !n.removed && !this.result(n) ? ["T"+(j+1)] : []);
+      const history = entry?.task.active ? this.board.conversation(entry.task.id).messages : entry?.messages;
+      const recentSteps:string[]=[];
+      for (let i=(history?.length ?? 0)-1;i>=0 && recentSteps.length<5;i--) {
+        const item=history![i].timeline;
+        if (item && item.kind !== "thought") recentSteps.unshift([item.title,item.status].filter(Boolean).join(" · ").slice(0,200));
+      }
       return { ...m, submitted: !!output, tokens: totals(rows),
+        activity:recentSteps.at(-1),recentSteps,
+        waitingFor:waiting.length ? "等待回信 "+waiting.join("、") : !entry && !m.removed && m.needs.every(i=>this.result(team.members[i])) ? this.waitReason(team,m) : undefined,
         evidence: output?.slice(-1800), error: m.error || (entry && entry.task.error) || undefined };
     });
     return { ...team, notes: this.notes(team), members, plannerTokens };
@@ -118,7 +140,7 @@ export class Teams {
       const nodes = t.members.filter(n => !n.removed);
       const rows = nodes.map(n => this.entry(n));
       const tasks = rows.flatMap(r => r ? [r.task] : []);
-      const ids = new Set([t.captainTaskId, ...t.members.flatMap(m => [m.taskId, ...(m.attempts ?? []).map(a => a.taskId)])]);
+      const ids = new Set([t.designerTaskId, t.captainTaskId, ...t.members.flatMap(m => [m.taskId, ...(m.attempts ?? []).map(a => a.taskId)])]);
       const tokens = totals(this.store.state.tasks.flatMap(({ task }) => ids.has(task.id) && task.tokens ? [task.tokens] : []));
       const done = nodes.filter(n => this.result(n)).length;
       const last = tasks.find(task => task.id === nodes.at(-1)?.taskId);
@@ -140,19 +162,57 @@ export class Teams {
     return (this.store.state.teams ?? []).map(t => this.view(t));
   }
 
-  plan({ projectId, goal, model }: Params<"team.plan">) {
-    const task = this.board.createChat({ projectId, providerId: "codex", title: "团队规划 · " + goal.slice(0, 48) });
-    const t: Team = { id: randomUUID(), projectId, goal, staged: true, status: "paused", captainTaskId: task.id,
-      revision: 0, createdAt: new Date().toISOString(), members: [{ title: "负责人汇总", providerId: "codex", model,
+  projectRoles(projectId: string) {
+    return this.store.state.projectRoles?.["project:"+projectId] ?? [];
+  }
+
+  private remember(state: import("./store.js").State, t: Team) {
+    const rows = (state.projectRoles ??= {})["project:"+t.projectId] ??= [];
+    for (const m of [...(t.experts ?? []), ...t.members.slice(0,-1)]) {
+      if (!m.role || m.pool || rows.some(r => roleKey(r) === roleKey(m)) || rows.length >= 128) continue;
+      rows.push({ role:m.role, title:m.role, roleId:m.roleId, persona:m.persona,
+        instruction:m.persona || m.role, providerId:m.providerId, model:m.model, effort:m.effort,
+        group:m.group, resource:m.resource, capacity:m.capacity, policy:m.policy, write:false, needs:[] });
+    }
+  }
+
+  designer(): WorkflowDesigner {
+    if (this.store.state.workflowDesigner) return this.store.state.workflowDesigner;
+    const enabled = this.board.snapshot().providers.filter(p => p.enabled);
+    return { providerId: enabled.find(p => p.id === "codex")?.id ?? enabled[0]?.id ?? "codex",
+      prompt: defaultDesignerPrompt };
+  }
+
+  configureDesigner(input: WorkflowDesigner) {
+    if (!this.board.snapshot().providers.some(p => p.enabled && p.id === input.providerId))
+      throw Error("请先启用流程设计师的执行器");
+    this.store.update(state => { state.workflowDesigner = input; });
+    return this.designer();
+  }
+
+  plan({ projectId, goal, model, effort, mode, providerId="codex" }: Params<"team.plan">) {
+    const designer = mode === "fixed" ? this.designer() : undefined;
+    const planner = designer ?? {providerId, model, effort};
+    if (!this.board.snapshot().providers.some(p => p.enabled && p.id === planner.providerId))
+      throw Error("规划执行器未启用，请重新选择：" + planner.providerId);
+    const task = this.board.createChat({ projectId, providerId:planner.providerId, title: (designer ? "流程设计师 · " : "团队规划 · ") + goal.slice(0, 48) });
+    const t: Team = { id: randomUUID(), projectId, goal, mode, staged: true, status: "paused",
+      ...(designer ? {designerTaskId:task.id} : {captainTaskId:task.id}),
+      revision: 0, createdAt: new Date().toISOString(), members: [{ title: "负责人汇总", providerId, model, effort,
         instruction: "汇总团队成果", write: false, needs: [] }] };
     this.store.update(state => {
       const e = state.tasks.find(row => row.task.id === task.id)!;
       e.teamId = e.task.teamId = t.id;
-      if (model) e.task.selectedOptions = { model };
+      if (planner.model) e.task.selectedOptions = { model:planner.model, ...(planner.effort && { effort:planner.effort }) };
       (state.teams ??= []).unshift(t);
     });
     return this.board.send({ taskId: task.id, text: [
-      "你是项目团队的规划负责人。仅调研，禁止修改项目。请用 agent_teams_create 创建等待人工批准的计划。",
+      (designer ? "你是系统内置流程设计师。" : "你是项目团队的规划负责人。") +
+        "仅调研，禁止修改项目。请用 agent_teams_create 创建等待人工批准的计划。",
+      designer ? designer.prompt :
+        mode === "autonomous" ? "第一项是协调者，之后为按需召唤的候选专家，每人 needs=[]、write=false，不提前分配步骤。" : "按目标临时组队。",
+      "先匹配项目角色，匹配时沿用其 role 名称。没有匹配项再创建新名称和 persona。工具返回校验错误时主动修复重试，最多两次，仍失败则向用户澄清。",
+      "项目角色：" + JSON.stringify(this.projectRoles(projectId).map(m=>[m.role,m.group,m.persona?.slice(0,100)])).slice(0,4000),
       "每项必填 title、instruction、providerId、needs、write。成员用 role 命名；未指定模型时省略 model 和 effort。",
       "needs 使用从 0 开始的下标，只能依赖之前的任务。不要自行启动，完成草稿后请用户点击查看团队。收到修改意见用 agent_teams_edit_plan。",
       "质量任务可用 coverage 逐行原样列出所覆盖的目标，acceptance 逐行写可验证标准。",
@@ -165,14 +225,91 @@ export class Teams {
     if (!id) return;
     const team = this.get(id);
     const index = team.members.findIndex(n => n.taskId === taskId);
-    const captain = taskId === team.captainTaskId;
+    const captain = taskId === team.captainTaskId || (team.staged && taskId === team.designerTaskId);
     if (!captain && index < 0) return;
     return { team, index, captain };
   }
 
   tools(taskId: string) {
     const actor = this.identity(taskId);
-    return teamToolSpecs.filter(t => actor && (actor.captain || teamTools[t.name].member));
+    if (!actor) return [];
+    if (actor.team.designerTaskId === taskId)
+      return teamToolSpecs.filter(t => ["agent_teams_status","agent_teams_create","agent_teams_edit_plan"].includes(t.name));
+    return teamToolSpecs.filter(t => {
+      if (["agent_teams_discover","agent_teams_request_help","agent_teams_context"].includes(t.name))
+        return !actor.team.staged && !actor.team.workflow && actor.index >= 0 &&
+          actor.index < actor.team.members.length - 1 && (t.name === "agent_teams_context" || !!actor.team.experts?.length);
+      return actor.captain || teamTools[t.name].member;
+    });
+  }
+
+  private directory(team: Team) {
+    const active = team.members.filter(m => (this.entry(m) || undefined)?.task.active);
+    return (team.experts ?? []).map((m,i) => ({
+      expert:i+1, name:m.role || m.title, group:m.group, capability:m.instruction,
+      skills:this.store.state.teamLocks?.[team.id]?.find(l=>l.role.id===m.roleId)?.role.skills.map(s=>s.name),
+      active:active.filter(n => roleKey(n) === (roleKey(m) || m.title.toLowerCase())).length,
+      capacity:m.capacity ?? 1, waiting:this.waitReason(team,m),
+    }));
+  }
+
+  private collaborate(team: Team, index:number, op:string, fields: {
+    task?:number; query?:string; publish?:string; offset?:number;
+    expert?:number; purpose?:"ask"|"delegate"|"summon"; text?:string; context?:string;
+  }) {
+    if (team.status !== "running" || team.frozen || team.members.at(-1)?.taskId)
+      throw Error("团队当前不接受协作请求");
+    if (op === "discover") {
+      const q = fields.query?.toLowerCase();
+      return this.directory(team).filter(r => !q || JSON.stringify(r).toLowerCase().includes(q));
+    }
+    if (op === "context") {
+      const target = fields.task ? team.members[fields.task-1] : undefined;
+      if (fields.task && (!target || target.removed)) throw Error("无效的团队任务");
+      if (fields.publish) this.mutate(team.id,t => {
+        if ((t.memory?.length ?? 0) >= 64) throw Error("共享记录已满");
+        (t.memory ??= []).push({from:index,text:fields.publish!,at:new Date().toISOString()});
+        logEvent(t,"发布共享发现",index);
+      });
+      const report = target && this.result(target);
+      const offset = fields.offset ?? 0;
+      return { goal:team.goal, memory:this.get(team.id).memory?.map(n=>({...n,from:n.from+1})),
+        report:report?.slice(offset,offset+4000), next:report && report.length>offset+4000 ? offset+4000 : undefined };
+    }
+    const id = fields.expert! - 1;
+    const expert = team.experts?.[id];
+    if (!expert) throw Error("请先查看可用专家编号");
+    const member = expertTask(expert,id,index,fields.purpose!,fields.text!,fields.context);
+    const last = team.members.length - 1;
+    const existing = team.members.findIndex(m => !m.removed && m.expert === id && m.purpose === member.purpose &&
+      m.instruction === member.instruction);
+    if (existing === index) throw Error("不能等待自己");
+    if (existing >= 0) {
+      const report = this.result(team.members[existing]);
+      if (report) return {task:existing+1, report:report.slice(0,4000)};
+      if (!team.members[existing].requestedBy?.includes(index)) this.mutate(team.id,t => {
+        t.members[existing].requestedBy!.push(index);
+        logEvent(t,"T"+(index+1)+" 订阅已有请求",existing);
+      });
+      return {task:existing+1, reused:true};
+    }
+    if (last >= 64 || team.members.filter(m=>m.requestedBy).length >= 24) throw Error("已达到本次协作任务上限");
+    this.validate(member,last);
+    this.mutate(team.id,t => {
+      t.members.splice(last,0,member);
+      t.members[last+1].needs.push(last);
+      for (const note of t.mail ?? []) if (note.to === last) note.to++;
+      logEvent(t,"T"+(index+1)+" 发起"+member.title,last);
+    });
+    return {task:last+1, queued:this.waitReason(team,member), instruction:"结束当前回合等待自动回信，不要轮询。"};
+  }
+
+  awaitingHelp(taskId:string) {
+    const actor = this.identity(taskId);
+    if (!actor || actor.index < 0) return false;
+    const {team,index} = actor;
+    return team.members.some(m=>m.requestedBy?.includes(index) && !m.removed && !this.result(m)) ||
+      this.notes(team).some(n => n.to===index && !n.delivered && n.id.startsWith("expert-"));
   }
 
   async invoke(taskId: string, name: string, args: unknown) {
@@ -198,6 +335,7 @@ export class Teams {
     if (op === "create" || op === "edit_plan") {
       if (!staged || (op === "create" && team.members.length > 1)) throw new Error("仅能编辑待批准的草稿");
       const plan = fields.members!;
+      splitTeamPlan(team.mode, plan);
       plan.forEach((m, i) => this.validate(m, i));
       this.mutate(id, t => {
         t.members = [...plan, { ...t.members.at(-1)!, needs: plan.map((_, i) => i) }];
@@ -215,6 +353,8 @@ export class Teams {
     }
     if (op === "approve") return staged ? "请用户在团队控制台审批，模型无权代替用户批准。" : "已批准";
     if (!staged && team.status === "paused" && op !== "resume") throw new Error("团队已暂停");
+    if (op === "discover" || op === "request_help" || op === "context")
+      return this.collaborate(team, index, op, fields);
     if (op === "send_message") {
       if (staged || !node || node.removed || target === index || this.result(node) || (team.mail?.length ?? 0) >= 200)
         throw new Error("请向其他未完成的成员发信，团队上限 200 条");
@@ -252,7 +392,7 @@ export class Teams {
     return "团队已更新";
   }
 
-  start({ todo, orgVersions, workflow, rosterId, taskTitle, executionPrompt, stagedId, revision, captainControl, projectId, goal, members, captain, name, maxParallel, maxRepairs, sourceTaskId }: Params<"team.start">) {
+  start({ todo, orgVersions, mode, workflow, rosterId, taskTitle, executionPrompt, stagedId, revision, captainControl, projectId, goal, members, captain, name, maxParallel, maxRepairs, sourceTaskId }: Params<"team.start">) {
     const snapshot = this.board.snapshot();
     if (!snapshot.projects.some(p => p.id === projectId)) throw new Error("请选择有效项目");
     if (sourceTaskId) {
@@ -265,17 +405,26 @@ export class Teams {
     if (rosterId && !roster) throw new Error("常驻团队已移除");
     if (roster) name = roster.name;
     if (roster && rosterId?.startsWith("org:")) {
-      ({ members, captain, executionPrompt, maxParallel, maxRepairs, workflow } = roster);
+      ({ members, captain, executionPrompt, maxParallel, maxRepairs, workflow, mode } = roster);
       captainControl = false;
     }
+    if (workflow) {
+      validateReviewPlan(members);
+      mode="fixed";
+    }
+    mode ??= "temporary";
+    const { steps, experts } = splitTeamPlan(mode, members);
+    if (workflow && experts.length) throw Error("交叉评审不支持候选专家");
+    if (mode === "fixed" || mode === "autonomous") captainControl = false;
+    experts.forEach((m,i) => this.validate(m,steps.length+i));
     const organizationVersions=this.board.library.versions([rosterId,...members.map(m=>m.roleId)],orgVersions);
     const locks = this.board.library.plan(members,projectId);
     for (const member of members) {
       const lock = locks.find(l => l.role.id === member.roleId);
       if (lock && lock.role.providerId !== member.providerId) throw new Error("角色执行器已变更，请重新绑定");
     }
+    members = steps;
     if (workflow) {
-      validateReviewPlan(members);
       // Bind verification to the approved commands even when the implementation report is truncated.
       members = members.map(m => m.kind === "verification" && !m.verify ? { ...m, verify: members[0].verify } : m);
       captainControl = false;
@@ -291,20 +440,23 @@ export class Teams {
       const draft = this.get(stagedId);
       if (!draft.staged || draft.archived || draft.status !== "paused" || draft.projectId !== projectId || draft.revision !== revision)
         throw new Error("计划已更新或已批准，请重新打开草稿");
-      if (draft.captainTaskId && this.board.conversation(draft.captainTaskId).task.active) throw new Error("请等待负责人完成本轮规划");
+      const plannerId=draft.designerTaskId ?? draft.captainTaskId;
+      if (plannerId && this.board.conversation(plannerId).task.active) throw new Error("请等待本轮规划完成");
       this.mutate(stagedId, (t, state) => {
         (state.teamLocks ??= {})[t.id] = locks;
-        Object.assign(t,{ rosterId,taskTitle,organizationVersions });
+        Object.assign(t,{ rosterId,taskTitle,organizationVersions, mode, experts });
         Object.assign(t, { goal, name, workflow, members: plan, staged: false, status: "running", maxParallel, maxRepairs, captainControl, executionPrompt });
+        this.remember(state,t);
         logEvent(t, "用户批准团队计划");
       });
       return this.get(stagedId);
     }
     const original = todo && this.board.executionTodo(todo);
-    const team: Team = { id: randomUUID(), workflow, todoId: original?.id, organizationVersions, rosterId, taskTitle, projectId, goal, members: plan, status: "running", revision: 0,
+    const team: Team = { id: randomUUID(), mode, experts, workflow, todoId: original?.id, organizationVersions, rosterId, taskTitle, projectId, goal, members: plan, status: "running", revision: 0,
       createdAt: original?.createdAt ?? new Date().toISOString(), name, executionPrompt, sourceTaskId, maxParallel: maxParallel ?? 6, maxRepairs: maxRepairs ?? 0 };
     logEvent(team, "批准计划，开始调度");
     this.store.update(state => {
+      this.remember(state,team);
       // Replace the pending card with the team objective in one transaction.
       if (original) state.tasks = state.tasks.filter(e => e.task.id !== original.id);
       (state.teamLocks ??= {})[team.id] = locks;
@@ -320,6 +472,8 @@ export class Teams {
     this.store.update(state => {
       const team = state.teams!.find(t => t.id === id)!;
       fn(team,state);
+      if (team.staged && team.members.length > 1) splitTeamPlan(team.mode,team.members.slice(0,-1));
+      if (team.members.some(m => m.requestedBy)) checkWaits(team.members);
       team.revision = (team.revision ?? 0) + 1;
     });
     this.board.refreshTeams();
@@ -354,11 +508,13 @@ export class Teams {
     if (team.archived && action !== "restore") throw new Error("归档团队只读");
     if (closed && !["archive", "restore"].includes(action)) throw new Error("团队已结束");
     if (team.frozen && !["archive", "resume", "cancel", "complete", "dismiss"].includes(action)) throw new Error("请先显式恢复团队");
+    if (!team.staged && team.mode === "fixed" && !(node?.requestedBy && action==="remove") && ["remove","release","amend","assign","claim"].includes(action))
+      throw Error("固定流程不能变更已批准节点，请复用为新计划");
     if (team.workflow && ["add","remove","release","assign","claim","amend"].includes(action))
       throw Error("运行中的交叉评审不支持变更分工，请新建计划");
     const stop: string[] = [];
     if (action === "retry" && node && entry && !node.failedReply && entry.task.stage === "running" && !node.error) {
-      if (team.status !== "running" || entry.task.active || entry.queued?.length || (node.write && this.writerBusy(team.projectId)))
+      if (team.status !== "running" || entry.task.active || entry.queued?.length || this.busy(team,node) || this.awaitingHelp(entry.task.id))
         throw new Error("请等待当前回合、队列和写入任务结束");
       this.board.send({ taskId: entry.task.id, text: text || "请继续原团队任务，核对已有进度后提交结果。" });
       this.mutate(id, t => logEvent(t, "继续原会话", index));
@@ -393,6 +549,7 @@ export class Teams {
         if (action === "archive") Object.assign(t, this.view(t), { archived: true });
         if (["halt", "cancel", "complete", "archive"].includes(action) && !closed) {
           if (t.captainTaskId) stop.push(t.captainTaskId);
+          if (t.staged && t.designerTaskId) stop.push(t.designerTaskId);
           if (t.staged) t.staged = false;
           for (const n of t.members) {
             const current = this.entry(n);
@@ -425,6 +582,8 @@ export class Teams {
       } else {
         if (action !== "retry" && summary.taskId) throw new Error("汇总已启动，无法修改计划");
         if (action === "add") {
+          if (input.member?.standby || (team.mode === "fixed" && !team.staged && (input.member?.write || input.member?.pool)))
+            throw Error("运行中的固定流程只可追加只读辅助任务");
           if (!input.member || last >= 64) throw new Error("缺少任务或任务数超限");
           this.validate(input.member, last, t);
           t.members.splice(last, 0, input.member);
@@ -657,14 +816,18 @@ export class Teams {
     return false;
   }
 
+  private waitReason(team: Team, member: Member) {
+    const active = (m: Member) => !!this.entry(m)?.task.active;
+    if (member.resource && this.store.state.teams?.some(t => t.members.some(m =>
+        m.resource === member.resource && active(m)))) return "资源占用 · " + member.resource;
+    if (member.write && this.writerBusy(team.projectId)) return "等待项目写入";
+    if (member.attempts?.some(a => this.store.state.tasks.some(e => e.task.id === a.taskId && e.task.active)))
+      return "等待旧会话退出";
+    return queueReason(team,member,team.members.filter(active));
+  }
+
   private busy(team: Team, member: Member) {
-    const running = team.members.filter(n => {
-      const entry = this.entry(n);
-      return entry && entry.task.active;
-    });
-    return running.length >= (team.maxParallel ?? 6) ||
-      (member.role && running.some(n => n.role === member.role)) ||
-      member.attempts?.some(a => this.store.state.tasks.some(e => e.task.id === a.taskId && e.task.active));
+    return !!this.waitReason(team,member);
   }
 
   private recordReports(team: Team, results: Array<string | undefined>) {
@@ -757,7 +920,7 @@ export class Teams {
           if (!inbox.length || entry.task.stage !== "running" || entry.task.active || entry.task.error ||
               entry.queued?.length || entry.task.projectId !== team.projectId) continue;
           const lastReply = entry.messages.findLast(m => m.role === "user" || m.role === "assistant");
-          if (lastReply?.teamReply === "waiting" || inbox[0].from < 0) {
+          if (lastReply?.teamReply === "waiting" || inbox[0].from < 0 || inbox[0].id.startsWith("expert-")) {
             const note = inbox[0];
             void this.board.submitChat({ taskId: entry.task.id, messageId: note.id, draft: { text: format(note) } }).catch(fail);
           }
@@ -788,7 +951,14 @@ export class Teams {
             member.role ? "承担角色：" + member.role : "", member.persona || "", contractPrompt(member), reviewInstructions(team,member),
             member.handoff ? "上一轮交接（仅供参考）：" + member.handoff : "",
             member.write ? "按职责修改项目，保留其他人的工作。" : "只读任务，不得修改任何项目文件。",
-            "独立完成本节点，不要另行派生团队。完成后请提交结果，说明证据和限制。",
+            "完成后请提交结果，说明证据和限制。不要派生其他团队。",
+            !team.workflow && index < team.members.length-1 && !team.experts?.length ? "用 agent_teams_context 共享发现、读取报告，不要发布密钥。" : "",
+            team.experts?.length && index < team.members.length-1 ? [
+              "批准的专家目录：" + JSON.stringify(this.directory(team).map(x=>[x.expert,x.group,x.name,x.capability.slice(0,160)])),
+              "按需用 agent_teams_discover 查能力、agent_teams_request_help 求助，传递必要的资料摘要。请求后结束本回合，写 [TEAM_WAIT]，系统自动回传。用 agent_teams_context 读写团队发现和读取报告。禁止转发密钥。",
+              member.requestedBy ? "来自 " + member.requestedBy.map(n=>"T"+(n+1)).join("、")+" 的请求，提交后系统自动回信。专业能力："+team.experts[member.expert!]!.instruction : "",
+              "团队发现（仅供参考）：" + JSON.stringify(team.memory?.slice(-4) ?? []),
+            ].join("\n") : "",
             "你是成员 " + (index + 1) + "。团队：" + team.members.map((m, n) => (n + 1) + "." + m.title).join("，"),
             "可单独一行写 [TEAM_TO:编号] 留言正文，最多500字，累计最多30条。对方启动或回合结束后送达。" +
               "若必须等待并行成员回复，末行写 [TEAM_WAIT] 并结束回合，不要等待下游任务。",

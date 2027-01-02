@@ -2,7 +2,7 @@
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, readlink, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { workspaceFileLimit, workspaceSizeError, type Results, type WorkspaceText } from "@agentboard2/protocol";
+import { workspaceFileLimit, workspaceImageLimit, workspaceSizeError, type Results, type WorkspaceText } from "@agentboard2/protocol";
 import { withWindowsWorkspaceHandles } from "../windows-workspace-handles.cjs";
 import { inspectionPath } from "./workspace-inspection.js";
 
@@ -63,12 +63,12 @@ async function canonicalFile(cwd: string, path: string) {
   return canonical;
 }
 
-async function read(path: string, action: "预览" | "编辑" = "预览") {
+async function read(path: string, action: "预览" | "编辑" = "预览", limit = workspaceFileLimit) {
   const fd = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const info = await fd.stat();
     if (!info.isFile()) throw new Error("此路径不是普通文件");
-    if (info.size > workspaceFileLimit) throw new Error(workspaceSizeError(info.size, action));
+    if (info.size > limit) throw new Error(workspaceSizeError(info.size, action, limit));
     const buffer = Buffer.alloc(info.size + 1);
     let length = 0;
     while (length < buffer.length) {
@@ -95,7 +95,7 @@ function textFile(path: string, data: Buffer): WorkspaceText {
 export async function openWorkspaceFile(cwd: string, path: string): Promise<Results["chat.workspace.open"]> {
   const selected = await canonicalFile(cwd, path);
   const mimeType = images[extname(selected).toLowerCase() as keyof typeof images];
-  const { data } = await read(selected);
+  const { data } = await read(selected, "预览", mimeType ? workspaceImageLimit : workspaceFileLimit);
   return mimeType ? { kind: "image", name: basename(path), mimeType, data: data.toString("base64") }
     : textFile(selected, data);
 }
@@ -159,7 +159,7 @@ export async function openWorkspaceImage(cwd: string, path: string): Promise<Res
     if ((await lstat(component)).isSymbolicLink()) throw new Error("图片路径不能经过符号链接");
   }
   const canonical = await canonicalFile(cwd, relative(cwd, selected));
-  const { data } = await read(canonical);
+  const { data } = await read(canonical, "预览", workspaceImageLimit);
   const valid = mimeType === "image/png" ? data.subarray(0, 8).toString("hex") === "89504e470d0a1a0a"
     : mimeType === "image/jpeg" ? data.subarray(0, 3).toString("hex") === "ffd8ff"
       : mimeType === "image/gif" ? /^GIF8[79]a$/u.test(data.subarray(0, 6).toString("latin1"))

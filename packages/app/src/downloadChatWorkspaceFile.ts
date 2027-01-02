@@ -24,6 +24,24 @@ export async function* workspaceFileChunks(client: BoardClient, file: { taskId: 
   }
 }
 
+export async function loadLocalImageBlob(client: BoardClient, file: { taskId: string; path: string }, current: () => boolean) {
+  const first = await client.call("chat.workspace.download", { ...file, offset: 0 });
+  const header = atob(first.data.slice(0, 16));
+  const type = /\.png$/iu.test(first.name) && header.startsWith("\x89PNG\r\n\x1a\n") ? "image/png"
+    : /\.jpe?g$/iu.test(first.name) && header.startsWith("\xff\xd8\xff") ? "image/jpeg"
+    : /\.gif$/iu.test(first.name) && /^GIF8[79]a/u.test(header) ? "image/gif"
+    : /\.webp$/iu.test(first.name) && header.startsWith("RIFF") && header.slice(8) === "WEBP" ? "image/webp" : undefined;
+  if (!type) throw new Error("图片格式与文件名不一致");
+  const parts: BlobPart[] = [];
+  for await (const chunk of workspaceFileChunks(client, file, first, current)) {
+    const binary = atob(chunk.data);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+    parts.push(bytes);
+  }
+  if (current()) return new Blob(parts, { type });
+}
+
 export async function downloadChatWorkspaceFile(client: BoardClient, save: WorkspaceDownload,
   file: { taskId: string; path: string }, openAfter: boolean, current: () => boolean, report = false) {
   const first = await client.call("chat.workspace.download", { ...file, offset: 0 });

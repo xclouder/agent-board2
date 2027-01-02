@@ -2,6 +2,11 @@ import { rpcPlugin } from "./plugin.js";
 
 export default rpcPlugin("board", ["board", "teams"], ({ board, teams }) => ({
   "board.get": () => board.snapshot(),
+  "executeConfig.change": (input) => board.changeExecuteConfig(input),
+  "integration.projects": () => board.integrationProjects(),
+  "integration.configs": () => board.integrationConfigs(),
+  "integration.create": (input, _owner, signal) => board.createIntegrationTask(input, signal),
+  "integration.status": ({ taskId }) => board.integrationStatus(taskId),
   "project.setParent": (input) => board.setProjectParent(input.path),
   "project.create": (input) => board.createProject(input),
   "project.add": (input) => board.addProject(input),

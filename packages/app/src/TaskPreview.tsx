@@ -1,3 +1,4 @@
+import { modes as teamModes } from "./teamPlanning";
 import { useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { Catalog, Role, Roster } from "@agentboard2/protocol";
@@ -84,6 +85,7 @@ export function TaskPreview({db,mode,value,agent,project,roleFields}:{
   const item=role||team;
   const ref=db?.references?.[value];
   const members=team&&db?resolveMembers(db,team):[];
+  const steps=members.filter((m,i)=>team?.mode==="autonomous"?i===0:!m.standby);
   return <View style={s.preview}>
     <Text accessibilityRole="header" style={s.title}>{mode==="team"?"团队分工":mode==="role"?"角色预览":"执行预览"}</Text>
     {mode==="agent"?<>{line("执行器",agent)}{line("工作目录",project||"主机默认任务目录")}</>:
@@ -93,14 +95,14 @@ export function TaskPreview({db,mode,value,agent,project,roleFields}:{
         {ref && <Text style={s.hint}>@{ref.scope} · {ref.commit?.slice(0,8)} · 只读</Text>}
         {role && roleInfo(role,roleFields)}
         {team && <>
-          <Text style={s.hint}>{members.length} 项分工　·　并行上限 {team.maxParallel}　·　最多修复 {team.maxRepairs} 次</Text>
+          <Text style={s.hint}>{teamModes[team.mode??"temporary"].name} · {steps.length} 项任务 · {members.length-steps.length} 名候选专家　·　并行上限 {team.maxParallel}　·　最多修复 {team.maxRepairs} 次</Text>
           {team.workflow && line("交叉评审", (team.workflow.trackMR ? "允许推送并创建或更新 MR" : "仅本地") +
             " · 阻断至 " + team.workflow.threshold + (team.workflow.resume ? " · 原会话修复" : " · 新会话修复"))}
-          <TeamGraph key={team.id} compact members={[...members,{...team.captain,title:"负责人汇总",write:false,needs:members.map((_,i)=>i),instruction:"核对成员交付并汇总结果。"}]}/>
+          <TeamGraph key={team.id} compact members={[...steps,{...team.captain,title:"负责人汇总",write:false,needs:steps.map((_,i)=>i),instruction:"核对成员交付并汇总结果。"}]}/>
           {line("负责人",team.captain.providerId+" · "+(team.captain.model||"默认模型"))}
           {!!team.executionPrompt && line("执行要求",team.executionPrompt)}
           {members.map((m,i)=><View key={i} style={s.card}>
-            <Text style={s.bold}>T{i+1} · {m.title}　{m.write?"可写":"只读"}</Text>
+            <Text style={s.bold}>{i<steps.length?"T"+(i+1):"候选专家"} · {m.title}　{m.write?"可写":"只读"}</Text>
             <Text style={s.body}>{m.instruction}</Text>
             {!!m.verify && line("验收",m.verify)}
             {line("执行", [m.role||m.providerId,m.model,m.policy==="manual"?"手动审批":""].filter(Boolean).join(" · "))}

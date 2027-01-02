@@ -31,7 +31,7 @@ type ContextState = {
 };
 type OpenContext = (event: ReactMouseEvent<HTMLElement>, actions?: ChatContextAction[]) => void;
 type LinkActions = NonNullable<ContextState["link"]> & {
-  action: ChatContextAction; alternate?: ChatContextAction; secondary?: ChatContextAction; copyFile?: ChatContextAction;
+  action: ChatContextAction; alternate?: ChatContextAction; secondary?: ChatContextAction; download?: ChatContextAction; copyFile?: ChatContextAction;
 };
 export type NativeChatFileAction = (action: "open" | "reveal" | "copy" | "prefer-editor", file: ChatFileTarget) => void;
 export type RemoteChatFileAction = (action: "download" | "download-open", file: ChatFileTarget) => void;
@@ -185,7 +185,8 @@ export function DesktopChatContextMenu({ enabled, active = true, children, openF
       copyFile: nativeFileAction && !folder
         ? { label: "复制文件", icon: "copy", run: () => nativeFileAction("copy", file) } : undefined,
       secondary: nativeFileAction && !workspaceRoot ? { label: revealLabel, icon: "folder", run: () => nativeFileAction("reveal", file) }
-        : !folder && remoteFileAction ? { label: "下载…", icon: "download", run: () => remoteFileAction("download", file) } : undefined,
+        : undefined,
+      download: !folder && remoteFileAction ? { label: "下载…", icon: "download", run: () => remoteFileAction("download", file) } : undefined,
     };
   }
 
@@ -207,7 +208,7 @@ export function DesktopChatContextMenu({ enabled, active = true, children, openF
       ? { x: event.clientX, y: event.clientY } : { x: rect.left, y: rect.bottom };
     setSubmenu(undefined);
     setCopied(undefined);
-    const actions = [link.action, link.alternate, link.secondary].filter((item): item is ChatContextAction => !!item);
+    const actions = [link.action, link.alternate, link.secondary, link.download].filter((item): item is ChatContextAction => !!item);
     setContext({ ...position, focus, actions, link });
   }
 
@@ -228,7 +229,7 @@ export function DesktopChatContextMenu({ enabled, active = true, children, openF
     if (quote && selectionActions) targeted.push(...selectionActions(quote));
     const linkTarget = link && linkActions(link);
     if (linkTarget) {
-      for (const item of [linkTarget.action, linkTarget.alternate, linkTarget.secondary, linkTarget.copyFile]) {
+      for (const item of [linkTarget.action, linkTarget.alternate, linkTarget.secondary, linkTarget.download, linkTarget.copyFile]) {
         if (item) targeted.push({ ...item, shortcut: undefined });
       }
       targeted.push({ label: linkTarget.copyLabel, icon: "copy", run: () => copyChatContextText(linkTarget.copy) });

@@ -437,14 +437,22 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (provider === "cursor") writeFileSync(join(process.cwd(), ".agentboard-cursor-prompt"), JSON.stringify({ prompt, model: cursorModel }));
       if (codex) respond(id, { turn: { id: turnId } });
       if (prompt.startsWith("Wait forever")) break;
-      if (prompt.startsWith("你是项目团队的规划负责人") && teamToolNames.includes("agent_teams_create")) {
+      if ((prompt.startsWith("你是项目团队的规划负责人") || prompt.startsWith("你是系统内置流程设计师")) && teamToolNames.includes("agent_teams_create")) {
+        if (prompt.startsWith("你是系统内置流程设计师"))
+          writeFileSync(".designer-turn",JSON.stringify({model:params.model,effort:params.effort,prompt,teamToolNames}));
         send({ id: "planner", method: "item/tool/call", params: { threadId: sessionId, turnId, callId: "plan-1",
           tool: "agent_teams_create", arguments: { members: [
             { title: "项目检查", instruction: "检查实现", needs: [], write: false, providerId: "codex" },
           ] } } });
         break;
       }
-      if (prompt.startsWith("团队目标：Submit staged")) {
+      if (prompt.startsWith("团队目标：Submit summon") && prompt.includes("你是成员 1。") &&
+          teamToolNames.includes("agent_teams_discover")) {
+        send({ id:"directory",method:"item/tool/call",params:{threadId:sessionId,turnId,callId:"find",
+          tool:"agent_teams_discover",arguments:{query:"Trace"}} });
+        break;
+      }
+      if (prompt.startsWith("团队目标：Submit staged") && prompt.includes("你是成员 1。")) {
         writeFileSync(".member-tools", JSON.stringify(teamToolNames));
       }
       if (prompt.startsWith("团队目标：Hold writer") && prompt.includes("你是成员 1。")) break;
@@ -487,6 +495,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       break;
     }
     default:
+      if (id === "directory" && result?.success && JSON.stringify(result).includes("Trace"))
+        send({id:"note",method:"item/tool/call",params:{threadId:sessionId,turnId,callId:"share",
+          tool:"agent_teams_context",arguments:{publish:"卡顿发生在场景加载"}}});
+      if (id === "note" && result?.success) send({id:"help",method:"item/tool/call",
+        params:{threadId:sessionId,turnId,callId:"help",tool:"agent_teams_request_help",
+          arguments:{expert:1,purpose:"ask",text:"检查主线程",context:"frame 32"}}});
+      if (id === "help") reply(result?.success ? "[TEAM_WAIT]" : "help failed");
       if (id === "planner") reply(result?.success ? "Draft ready" : "Draft failed");
       if (id === "form" && result?.action === "decline") reply("Text only");
       if (id === "form" && result?.action === "accept") {

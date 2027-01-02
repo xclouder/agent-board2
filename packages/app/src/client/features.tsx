@@ -68,7 +68,7 @@ export const builtins = [
     settings: [settings.devices],
     commands: [{ id: "devices", slot: "projects", label: "管理账号主机", icon: "plus", run: a => a.devices() }],
   }),
-  feature("providers", {}, { requires: ["fleet"], settings: [settings.providers, settings.accounts] }),
+  feature("providers", {}, { requires: ["fleet"], settings: [settings.providers, settings.execution, settings.accounts] }),
   feature("board", { TaskBoard, useBoard }, {
     declares: {
       "board.toolbar": ["list", "看板工具栏"], "board.card": ["single", "任务卡片"],

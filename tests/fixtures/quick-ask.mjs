@@ -17,6 +17,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === "turn/start") {
     reply({ turn: { id: "turn" } });
     const context = { threadId: params.threadId, turnId: "turn" };
+    if (params.input[0].text.includes("Submit team demo") &&
+        (thread.model!=="fixture-alternate" || params.effort!=="low" || !params.input[0].text.includes("设计师测试：请规划验收")))
+      throw Error("Designer settings missing");
     const text = params.input[0].text.includes("Submit team demo") ? JSON.stringify([
       { title: "分析", instruction: "检查实现", write: false, needs: [] },
       { title: "验证", instruction: "核对分析", write: false, needs: [0] },

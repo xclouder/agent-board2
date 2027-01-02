@@ -2,11 +2,12 @@
 import { readFileSync } from "node:fs";
 import { Command, Option } from "commander";
 import { BoardClient } from "@agentboard2/client";
-import { defaultHome, readConnection, restoreHost, runDaemon } from "@agentboard2/daemon";
+import { defaultHome, readConnection } from "@agentboard2/daemon/connection";
 import {
   requests, providerConfig, type Method, type Params, type Results,
 } from "@agentboard2/protocol";
 import { WebSocket } from "ws";
+import { registerIntegration, integrationError } from "./integration.js";
 
 const program = new Command()
   .name("agentboard2")
@@ -23,19 +24,27 @@ async function call<M extends Method>(method: M, params: Params<M>): Promise<voi
 }
 
 async function request<M extends Method>(method: M, params: Params<M>, localOnly = false): Promise<Results[M]> {
-  const connection=readConnection(home()).direct;
-  const client = new BoardClient(connection, {}, (url) => new WebSocket(url) as unknown as globalThis.WebSocket);
+  let client: BoardClient | undefined;
   try {
-    await client.connect();
+    try {
+      const connection = readConnection(home()).direct;
+      client = new BoardClient(connection, {}, (url) => new WebSocket(url) as unknown as globalThis.WebSocket);
+      await client.connect();
+    } catch (error) {
+      if (method.startsWith("integration.")) throw Error("DAEMON_UNAVAILABLE");
+      throw error;
+    }
     return await client.call(method, params);
-  } finally { client.close(); }
+  } finally { client?.close(); }
 }
+
+const integration = registerIntegration(program, call);
 
 const host = program.command("host").description("Manage this host's account binding");
 host.command("status").action(async()=>write(await request("account.host",{op:"status"},true)));
 host.command("backup").action(async()=>write(await request("account.host",{op:"backup"},true)));
 host.command("restore <backup> <new-directory>").description("Verify and restore to a new directory only")
-  .action((backup,target)=>write({restored:restoreHost(backup,target)}));
+  .action(async (backup,target)=>write({restored:(await import("@agentboard2/daemon")).restoreHost(backup,target)}));
 host.command("unlink").requiredOption("--confirm").action(async()=>write(await request("account.host",{op:"unlink"},true)));
 host.command("register").requiredOption("--server <origin>").requiredOption("--email <address>")
   .requiredOption("--name <name>").option("--sync","Receive trusted account configurations")
@@ -60,7 +69,7 @@ daemon.command("start")
     return Number(port);
   })
   .option("--name <name>", "Display name of the machine")
-  .action(async (options) => runDaemon({ ...options, home: home() }));
+  .action(async (options) => (await import("@agentboard2/daemon")).runDaemon({ ...options, home: home() }));
 daemon.command("status").description("Show daemon and board status").action(() => call("board.get", {}));
 daemon.command("plugins").description("Show the active Cordis plugins and last reload error")
   .action(() => call("plugin.runtime", {}));
@@ -121,7 +130,9 @@ task.command("finish <taskId>").description("Accept a submitted task")
 task.command("permission <taskId> <permissionId> <optionId>").action((taskId, permissionId, optionId) =>
   call("task.permission", { taskId, permissionId, optionId }));
 
-program.parseAsync().catch((error) => {
+// The desktop launcher runs cli.cjs with ELECTRON_RUN_AS_NODE. Its argv includes the script path.
+program.parseAsync(process.argv, { from: "node" }).catch((error) => {
+  if (program.args[0] === integration.name()) return integrationError(error);
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 });

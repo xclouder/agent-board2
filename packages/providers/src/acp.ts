@@ -1,3 +1,4 @@
+import { teamBridge } from "./team-mcp.js";
 import { JsonRpcProcess, record, type Launch } from "./rpc.js";
 import { initializeAcp } from "./history.js";
 import { acpFileChanges } from "./file-edits.js";
@@ -128,6 +129,8 @@ export async function acpSession(
 ): Promise<AgentSession> {
   const rpc = new JsonRpcProcess(launch, true, signal);
   let hooks: RunHooks | undefined;
+  let bridge: Awaited<ReturnType<typeof teamBridge>> | undefined;
+  rpc.onClose=()=>bridge?.close();
   let text = "";
   let turnUpdates = new AcpTurnUpdates();
   const activeItems = new Set<string>();
@@ -244,7 +247,11 @@ export async function acpSession(
   try {
     const init = await initializeAcp(rpc, launch.authMethod);
     piAdapter = record(init.agentInfo).name === "pi-acp";
-    const params = { cwd: launch.cwd, mcpServers: [] };
+    if (launch.teamTools?.length && !launch.roleMcp) {
+      bridge=await teamBridge(launch.teamTools,()=>hooks?.teamTool);
+      if (rpc.closed) { bridge.close(); throw Error("ACP 会话已关闭"); }
+    }
+    const params = { cwd: launch.cwd, mcpServers: bridge ? [bridge.config] : [] };
     const capabilities = record(init.agentCapabilities);
     controls.image = record(capabilities.promptCapabilities).image === true;
     if (antigravity) controls.steer = true;
@@ -368,9 +375,10 @@ export async function acpSession(
           while (settledItems.size > 1500) settledItems.delete(settledItems.values().next().value!);
         }
       },
-      close: () => rpc.close(),
+      close: () => { bridge?.close(); return rpc.close(); },
     };
   } catch (error) {
+    bridge?.close();
     await rpc.close();
     throw error;
   }

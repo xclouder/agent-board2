@@ -73,7 +73,7 @@ function pack(arch) {
     assert.equal(bytes.readUInt32LE(), 0xfeedfacf, file);
     assert.equal(bytes.readUInt32LE(4), arch === "arm64" ? 0x100000c : 0x1000007, file);
   }
-  for (const file of ["daemon.cjs", "panel-worker.cjs", "manage.cjs", "ui-mcp.cjs", "agentboard2-daemon"]) {
+  for (const file of ["daemon.cjs", "panel-worker.cjs", "manage.cjs", "ui-mcp.cjs", "team-mcp.cjs", "agentboard2-daemon"]) {
     assert.deepEqual(readFileSync(join(check, file)), readFileSync(join(common, file)));
   }
   console.log("Verified", archive(arch));
@@ -83,7 +83,7 @@ function pack(arch) {
 try {
   await build({
     entryPoints: { daemon: "packages/cli/dist/index.js", "panel-worker": "packages/daemon/dist/panel-worker.js",
-      "ui-mcp": "packages/cli/dist/ui-mcp.js", manage: "scripts/macos/manage.mjs" },
+      "team-mcp": "packages/cli/dist/team-mcp.js", "ui-mcp": "packages/cli/dist/ui-mcp.js", manage: "scripts/macos/manage.mjs" },
     outdir: common, outExtension: { ".js": ".cjs" }, define: { "import.meta.dirname": "__dirname" },
     bundle: true, platform: "node", format: "cjs", target: "node24", legalComments: "linked",
     external: ["bufferutil", "utf-8-validate", "koffi", "node-pty", "transcribe-cpp", "@vscode/ripgrep-universal"],

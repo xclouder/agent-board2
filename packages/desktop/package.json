@@ -27,9 +27,11 @@
     "electronVersion": "44.2.0",
     "directories": { "output": "release/${version}" },
     "files": ["src/**/*", "package.json"],
+    "extraFiles": [{ "from": "scripts/agentboard2.cmd", "to": "agentboard2.cmd" }],
     "extraResources": [
+      { "from": "dist", "to": ".", "filter": ["cli.cjs", "cli.cjs.LEGAL.txt"] },
       { "from": "../app/dist", "to": "app" },
-      { "from": "dist", "to": ".", "filter": ["daemon.cjs", "daemon.cjs.LEGAL.txt", "panel-worker.cjs", "panel-worker.cjs.LEGAL.txt", "ui-mcp.cjs", "ui-mcp.cjs.LEGAL.txt", "port-preview.cjs", "port-preview.cjs.LEGAL.txt"] },
+      { "from": "dist", "to": ".", "filter": ["daemon.cjs", "daemon.cjs.LEGAL.txt", "panel-worker.cjs", "panel-worker.cjs.LEGAL.txt", "team-mcp.cjs", "team-mcp.cjs.LEGAL.txt", "ui-mcp.cjs", "ui-mcp.cjs.LEGAL.txt", "port-preview.cjs", "port-preview.cjs.LEGAL.txt"] },
       { "from": "../daemon/windows-workspace-handles.cjs", "to": "windows-workspace-handles.cjs" },
       { "from": "../../node_modules/node-pty", "to": "node_modules/node-pty", "filter": ["package.json", "lib/**", "prebuilds/win32-*/**", "build/Release/**"] },
       { "from": "../../node_modules/transcribe-cpp", "to": "node_modules/transcribe-cpp", "filter": ["package.json", "dist/**", "LICENSE"] },

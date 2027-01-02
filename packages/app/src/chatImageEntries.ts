@@ -10,6 +10,7 @@ chatMarkdown.validateLink = desktopChatMarkdown.validateLink = (link) => /^file:
 export type ChatMarkdownToken = ReturnType<typeof chatMarkdown.parse>[number];
 export type ChatGalleryImage = {
   id: string;
+  cachedUri?: string;
   name: string;
   source: { uri: string } | { path: string };
 };

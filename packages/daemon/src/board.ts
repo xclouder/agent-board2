@@ -9,7 +9,7 @@ import { mkdtemp, open as openFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { effortChoice, providerModels, surfaceText, workspaceFileLimit, workspaceSizeError } from "@agentboard2/protocol";
+import { effortChoice, providerModels, surfaceText, workspaceFileLimit, workspaceImageLimit, workspaceSizeError } from "@agentboard2/protocol";
 import { setImmediate as yieldToDaemon } from "node:timers/promises";
 import type {
   AgentControls, AgentOption, AgentQuestion, ApprovalContext, ChatAttachment, Conversation, ConversationPage, DictationCleanupProvider, Message, Params, PermissionRequest, PluginItem, ProviderInfo, QueuedMessage, Results, ResumeHistoryDepth, ResumeSessionSource, ServerFrame, Snapshot, Task, TimelineItem,
@@ -177,7 +177,7 @@ export class Board {
   private skillHome(profile?: string) {
     return profile && /^[a-f0-9]{64}$/.test(profile) ? join(this.home + ".workspaces", profile) : this.home;
   }
-  teamRuntime?: Pick<import("./teams.js").Teams, "tools" | "invoke" | "mainTasks">;
+  teamRuntime?: Pick<import("./teams.js").Teams, "tools" | "invoke" | "mainTasks" | "awaitingHelp">;
   private readonly githubLinkPreviews = new GitHubLinkPreviews();
   private readonly sessions = new Map<string, AgentSession>();
   private readonly sessionAccounts = new Map<string, { plugin: ProviderPlugin; id?: string; revision?: number }>();
@@ -248,6 +248,7 @@ export class Board {
       chatSendStatus: true,
       projectParent: this.projectParent(),
       providerDefaults: this.store.state.providerDefaults,
+      executeConfigs: this.store.state.executeConfigs ?? [],
       chatReadRestricted: this.store.state.chatReadRestricted === true,
       resumeSearch: { enabled: this.store.state.resumeSearchEnabled === true, nativeProviders: nativeSearchProviders },
       defaultProvider: this.store.state.defaultProvider,
@@ -470,7 +471,8 @@ export class Board {
     try {
       const info = fstatSync(fd);
       if (!info.isFile()) throw new Error("此路径不是普通文件");
-      if (info.size > workspaceFileLimit) throw new Error(workspaceSizeError(info.size, "预览"));
+      const limit = mimeType ? workspaceImageLimit : workspaceFileLimit;
+      if (info.size > limit) throw new Error(workspaceSizeError(info.size, "预览", limit));
       const buffer = Buffer.alloc(info.size + 1);
       const bytes = readSync(fd, buffer, 0, buffer.length, 0);
       if (bytes > info.size) throw new Error("文件正在变化，请重新打开");
@@ -1223,15 +1225,17 @@ export class Board {
     });
   }
 
-  async quickAsk({ providerId, model, question }: Params<"quick.ask">, peer: AbortSignal) {
+  async quickAsk({ providerId, model, effort, question }: Params<"quick.ask">, peer: AbortSignal) {
     const signal = AbortSignal.any([peer, this.lifetime.signal, AbortSignal.timeout(150_000)]);
+    if (effort && (providerId !== "codex" || !model || effort === "persistent"))
+      throw Error("该推理强度需要使用项目会话规划");
     const target = await this.textTaskTarget(providerId);
     if (!target) throw new Error("请在问答主机上安装并启用所选 Agent");
     signal.throwIfAborted();
     const cwd = await mkdtemp(join(tmpdir(), "agentboard2-ask-"));
     try {
       const answer = await target.run({ ...target.launch, cwd }, {
-        prompt: question, model, question: true,
+        prompt: question, model, effort, question: true,
       }, () => !signal.aborted, signal);
       if (!answer?.trim()) throw new Error("模型未返回回答，请检查主机上的账号和模型设置");
       return answer.trim();
@@ -1313,6 +1317,87 @@ export class Board {
       if (plugin.native === "acp") return await listAcpModels(plugin.id, launch, signal);
       throw new Error("此 Provider 没有提供模型检测接口。");
     } finally { await rm(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {}); }
+  }
+
+  changeExecuteConfig(input: Params<"executeConfig.change">) {
+    const configs = [...(this.store.state.executeConfigs ?? [])];
+    const category = "config" in input ? input.config.category : input.category;
+    const index = configs.findIndex(item => item.category === category);
+    if (input.op === "add" && index >= 0) throw Error("Category 已存在");
+    if (input.op !== "add" && index < 0) throw Error("执行配置已删除，请刷新");
+    if ("config" in input) {
+      const { providerId } = input.config.execution;
+      if (!this.reviewProviders().some(item => item.id === providerId)) throw Error("请选择可用的执行器");
+      if (input.op === "add") configs.push(input.config);
+      else configs[index] = input.config;
+    } else {
+      const [removed] = configs.splice(index, 1);
+      if (input.op === "default") configs.unshift(removed);
+    }
+    this.store.update(state => { state.executeConfigs = configs; });
+    this.publishBoard();
+    return configs;
+  }
+
+  integrationProjects() {
+    return this.registeredProjects().map(({ id, name, path }) => ({ id, name, path }));
+  }
+
+  integrationConfigs(): Results["integration.configs"] {
+    const configs = this.store.state.executeConfigs;
+    if (!configs?.length) return [{ category: "default", name: "默认执行", isDefault: true }];
+    return configs.map(({ category, name, description }, index) => ({ category, name, description, isDefault: index === 0 }));
+  }
+
+  integrationStatus(taskId: string): Results["integration.status"] {
+    const task = this.store.state.tasks.find(row => row.task.id === taskId)?.task;
+    if (!task?.executionCategory) throw Error("TASK_NOT_FOUND");
+    return {
+      taskId, projectId: task.projectId, category: task.executionCategory,
+      status: task.error ? "failed" : task.permission ? "permission" :
+        task.stage === "running" && !task.active ? "waiting" : task.stage,
+    };
+  }
+
+  async createIntegrationTask(input: Params<"integration.create">, signal: AbortSignal) {
+    const { projectId, title, description, todo } = input;
+    if (!this.registeredProjects().some(item => item.id === projectId)) throw Error("PROJECT_NOT_FOUND");
+    const configs = this.store.state.executeConfigs;
+    const category = input.category ?? configs?.[0]?.category ?? "default";
+    const config = configs?.find(item => item.category === category);
+    if (!config && (configs?.length || category !== "default")) throw Error("UNKNOWN_CATEGORY");
+
+    // Resolve on the host. Only the built-in fallback may choose an alternative executor.
+    let execution = config?.execution;
+    if (!execution) {
+      const preferred = this.reviewProviders().find(item => item.default);
+      if (preferred && !preferred.detection) await this.detect(preferred.id);
+      const available = () => this.reviewProviders().filter(item => item.detection?.chat);
+      if (!available().length) {
+        await Promise.all(this.reviewProviders().filter(item => !item.detection).map(item => this.detect(item.id)));
+      }
+      const candidates = available();
+      const provider = candidates.find(item => item.default) ?? candidates[0];
+      if (!provider) throw Error("NO_EXECUTOR");
+      execution = { providerId: provider.id };
+    }
+    const { providerId, options } = execution;
+    const usable = () => this.reviewProviders().find(item => item.id === providerId);
+    if (!usable()) throw Error("CONFIG_UNAVAILABLE");
+    if (options) {
+      const catalog = await this.listModels(providerId, signal).catch(() => undefined);
+      const settings = catalog?.settings?.[options.model];
+      if (!catalog?.choices.some(choice => choice.id === options.model) ||
+          (options.effort && !settings?.efforts.includes(options.effort)) ||
+          (options.speed === "priority" && !settings?.fast)) throw Error("CONFIG_UNAVAILABLE");
+    } else if (!usable()?.detection) {
+      await this.detect(providerId);
+    }
+    signal.throwIfAborted();
+    if (!usable() || (!options && !usable()?.detection?.chat)) throw Error("CONFIG_UNAVAILABLE");
+    const task = this.create({ projectId, title, description, execution, executionCategory: category });
+    if (!todo) await this.start({ taskId: task.id }, signal);
+    return this.integrationStatus(task.id);
   }
 
   setDefault(providerId?: string): ProviderInfo[] {
@@ -2496,14 +2581,15 @@ export class Board {
     if (roleLock.role.manual) task.chatApproval = "manual";
   }
 
-  create({ projectId, title = "", description, cwd, execution, attachments }: Params<"task.create">, source?: Task["source"],
+  create({ projectId, title = "", description, cwd, execution, attachments, executionCategory }:
+    Params<"task.create"> & { executionCategory?: string }, source?: Task["source"],
     teamLink?: { id: string; index: number; received: string[] }, roleLock?: import("@agentboard2/protocol").RoleLock): Task {
     const workspace = this.taskWorkspace(projectId, cwd);
     const createdAt = now();
     const task: Task = {
       id: randomUUID(), ...workspace, title, description, ...(source && { source }),
       ...(attachments?.length && { draftAttachmentCount: attachments.length }),
-      execution: execution ?? (projectId ? undefined : null),
+      execution: execution ?? (projectId ? undefined : null), ...(executionCategory && { executionCategory }),
       ...(execution && { providerId: execution.providerId, selectedOptions: execution.options }),
       stage: "todo", active: false, createdAt, updatedAt: createdAt,
     };
@@ -3368,7 +3454,7 @@ export class Board {
       const endedAt = now();
       await this.settleSteering(taskId);
       if (this.stopping) return;
-      submitted = !run.cancelled && hasMarker && !!summary;
+      submitted = !run.cancelled && hasMarker && !!summary && !(entry.teamId && this.teamRuntime?.awaitingHelp(taskId));
       this.change(taskId, (row) => {
         const { task, messages } = row;
         if (shouldCheck && !run.cancelled) row.roleChecksPassed = true;

@@ -5,7 +5,7 @@ import pino from "pino";
 import {
   isMediaRequest, legacyRpcVersions, negotiateRpc, protocolUpgradeMessage, rpcV2Methods, rpcVersionRange, rpcVersions,
   precedingChatPlans, requests, requestEnvelope,
-  type Connection, type Conversation, type ServerFrame,
+  type Conversation, type ServerFrame,
 } from "@agentboard2/protocol";
 import {
   RpcMux, importPublicKey, importSecretKey, openDaemonSecureChannel, SecureChannelRejectedError,
@@ -41,11 +41,8 @@ export interface DaemonOptions {
   rpcBundle?: string;
 }
 
-export interface DaemonConnection {
-  pid: number;
-  managedByDesktop?: true;
-  direct: Extract<Connection, { kind: "direct" }>;
-}
+import type { DaemonConnection } from "./connection.js";
+export { type DaemonConnection, readConnection } from "./connection.js";
 
 interface Settings {
   name?: string;
@@ -55,10 +52,6 @@ interface Settings {
 const log = pino({ level: process.env.AGENTBOARD2_LOG_LEVEL ?? "warn" });
 
 export { defaultHome };
-
-export function readConnection(home = defaultHome()): DaemonConnection {
-  return readJson(join(home, "connection.json"), () => { throw new Error("Daemon 尚未启动"); });
-}
 
 function sameToken(expected: string, input: unknown): boolean {
   if (typeof input !== "string" || input.length !== expected.length) return false;
@@ -382,6 +375,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<{
           if (profile && method === "workspace.open") throw Error("不可从个人空间切换其他账号");
           if(protectedRelay&&!accountOwner)throw Error("仅主机所有者可访问");
           if (protectedRelay && method.startsWith("plugin.")) throw new Error("仅本机可使用插件");
+          if ((protectedRelay || profile) && method.startsWith("integration.")) throw Error("仅本机主空间可使用集成命令");
           if (method === "plugin.runtime" || method === "plugin.reload" || method === "plugin.call") {
             if (profile) throw Error("仅本机主空间可使用 daemon 插件");
             const result = method === "plugin.runtime" ? extensions.status() :

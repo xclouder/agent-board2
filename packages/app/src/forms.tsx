@@ -42,7 +42,7 @@ export function preferredProvider(machine: Machine) {
     available.find((provider) => provider.detection?.installed) ?? available[0];
 }
 
-export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Task, onEdit?: () => void, role?: Role) {
+export function useTaskExecution(fleet: Fleet, machine?: Machine, task?: Partial<Task>, onEdit?: () => void, role?: Role) {
   const providers = machine?.snapshot?.providers.filter(canChat) ?? [];
   const [provider, setProvider] = useState(task?.providerId ?? task?.execution?.providerId);
   const lockedProvider = role?.providerId ?? (task?.roleLabel ? task.providerId : undefined);
@@ -344,7 +344,7 @@ export function BoardForm({ kind, fleet, machine: requested, project, task: inpu
     if (mode==="team" && start && roster && catalog) {
       const team=await fleet.clientFor(key).call("team.start",{
         todo, projectId:selectedProject!.id,goal:body.trim(),taskTitle:title.trim()||undefined,
-        rosterId:roster.id, name:roster.name, executionPrompt:roster.executionPrompt,
+        mode:roster.mode, rosterId:roster.id, name:roster.name, executionPrompt:roster.executionPrompt,
         captain:roster.captain, members:resolveMembers(catalog,roster),maxParallel:roster.maxParallel,
         maxRepairs:roster.maxRepairs, workflow:roster.workflow, orgVersions:organizationVersions(catalog),
       });

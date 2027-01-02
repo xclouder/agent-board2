@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, hostname } from "node:os";
+import { closeSync, lstatSync, mkdirSync, openSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { readJson } from "./connection.js";
+export { defaultHome, readJson } from "./connection.js";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
@@ -42,6 +44,8 @@ export interface State {
   teamAccess?: import("@agentboard2/protocol").TeamAccess;
   library?: import("./library.js").LibraryState;
   teamLocks?: Record<string, import("@agentboard2/protocol").RoleLock[]>;
+  workflowDesigner?: import("@agentboard2/protocol").WorkflowDesigner;
+  projectRoles?: Record<string, import("@agentboard2/protocol").TeamMember[]>;
   teams?: import("@agentboard2/protocol").Team[];
   version: 1;
   projects: Project[];
@@ -50,6 +54,7 @@ export interface State {
   providers: Record<string, ProviderConfig>;
   projectParent?: string;
   defaultProvider?: string;
+  executeConfigs?: import("@agentboard2/protocol").ExecuteConfig[];
   chatReadRestricted?: boolean;
   resumeSearchEnabled?: boolean;
   providerDefaults?: ProviderDefaults;
@@ -67,17 +72,6 @@ export interface Identity {
   token: string;
   publicKey: string;
   secretKey: string;
-}
-
-export function defaultHome(): string {
-  return process.env.AGENTBOARD2_HOME || join(homedir(), ".agentboard2");
-}
-
-export function readJson<T>(file: string, fallback: () => T): T {
-  try { return JSON.parse(readFileSync(file, "utf8")) as T; } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback();
-    throw error;
-  }
 }
 
 export function writeJson(file: string, value: unknown): void {

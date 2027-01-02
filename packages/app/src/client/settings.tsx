@@ -3,6 +3,7 @@ import { Platform, Text } from "react-native";
 import { AccountPanel } from "../AccountPanel";
 import { desktopBridge } from "../connectionStorage";
 import { DiagnosticsPanel } from "../DiagnosticsPanel";
+import { ExecuteConfigSettings } from "../ExecuteConfigSettings";
 import { DictationSettings } from "../DictationSetup";
 import { LibraryPanel } from "../LibraryPanel";
 import { PluginSettings } from "../PanelPlugins";
@@ -20,6 +21,9 @@ const offline = <Text style={ui.hint}>请先连接运行 Agent 的机器。</Tex
 export const settings = {
   providers: { id: "providers", label: "Agents", icon: "bot", group: "执行环境", order: 10, host: true,
     View: ({ machine, client }) => machine ? <ProviderCatalog key={machine.key} machine={machine} client={client} /> : offline },
+  execution: { id: "execution", label: "执行配置", icon: "tool", order: 15, host: true,
+    View: ({ machine, fleet }) => machine?.status === "online"
+      ? <ExecuteConfigSettings key={machine.key} machine={machine} fleet={fleet} /> : offline },
   accounts: { id: "accounts", label: "AI Provider 账号", icon: "user", order: 20, host: true,
     View: ({ machine, client }) => machine ? <ProviderAccountsPanel key={machine.key} machine={machine} client={client} /> : offline },
   projects: { id: "projects", label: "项目", icon: "folder", order: 30, host: true,

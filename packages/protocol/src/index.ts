@@ -27,8 +27,9 @@ import type { GitHubLinkPreviewResult, GitHubLinkRepository } from "./github-lin
 export * from "./github-link-preview.js";
 
 export const workspaceFileLimit = 2_000_000;
-export function workspaceSizeError(size: number, action: "预览" | "编辑") {
-  return `文件大小为 ${size.toLocaleString("en-US")} 字节，超过${action}上限 ${workspaceFileLimit / 1_000_000} MB`;
+export const workspaceImageLimit = 20_000_000;
+export function workspaceSizeError(size: number, action: "预览" | "编辑", limit = workspaceFileLimit) {
+  return `文件大小为 ${size.toLocaleString("en-US")} 字节，超过${action}上限 ${limit / 1_000_000} MB`;
 }
 
 const id = z.string().min(1).max(256);
@@ -225,6 +226,8 @@ export interface Task {
   chatApproval?: ProviderApproval;
   selectedOptions?: Record<string, string>;
   execution?: TaskExecution | null;
+  /** Category at submission, independent of later changes to host settings. */
+  executionCategory?: string;
   draftAttachmentCount?: number;
   terminal?: { active: boolean; transcript: string };
   nativeConversationPending?: boolean;
@@ -723,6 +726,8 @@ export interface Snapshot {
   projectParent?: string;
   providerDefaults?: ProviderDefaults;
   defaultProvider?: string;
+  /** The first entry is the default. Empty hosts use the built-in fallback. */
+  executeConfigs?: ExecuteConfig[];
 }
 
 export type BoardMetadata = Omit<Snapshot, "projects" | "tasks" | "chats" | "providers">;
@@ -832,6 +837,19 @@ const taskExecution = z.object({
   providerId: id, options: taskOptions.optional(), model: id.nullish(), effort: id.nullish(),
 });
 export type TaskExecution = z.infer<typeof taskExecution>;
+export const executeCategory = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
+const executeConfig = z.object({
+  category: executeCategory, name: label, description: z.string().trim().max(500).optional(),
+  execution: z.object({ providerId: id, options: taskOptions.optional() }),
+});
+export type ExecuteConfig = z.infer<typeof executeConfig>;
+export type IntegrationConfig = Omit<ExecuteConfig, "execution"> & { isDefault: boolean };
+export interface IntegrationTask {
+  taskId: string;
+  projectId: string;
+  category: string;
+  status: Stage | "failed" | "waiting" | "permission";
+}
 export interface TaskOptions {
   model?: AgentOption;
   effort?: AgentOption;
@@ -867,8 +885,19 @@ export const diagnosticReport = z.object({
 export type DiagnosticReport = z.infer<typeof diagnosticReport>;
 
 const route = z.object({ providerId: id, model: id.optional(), effort: id.optional() });
+export const defaultDesignerPrompt = "你是固定流程设计师。将用户要求转为可复用的任务依赖图，明确强制步骤、可并行工作、交付物和验收条件。不要指定执行脚本，具体执行方法由成员决定。";
+export const workflowDesigner = route.extend({
+  prompt: z.string().trim().min(1).max(4000),
+}).strict().refine(v => !v.effort || !!v.model, "请先选择设计师模型");
+export type WorkflowDesigner = z.infer<typeof workflowDesigner>;
+export const teamMode = z.enum(["fixed", "temporary", "autonomous"]);
+export type TeamMode = z.infer<typeof teamMode>;
 export const teamMember = route.extend({
   roleId: id.optional(),
+  standby: z.boolean().optional(),
+  capacity: z.number().int().min(1).max(12).optional(),
+  resource: z.string().trim().min(1).max(100).optional(),
+  group: z.string().trim().min(1).max(60).optional(),
   fallback: route.optional(),
   policy: z.enum(["inherit", "manual"]).optional(),
   role: z.string().trim().min(1).max(80).optional(),
@@ -887,6 +916,32 @@ export const teamMember = route.extend({
   needs: z.array(z.number().int().nonnegative()).max(64),
 });
 export type TeamMember = z.infer<typeof teamMember>;
+// Only a trailing block can be dormant: existing dependency indexes never move.
+export function splitTeamPlan(mode: TeamMode | undefined, members: TeamMember[]) {
+  const boundary = mode === "autonomous" ? 1 : members.findIndex(m => m.standby);
+  const count = boundary < 0 ? members.length : boundary;
+  const steps = members.slice(0, count), experts = members.slice(count);
+  if (!steps.length || steps[0].standby) throw Error("至少需要一项启动任务");
+  if (mode === "autonomous" && !experts.length) throw Error("请为自主协作选择至少一名候选专家");
+  if (experts.length && !steps.some(m => !m.pool))
+    throw Error("请指定一名支持协作工具的启动成员");
+  const names = new Set<string>();
+  members.forEach((m,i) => {
+    if (m.needs.some(n => n < 0 || n >= i) || new Set(m.needs).size !== m.needs.length)
+      throw Error("T" + (i+1) + " 的依赖必须指向前面有效的任务且不能重复");
+    if (i < count) {
+      if (mode === "fixed" && m.pool) throw Error("固定流程必须明确执行角色");
+      return;
+    }
+    if (!mode || (mode !== "autonomous" && !m.standby) || m.pool || m.needs.length || m.write ||
+        m.kind && m.kind !== "work") throw Error("候选专家放在所有任务之后，须为独立只读角色");
+    const key = m.roleId || (m.role || m.title).trim().toLowerCase();
+    if (names.has(key)) throw Error("候选专家重复，请调整该角色的并发上限");
+    names.add(key);
+  });
+  return { steps, experts };
+}
+
 export const teamTools = makeTeamTools(teamMember);
 export const teamToolSpecs = Object.entries(teamTools).map(([name, spec]) => ({
   type: "function" as const, name, description: spec.description, inputSchema: z.toJSONSchema(spec.input),
@@ -922,6 +977,12 @@ export interface ReviewRound {
   resolved: string[]; verdict: "pass" | "needs_revision" | "reject";
 }
 export interface TeamNode extends TeamMember {
+  requestedBy?: number[];
+  expert?: number;
+  purpose?: "ask" | "delegate" | "summon";
+  waitingFor?: string;
+  activity?: string;
+  recentSteps?: string[];
   workflowStep?: boolean;
   revisionRequest?: { id: string; text: string };
   lastUpdate?: string;
@@ -941,6 +1002,9 @@ export function teamCoverage(goal: string, members: TeamNode[]) {
   });
 }
 export interface Team {
+  mode?: TeamMode;
+  experts?: TeamMember[];
+  memory?: { from: number; text: string; at: string }[];
   workflow?: ReviewWorkflow;
   reviewVersion?: ReviewVersion;
   reviewRounds?: ReviewRound[];
@@ -948,6 +1012,7 @@ export interface Team {
   todoId?: string; rosterId?: string; taskTitle?: string;
   executionPrompt?: string;
   staged?: boolean;
+  designerTaskId?: string;
   captainTaskId?: string;
   captainControl?: boolean;
   pendingDecision?: { action: "archive" | "resume"; reason?: string };
@@ -974,6 +1039,7 @@ export interface Team {
 const teamAccess = z.enum(["off", "shared", "manage"]);
 export type TeamAccess = z.infer<typeof teamAccess>;
 export const rosterConfig = z.object({
+  mode: teamMode.optional(),
   workflow: reviewWorkflow.optional(),
   shared: z.boolean().optional(),
   id: z.string().uuid().optional(), name: z.string().trim().min(1).max(100),
@@ -1091,7 +1157,7 @@ export const requests = {
   ]),
   "team.access": z.object({ access: teamAccess }),
   "team.shared": z.object({}),
-  "team.library": z.object({}),
+  "team.library": z.object({ projectId: id.optional() }),
   "team.manage": z.object({ revision: z.number().int(), change: libraryChange.or(
     z.object({ op: z.literal("importShared"), host: id, name: z.string().min(1).max(200), config: sharedConfig })).or(
     z.object({ op: z.literal("roster"), roster: rosterConfig })).or(z.object({ op: z.literal("deleteRoster"), id })) }),
@@ -1100,8 +1166,10 @@ export const requests = {
     execution: z.object({ providerId: id, options: taskOptions }).optional() }),
 
   "team.list": z.object({}),
-  "team.plan": z.object({ projectId: id, goal: z.string().trim().min(1).max(8000), model: id.optional() }),
-  "team.start": z.object({ todo, orgVersions,
+  "team.designer": z.object({}),
+  "team.configureDesigner": workflowDesigner,
+  "team.plan": z.object({ effort:id.optional(), providerId:id.optional(), mode: teamMode.optional(), projectId: id, goal: z.string().trim().min(1).max(8000), model: id.optional() }),
+  "team.start": z.object({ todo, orgVersions, mode: teamMode.optional(),
     workflow: reviewWorkflow.optional(),
     rosterId: id.optional(), taskTitle: z.string().trim().max(180).optional(),
     executionPrompt: z.string().trim().max(2000).optional(),
@@ -1151,6 +1219,18 @@ export const requests = {
   "provider.usage": z.object({ providerId: id }),
   "provider.models": z.object({ providerId: id, refresh: z.boolean().optional() }),
   "provider.default": z.object({ providerId: id.optional() }),
+  "executeConfig.change": z.discriminatedUnion("op", [
+    z.object({ op: z.literal("add"), config: executeConfig }),
+    z.object({ op: z.literal("edit"), config: executeConfig }),
+    z.object({ op: z.literal("default"), category: executeCategory }),
+    z.object({ op: z.literal("delete"), category: executeCategory }),
+  ]),
+  "integration.projects": z.object({}),
+  "integration.configs": z.object({}),
+  "integration.create": z.object({
+    projectId: id, category: executeCategory.optional(), title: label.optional(), description: text, todo: z.boolean().optional(),
+  }).strict(),
+  "integration.status": z.object({ taskId: id }),
   "provider.defaults": providerDefaults,
   "provider.environment": z.object({
     providerId: id, name: z.string().trim().regex(/^[^=\u0000\s]+$/u).max(256), value: z.string().max(100_000).optional(),
@@ -1180,7 +1260,7 @@ export const requests = {
   "speech.record.append": z.object({ id, pcm: z.string().min(4).max(88_000).regex(/^[A-Za-z0-9+/]+={0,2}$/u) }),
   "speech.record.finish": z.object({ id }),
   "speech.record.cancel": z.object({ id }),
-  "quick.ask": z.object({ providerId: dictationCleanupProvider, model: z.string().trim().min(1).max(256).optional(), question: z.string().trim().min(1).max(20_000) }),
+  "quick.ask": z.object({ effort:id.optional(), providerId: dictationCleanupProvider, model: z.string().trim().min(1).max(256).optional(), question: z.string().trim().min(1).max(20_000) }),
   "speech.cleanup.settings": z.object({ providerId: dictationCleanupProvider.optional() }),
   "speech.cleanup.configure": z.object({
     enabled: z.boolean().optional(), consent: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
@@ -1393,13 +1473,15 @@ export const providerModels = z.object({
 });
 
 export interface Results {
+  "team.designer": WorkflowDesigner;
+  "team.configureDesigner": WorkflowDesigner;
   "team.plan": Task;
   "team.list": Team[];
   "workspace.open": Extract<Connection,{kind:"direct"}>;
   "account.host": AccountHostStatus;
   "team.access": TeamAccess;
   "team.shared": SharedCatalog;
-  "team.library": Catalog;
+  "team.library": Catalog & { projectRoles?: TeamMember[] };
   "team.manage": Catalog;
   "team.previewRole": RoleLock;
   "team.roleTask": Task;
@@ -1439,6 +1521,11 @@ export interface Results {
   "provider.usage": PlanUsage;
   "provider.models": z.infer<typeof providerModels>;
   "provider.default": ProviderInfo[];
+  "executeConfig.change": ExecuteConfig[];
+  "integration.projects": Pick<Project, "id" | "name" | "path">[];
+  "integration.configs": IntegrationConfig[];
+  "integration.create": IntegrationTask;
+  "integration.status": IntegrationTask;
   "provider.defaults": ProviderDefaults;
   "provider.environment": ProviderInfo;
   "provider.accounts": ProviderAccounts;

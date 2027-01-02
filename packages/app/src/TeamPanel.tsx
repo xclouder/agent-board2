@@ -1,3 +1,5 @@
+import { fixedSteps, bindProfile, designTeam, modes, roleChoices } from "./teamPlanning";
+import { defaultDesignerPrompt, type WorkflowDesigner, splitTeamPlan, teamMember, type TeamMode } from "@agentboard2/protocol";
 import { loadLibrary, rememberLibrary } from "./libraryCache";
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
@@ -35,6 +37,56 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
   const [providerId, setProvider] = useState(target?.providerId ?? providers.find(p => p.id === "codex")?.id ?? providers[0]?.id ?? "");
   const [goal, setGoal] = useState(target?.goal ?? "");
   const [members, setMembers] = useState<TeamMember[]>([]);
+  const [mode, setMode] = useState<TeamMode>("temporary");
+  const [projectRoles, setProjectRoles] = useState<TeamMember[]>([]);
+  const [auto, setAuto] = useState(false);
+  const [editing, setEditing] = useState<number>();
+  const choices = roleChoices(projectRoles,catalog);
+  useEffect(()=>{
+    let current=true;
+    setProjectRoles([]);
+    if (projectId) void client.call("team.library",{projectId}).then(data=>{
+      if(current) setProjectRoles(data.projectRoles ?? []);
+    }).catch(e=>{ if(current)setError(reason(e)); });
+    return ()=>{current=false;};
+  },[client,projectId,draft]);
+  function coordinator():TeamMember {
+    return {title:"协调任务",role:"协调者",providerId,needs:[],write:false,
+      instruction:"分析目标，按需召唤专家。收齐证据后交付综合结论。"};
+  }
+  const converted=useRef<{base:TeamMember[]; pool:TeamMember[]}|undefined>(undefined);
+  function changeMode(next:TeamMode) {
+    if (mode===next) return;
+    setAuto(false);setEditing(undefined);setMode(next);allow(false);
+    if (next==="autonomous") {
+      if (members.length) {
+        const pool=[coordinator(),...members.map(asExpert)];
+        converted.current={base:members,pool};
+        setMembers(pool);
+      }
+    } else if (mode==="autonomous") {
+      setMembers(converted.current?.pool===members ? converted.current.base : members.map(m=>({...m,standby:false})));
+      converted.current=undefined;
+    }
+  }
+  function asExpert(m:TeamMember):TeamMember {
+    return {roleId:m.roleId,role:m.role||m.title,providerId:m.providerId,model:m.model,effort:m.effort,
+      title:m.role||m.title,instruction:m.persona||m.instruction,persona:m.persona,policy:m.policy,
+      capacity:m.capacity,group:m.group,resource:m.resource,needs:[],standby:true,write:false};
+  }
+  const groups=[...new Set(choices.flatMap(m=>m.group?[m.group]:[]))];
+  function addGroup(group:string) {
+    const base=mode==="autonomous" && !members.length ? [coordinator()] : members;
+    const key=(m:TeamMember)=>m.roleId || (m.role||m.title).trim().toLowerCase();
+    const present=new Set(base.filter((m,i)=>m.standby || (mode==="autonomous" && i>0)).map(key));
+    const extra=choices.filter(m=>m.group===group && !present.has(key(m))).map(asExpert);
+    if (base.length+extra.length>48) {setError("成员超出 48 人上限，请单独选择");return;}
+    setMembers([...base,...extra]); setEditing(undefined);
+  }
+  function addExpert(m:TeamMember) {
+    const base=mode==="autonomous" && !members.length ? [coordinator()] : members;
+    setMembers([...base,asExpert(m)]);setEditing(base.length);
+  }
   const [stage, setStage] = useState<{ id: string; revision?: number }>();
   const [captainControl, allow] = useState(false);
   const [name, setName] = useState("");
@@ -50,7 +102,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
     const writer = providers.find(p => p.id === "codex")?.id ?? providerId;
     const reviewer = ["gemini", "antigravity"].find(id => id !== writer && providers.some(p => p.id === id))
       ?? providers.find(p => p.id !== writer)?.id ?? writer;
-    setMembers(crossReview(writer,reviewer));
+    setMode("fixed");setAuto(false);setMembers(crossReview(writer,reviewer));
     setWorkflow({ kind: "mr-review", threshold: "P1", resume: true, trackMR: true });
     setRepairs(2); more(true); setError(undefined);
   }
@@ -62,15 +114,16 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
   const [loaded, ready] = useState(false);
   const [todo, setTodo] = useState(target?.todo);
   const [source, setSource] = useState(target?.sourceTaskId);
-  const key = "agentboard2.teams.v1." + snapshot.host.id;
+  const key = "agentboard2.teams.v2." + snapshot.host.id;
   const gitTeam = !!rosterId?.startsWith("org:");
-  const planData = { rosterId, workflow, taskTitle, executionPrompt, goal, projectId, name, members, captain: { providerId, ...captain },
+  const planData = { mode, rosterId, workflow, taskTitle, executionPrompt, goal, projectId, name, members, captain: { providerId, ...captain },
     maxRepairs: repairs, maxParallel: parallel, sourceTaskId: source };
   function applyPlan(data: Plan, asTemplate = false) {
     if (!asTemplate) {
       choose(data.rosterId); setTaskTitle(data.taskTitle);
       setGoal(data.goal); setProject(data.projectId); setName(data.name ?? ""); setSource(data.sourceTaskId);
     }
+    setMode(data.workflow?"fixed":data.mode??"temporary"); setAuto(false);setEditing(undefined);
     setWorkflow(data.workflow);
     if (data.workflow) more(true);
     setPrompt(data.executionPrompt ?? "");
@@ -90,6 +143,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
   }
   async function saveRoster() {
     if(!catalog)return;
+    splitTeamPlan(mode,members);
     const next=await client.call("team.manage",{revision:catalog.revision,change:{op:"roster",roster:{
       ...planData,shared:target?.manage ? catalog.rosters.find(r=>r.id===rosterId)?.shared : undefined,id:target?.manage ? rosterId : undefined,name:name.trim(),
     }}});
@@ -114,7 +168,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
       }
       setTemplates(saved);
       if (target?.profile === "mr-review") startReviewPlan();
-      else if (target?.profile === "delivery") { setMembers(delivery(providerId, goal)); more(true); }
+      else if (target?.profile === "delivery") { setMode("fixed"); setMembers(delivery(providerId, goal)); more(true); }
       else if (target?.profile) {
         if (saved[target.profile]) applyPlan(saved[target.profile], true);
         else setError("没有模板 " + target.profile);
@@ -129,9 +183,25 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
     if (!loaded || todo || stage || target?.manage || target?.id && !draft) return;
     void AsyncStorage.setItem(key, JSON.stringify({ templates, draft: !rosterId?.startsWith("org:")&&(goal || members.length) ? planData : undefined }))
       .catch(() => setError("本机草稿保存失败"));
-  }, [loaded, workflow, rosterId, taskTitle, templates, goal, members, captain, projectId, providerId, parallel, repairs, name, source, executionPrompt, key]);
+  }, [loaded, mode, workflow, rosterId, taskTitle, templates, goal, members, captain, projectId, providerId, parallel, repairs, name, source, executionPrompt, key]);
 
-  const planning = providerId === "codex" || providerId === "antigravity";
+  const [designer,setDesigner] = useState<WorkflowDesigner>();
+  const [designerDraft,editDesigner] = useState<WorkflowDesigner>();
+  const [designerError,designerFail] = useState("");
+  useEffect(()=>{
+    let current=true;
+    setDesigner(undefined); editDesigner(undefined); designerFail("");
+    if (mode==="fixed") void client.call("team.designer",{}).then(config=>{
+      if(current) setDesigner(config);
+    }).catch(e=>{if(current)designerFail(reason(e));});
+    return ()=>{current=false;};
+  },[mode,client]);
+  const fixed = mode==="fixed";
+  const plannerId = fixed ? designer?.providerId : providerId;
+  const available = providers.some(p=>p.id===plannerId);
+  const planning = available && (plannerId==="codex" || plannerId==="antigravity") &&
+    !(fixed && (designer?.effort==="persistent" || (plannerId==="antigravity" && designer?.effort)));
+  const designerBusy = fixed && (!!designerDraft || !available);
   const previousGeneration=useRef(generation);
   const [outdated,markOutdated]=useState(false);
   useEffect(()=>{
@@ -176,45 +246,43 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
   }
 
   function remove(index: number) {
+    setEditing(undefined);
     setMembers(rows => rows.filter((_, i) => i !== index).map(m => ({
       ...m, needs: m.needs.filter(n => n !== index).map(n => n > index ? n - 1 : n),
     })));
   }
 
   async function plan() {
-    if (providerId !== "codex" && providerId !== "antigravity") return;
-    const answer = await client.call("quick.ask", { providerId, model: captain.model, question: [
-      '根据目标规划 2 到 6 个独立任务，只输出 JSON 数组，格式 [{"title":"角色","instruction":"明确的工作和交付物","write":false,"needs":[]}]。',
-      "needs 为前置任务的从 0 开始的整数下标，只可依赖更早的任务。可并行的任务不要互相依赖。修改文件必须标记 write 为 true。",
-      feedback ? "修订现有计划，保留角色、验收约束和已有分工。原计划：" + JSON.stringify(members) + "。用户反馈：" + feedback : "",
-      "不要包含最终汇总，系统将自动追加。目标：" + goal,
-    ].join("\n") });
-    try {
-      const rows = JSON.parse(answer.slice(answer.indexOf("["), answer.lastIndexOf("]") + 1));
-      const parsed = requests["team.start"].parse({ projectId, goal, captain: { providerId },
-        members: rows.map((m: TeamMember) => ({ title: m.title, instruction: m.instruction,
-          needs: m.needs, write: m.write, role: m.role, providerId })) });
-      if (parsed.members.some((m, i) => m.needs.some(n => n >= i) || new Set(m.needs).size !== m.needs.length))
-        throw new Error();
-      setMembers(parsed.members.map(m => {
-        const old = members.find(n => n.title === m.title);
-        return old ? { ...old, instruction: m.instruction, needs: m.needs, write: m.write } : m;
-      }));
-      setFeedback("");
-    } catch { throw new Error("规划结果格式无效，请重新生成或手动添加任务"); }
+    if (!planning || designerBusy || (plannerId!=="codex" && plannerId!=="antigravity")) return;
+    const next=await designTeam({mode,projectId,providerId,goal,choices,members,feedback,enabled:providers.map(p=>p.id)},
+      question=>client.call("quick.ask",{providerId:plannerId,model:fixed?designer?.model:captain.model,
+        effort:fixed?designer?.effort:undefined,question:fixed?designer!.prompt+"\n"+question:question}));
+    setMembers(next); setFeedback("");setEditing(undefined);
+    if (auto && !members.length && !stage && !todo && !rosterId && !target?.manage) {
+      setAuto(false);
+      if (next.some(n=>n.write || n.roleId)) notice("计划涉及写入或角色工具，请核对后批准运行。");
+      else await approve(next);
+    }
   }
 
-  function editStage(t: Team) {
-    applyPlan({ goal: t.goal, projectId: t.projectId, captain: t.members.at(-1)!, workflow: t.workflow,
+  function editStage(t: Team, profiles:TeamMember[]=[]) {
+    applyPlan({ mode:t.mode, goal: t.goal, projectId: t.projectId, captain: t.members.at(-1)!, workflow: t.workflow,
       executionPrompt: t.executionPrompt, maxParallel: t.maxParallel, maxRepairs: t.maxRepairs,
-      members: t.members.slice(0, -1).map(m => ({ ...m, needs: m.needs.filter(i => !t.members[i].removed)
-        .map(i => t.members.slice(0, i).filter(n => !n.removed).length) })).filter(m => !m.removed) });
+      members: t.mode==="autonomous" && !t.staged
+        ? [teamMember.parse(t.members[0]),...(t.experts??[])]
+        : [...t.members.slice(0,-1).filter(m=>!m.removed && !m.requestedBy).map(m=>{
+            const clean=teamMember.parse({...m,needs:m.needs.filter(i=>!t.members[i].removed && !t.members[i].requestedBy)
+              .map(i=>t.members.slice(0,i).filter(n=>!n.removed && !n.requestedBy).length)});
+            return t.staged ? bindProfile(clean,profiles) : clean;
+          }),...(t.experts??[])] });
     setStage({ id: t.id, revision: t.revision }); confirm(false);
     allow(false); setDraft(true);
   }
 
-  async function approve() {
-    const created = await client.call("team.start", { ...planData,todo,orgVersions:organizationVersions(catalog), stagedId: stage?.id, revision: stage?.revision, captainControl });
+  async function approve(rows=members) {
+    splitTeamPlan(mode,rows);
+    const created = await client.call("team.start", { ...planData,members:rows,todo,orgVersions:organizationVersions(catalog), stagedId: stage?.id, revision: stage?.revision, captainControl });
+    setMode("temporary");setAuto(false);setEditing(undefined);
     setTodo(undefined); setStage(undefined); allow(false);choose(undefined);setTaskTitle(undefined);notice("");
     revision.current++;
     setTeams(rows => [created, ...rows.filter(t => t.id !== created.id)]);
@@ -262,6 +330,11 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
       </View>)}
     </> : creating ? <>
       <View style={s.card}>
+        <View style={s.row}>
+          {(Object.keys(modes) as TeamMode[]).map(k=><Button key={k} kind={mode===k?"primary":"secondary"}
+            disabled={busy||gitTeam||!!workflow||!!stage} onPress={()=>changeMode(k)}>{modes[k].name}</Button>)}
+        </View>
+        <Text style={s.hint}>{modes[mode].hint}</Text>
         <Text style={s.title}>{target?.manage ? "常驻团队配置" : taskTitle || "团队目标"}</Text>
         {catalog && !stage && !target?.manage && <View style={s.row}>
           <SettingMenu label="选择常驻团队" value={catalog.rosters.filter(t=>t.id===rosterId).map(t=>displayDefinition(catalog,t))[0] || "临时组队"}
@@ -273,28 +346,68 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
         <View style={s.row}>
           <Text style={s.hint}>项目</Text>
           <SettingMenu label="项目" value={projects.find(p => p.id === projectId)?.label ?? "请先添加项目"}
-            options={projects} disabled={!!stage || busy || !projects.length} onSelect={id => { setProject(id); setSource(undefined); }} />
+            options={projects} disabled={!!stage || busy || !projects.length} onSelect={id => { setProjectRoles([]); setProject(id); setSource(undefined); }} />
           <Text style={s.hint}>负责人</Text>
           <SettingMenu label="负责人" value={providers.find(p => p.id === providerId)?.label ?? "请选择"}
             options={providers} disabled={busy || gitTeam} onSelect={id => { setProvider(id); configure({}); }} />
         </View>
+        {fixed && !stage && !workflow && !gitTeam && <View style={s.card}>
+          <View style={s.row}>
+            <Text style={s.title}>内置 Agent · 流程设计师</Text>
+            {designer && !designerDraft && <Button disabled={busy} onPress={()=>editDesigner(designer)}>设置流程设计师</Button>}
+          </View>
+          <ErrorText error={designerError}/>
+          {designer && <Text style={s.hint}>{[providers.find(p=>p.id===designer.providerId)?.label || designer.providerId,
+            designer.model || "默认模型",designer.effort || "默认强度"].join(" · ")}　{available?"":"执行器未启用"}</Text>}
+          {designerDraft && <>
+            <Text style={s.hint}>适用于这台工程机上新发起的固定流程规划。不会修改负责人和成员，也不随团队分享。</Text>
+            <SettingMenu label="设计师执行器" value={providers.find(p=>p.id===designerDraft.providerId)?.label || designerDraft.providerId}
+              options={providers} disabled={busy} onSelect={id=>editDesigner({providerId:id,prompt:designerDraft.prompt})}/>
+            <TeamRoute key={designerDraft.providerId} client={client} member={designerDraft}
+              change={patch=>editDesigner(d=>d && {...d,...patch})}/>
+            <Field label="设计师提示词" value={designerDraft.prompt} multiline onChange={prompt=>editDesigner({...designerDraft,prompt})}/>
+            <View style={s.row}>
+              <Button kind="primary" disabled={busy || !designerDraft.prompt.trim() || designerDraft.prompt.length>4000}
+                onPress={()=>run(async()=>{
+                  const value=await client.call("team.configureDesigner",designerDraft);
+                  setDesigner(value);editDesigner(undefined);
+                })}>保存设计师设置</Button>
+              <Button disabled={busy} onPress={()=>editDesigner({...designerDraft,prompt:defaultDesignerPrompt})}>恢复默认提示词</Button>
+              <Button kind="ghost" disabled={busy} onPress={()=>editDesigner(undefined)}>取消</Button>
+            </View>
+          </>}
+        </View>}
         {target?.manage ? <Text style={s.hint}>在下方设置分工并保存。每次创建任务时单独填写目标。</Text> : <>
         {todo && <Text style={s.hint}>批准后，原待办将更新为团队主任务。</Text>}
         <Field label="目标与验收要求" value={goal} onChange={setGoal} multiline placeholder="例如：从性能和可靠性两个角度审查最近的提交，列出证据和修复建议" />
         <Text style={s.hint}>快速规划使用目标文本，项目会话规划可读取项目。成员共享目录，写入任务串行启动。团队默认沿用主机权限。“只读”通过任务指令要求 Agent 不修改文件，不会限制实际访问权限。</Text>
-        {!planning && <Text style={s.hint}>自动规划支持 Codex 和 Antigravity，也可手动添加任务。</Text>}
-        {!todo && !stage && providerId === "codex" && !members.length && <Button disabled={busy || !goal.trim() || !projectId} onPress={() => run(async () => {
-          const task = await client.call("team.plan", { projectId, goal, model: captain.model });
+        {!planning && <Text style={s.hint}>当前设置不支持快速规划，请使用项目会话或手动添加任务。</Text>}
+        {!todo && !stage && !!providerId && !members.length && <Button disabled={busy || designerBusy || !goal.trim() || !projectId} onPress={() => run(async () => {
+          const task = await client.call("team.plan", { projectId, goal, mode, providerId, model: captain.model, effort:captain.effort });
           await AsyncStorage.setItem(key, JSON.stringify({ templates }));
           open(task);
-        })}>在项目会话中规划</Button>}
-        {stage && <Button kind={captainControl ? "primary" : "secondary"} onPress={() => allow(!captainControl)}>
+        })}>{mode==="fixed"?"与流程设计师对话":"在项目会话中规划"}</Button>}
+        {stage && mode==="temporary" && <Button kind={captainControl ? "primary" : "secondary"} onPress={() => allow(!captainControl)}>
           {captainControl ? "已允许负责人动态调整只读任务" : "允许负责人动态调整只读任务"}</Button>}
-        {!members.length && <Button kind="primary" disabled={busy || !planning || !goal.trim() || !projectId}
+        {!members.length && !todo && !stage && !rosterId && planning && <Button kind={auto?"primary":"ghost"}
+          disabled={busy} onPress={()=>setAuto(!auto)}>{auto?"快速规划后自动启动只读任务":"先确认再执行 · 点击开启只读计划自动启动"}</Button>}
+        {!members.length && <Button kind="primary" disabled={busy || designerBusy || !planning || !goal.trim() || !projectId}
           onPress={() => run(plan)}>{busy ? "正在规划…" : "生成协作计划"}</Button>}
         </>}
       </View>
-      {!members.length && !gitTeam && <View style={s.card}>
+      {!workflow && !gitTeam && (mode==="autonomous" || !!members.length) && <View style={s.card}>
+        <Text style={s.title}>按需召唤 · 候选专家</Text>
+        <Text style={s.hint}>候选人不会提前启动。支持团队工具的成员可发起咨询或委派。首选项目角色，确认运行后保存新角色。</Text>
+        <View style={s.row}>
+          {groups.length>0 && <SettingMenu label="加入能力小组" value="加入能力小组"
+            options={groups.map(g=>({id:g,label:g}))} onSelect={addGroup}/>}
+          {choices.length>0 && <SettingMenu label="选择已有角色" value="选择已有角色"
+            options={choices.map((m,i)=>({id:String(i),label:(i<projectRoles.length?"项目 · ":"")+m.role+" · "+m.providerId}))}
+            disabled={members.length>=47} onSelect={id=>addExpert(choices[Number(id)])}/>}
+          <Button disabled={members.length>=47} onPress={()=>addExpert({title:"",instruction:"",providerId,needs:[],write:false})}>新增专家</Button>
+        </View>
+      </View>}
+      {!members.length && mode!=="autonomous" && !gitTeam && <View style={s.card}>
         <View style={s.row}>
           <Text style={[s.title,{flex:1}]}>工作流模板</Text>
           <Button kind="primary" onPress={startReviewPlan}>MR 交叉评审</Button>
@@ -349,7 +462,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
       </View> : <View style={s.card}>
         <View style={s.row}>
           <Button onPress={() => more(!advanced)}>{advanced ? "收起设置" : "模板与调度设置"}</Button>
-          {!members.length && <Button onPress={() => { setMembers(delivery(providerId, goal)); more(true); }}>质量交付模板</Button>}
+          {!members.length && mode!=="autonomous" && <Button onPress={() => { setMode("fixed");setMembers(delivery(providerId, goal)); more(true); }}>质量交付模板</Button>}
           {!!Object.keys(templates).length && <SettingMenu label="加载模板" value="加载模板"
             options={Object.keys(templates).map(k => ({ id: k, label: k }))} onSelect={k => {applyPlan(templates[k], true);setProfile(k);more(true);}} />}
         </View>
@@ -373,6 +486,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
             <Button disabled={!profile.trim() || busy||!!rosterId?.startsWith("org:")} onPress={() => run(async () => {
               if (profile.trim() === "mr-review" || profile.trim() === "delivery") throw Error("请避开内置模板名 mr-review 和 delivery");
               const parsed = requests["team.start"].parse({ ...planData, goal: "模板", sourceTaskId: undefined });
+              splitTeamPlan(mode,parsed.members);
               setTemplates({ ...templates, [profile.trim()]: parsed }); notice("已保存本机模板 · " + profile.trim());
             })}>{workflow ? "保存工作流模板" : "保存当前阵容与任务"}</Button>
             {Object.hasOwn(templates, profile.trim()) && <Button onPress={() => {
@@ -385,9 +499,12 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
           <Button disabled={busy || !feedback.trim()} onPress={() => run(plan)}>按反馈重新规划</Button>
         </>}
       </View>}
-      {!!members.length && <TeamGraph members={[...members, { providerId, title: "负责人汇总",
-        instruction: "", write: false, needs: members.map((_, i) => i) }]} />}
-      {members.map((m, i) => gitTeam ? (
+      {!!members.length && <TeamGraph members={[...members.filter((m,i)=>!m.standby && (mode!=="autonomous"||i===0)), { providerId, title: "负责人汇总",
+        instruction: "", write: false, needs: members.flatMap((m,i)=>!m.standby && (mode!=="autonomous"||i===0)?[i]:[]) }]}
+        edit={gitTeam||workflow?undefined:setEditing} toggle={gitTeam||workflow?undefined:(i,n)=>update(i,{needs:members[i].needs.includes(n)?members[i].needs.filter(k=>k!==n):[...members[i].needs,n]})}/>}
+      {editing!==undefined && <View style={s.row}><Button onPress={()=>setEditing(undefined)}>显示全部任务和专家</Button>
+        {members.map((m,i)=><Button key={i} kind={editing===i?"primary":"ghost"} onPress={()=>setEditing(i)}>{m.title||"未命名"}</Button>)}</View>}
+      {members.map((m, i) => editing!==undefined && editing!==i ? null : gitTeam ? (
         <View key={i} style={s.card}>
           <Text style={s.title}>{i + 1} · {m.title}</Text>
           <Text style={s.hint}>
@@ -401,10 +518,19 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
         </View>
       ) : <View key={i} style={s.card}>
         <View style={s.row}>
-          <Text style={s.title}>任务 {i + 1}</Text>
-          {!workflow && <Button kind="ghost" onPress={() => remove(i)}>移除</Button>}
+          <Text style={s.title}>{m.standby || (mode==="autonomous" && i>0) ? "候选专家" : "任务 "+(i+1)}</Text>
+          {!workflow && (mode!=="autonomous" || i>0 || members.length===1) && <Button kind="ghost" onPress={() => remove(i)}>移除</Button>}
         </View>
-        <MemberFields fixed={!!workflow} client={client} snapshot={snapshot} nodes={members.slice(0, i)} member={m} change={patch => update(i, patch)} />
+        {!workflow && <View style={s.row}>
+          <SettingMenu label="角色并发上限" value={"并发 "+(m.capacity??1)} options={Array.from({length:12},(_,i)=>({id:String(i+1),label:String(i+1)}))} onSelect={v=>update(i,{capacity:Number(v)})}/>
+          <Field label="独占资源（可选）" value={m.resource??""} onChange={v=>update(i,{resource:v||undefined})} placeholder="如 手机 A"/>
+          <Field label="能力小组（可选）" value={m.group??""} onChange={v=>update(i,{group:v||undefined})} placeholder="如 性能分析"/>
+        </View>}
+        {m.standby || (mode==="autonomous" && i>0) ? <>
+          <Field label="专家名称" value={m.role||m.title} onChange={v=>update(i,{role:v,title:v,roleId:undefined})}/>
+          <Field multiline label="能力与职责" value={m.instruction} onChange={v=>update(i,{instruction:v,persona:m.roleId?undefined:v.slice(0,2000)})}/>
+          <SettingMenu label="执行 Agent" disabled={!!m.roleId} options={providers} value={m.providerId} onSelect={v=>update(i,{providerId:v,model:undefined,effort:undefined})}/>
+        </> : <MemberFields fixed={!!workflow} client={client} snapshot={snapshot} nodes={members.slice(0, i)} member={m} change={patch => update(i, patch)} />}
       </View>)}
       {catalog?.roles.filter(r=>catalog.references?.[r.id]&&members.some(m=>m.roleId===r.id)).map(r=><View key={r.id} style={s.card}>
         <Text style={s.title}>{displayDefinition(catalog,r)} · {catalog.references![r.id].commit?.slice(0,8)}</Text>
@@ -416,9 +542,7 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
       </View>}
       {!!saved && <Text style={s.hint}>{saved}</Text>}
       <View style={s.row}>
-        {!gitTeam && !workflow && <Button disabled={busy || members.length >= 48} onPress={() => setMembers([...members, {
-          title: "", instruction: "", providerId, needs: [], write: false,
-        }])}>添加任务</Button>}
+        {!gitTeam && !workflow && mode!=="autonomous" && <Button disabled={busy || members.length >= 48} onPress={() => {const next=members.filter(m=>!m.standby);setEditing(next.length);setMembers([...next,{title:"",instruction:"",providerId,needs:[],write:false},...members.filter(m=>m.standby)]);}}>添加任务</Button>}
         {!target?.manage && !!members.length && <Button kind="primary" disabled={busy || outdated || !projectId || !goal.trim() || !providerId ||
           (!!workflow && (!members[0]?.scope?.trim() || !members[0]?.verify?.trim())) ||
           members.some(m => !m.title.trim() || !m.instruction.trim() || !m.providerId)}
@@ -443,13 +567,24 @@ export function TeamPanel({ generation,target, client, snapshot, open }: Props) 
       <Text style={s.title}>等待审批 · {team.goal}</Text>
       {team.pendingDecision && <Text style={s.hint}>负责人建议放弃本次计划并归档，请确认。</Text>}
       {team.members.length > 1 && <TeamGraph members={team.members} />}
+      {team.mode==="autonomous" && team.members.length>1 && <Text style={s.hint}>仅启动第一项协调任务，其余成员为候选专家，按需加入。</Text>}
       <View style={s.row}>
-        <Button kind="primary" disabled={busy} onPress={() => editStage(team)}>审查和编辑计划</Button>
-        <Button onPress={() => team.captainTaskId && open({ id: team.captainTaskId, projectId: team.projectId })}>返回对话修改</Button>
+        <Button kind="primary" disabled={busy||team.members.length<2} onPress={() => run(async()=>{
+          const library=await client.call("team.library",{projectId:team.projectId});
+          setCatalog(library);
+          editStage(team,roleChoices(library.projectRoles??[],library));
+        })}>审查和编辑计划</Button>
+        <Button onPress={() => { const id=team.designerTaskId ?? team.captainTaskId; if(id)open({id,projectId:team.projectId}); }}>返回对话修改</Button>
         <Button disabled={busy} onPress={() => discard ? control({ action: "archive" }) : confirm(true)}>
           {discard ? "确认放弃并归档" : "放弃本次计划"}</Button>
       </View>
     </View> : <><TeamConsole key={team.id} client={client} team={team} snapshot={snapshot} open={open} busy={busy} act={control} />
+      {!team.workflow && team.status==="completed" && <Button onPress={()=>run(async()=>{
+        applyPlan({mode:"fixed",goal:team.goal,projectId:team.projectId,captain:team.members.at(-1)!,
+          members:fixedSteps(team),executionPrompt:team.executionPrompt,maxParallel:team.maxParallel});
+        setStage(undefined);allow(false);setDraft(true);more(true);
+        notice("已将专家回信转为前置步骤。请核对任务中的具体资料，再保存为常驻团队。");
+      })}>将本次协作转为固定流程</Button>}
       {!team.rosterId && <Button onPress={()=>{editStage(team);setStage(undefined);choose(undefined);setName(team.name||"");more(true);}}>复用此计划并保存为常驻团队</Button>}</>}
   </ScrollView></RolesContext.Provider>;
 }

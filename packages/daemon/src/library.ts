@@ -1,4 +1,4 @@
-import { matchesGitSource, portableGitSource } from "@agentboard2/protocol";
+import { splitTeamPlan, matchesGitSource, portableGitSource } from "@agentboard2/protocol";
 import { parse as yaml } from "yaml";
 import type { Launch } from "@agentboard2/providers";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -592,6 +592,7 @@ export class LibraryService {
     };
     const saveRoster = (input: Omit<Catalog["rosters"][number], "id"> & { id?: string }) => {
       const roster = { ...input, id: input.id ?? randomUUID() };
+      splitTeamPlan(roster.mode,roster.members);
       if (db.rosters.some((r) => r.id !== roster.id && r.name === roster.name)) throw new Error("团队名称已存在");
       if (
         roster.members.some(

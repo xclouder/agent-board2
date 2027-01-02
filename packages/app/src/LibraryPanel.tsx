@@ -1,3 +1,4 @@
+import { modes as teamModes } from "./teamPlanning";
 import { cachedLibrary, loadLibrary, rememberLibrary } from "./libraryCache";
 import { useContext, useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
@@ -242,12 +243,12 @@ export function LibraryPanel(props: Omit<Props, "section">) {
                   </Button>
                 </View>
                 <Text style={s.hint}>
-                  负责人 {t.captain.providerId}　·　{t.members.length} 个节点　·　并行上限 {t.maxParallel}
+                  {teamModes[t.mode??"temporary"].name} · 负责人 {t.captain.providerId}　·　{t.members.length} 个节点　·　并行上限 {t.maxParallel}
                 </Text>
                 <View style={s.row}>
                   {t.members.map((m, i) => (
                     <Text style={s.tag} key={i}>
-                      T{i + 1}　{db.roles.find((r) => r.id === m.roleId)?.name || m.role || m.title}
+                      {m.standby || (t.mode==="autonomous" && i>0)?"候选专家":"T"+(i+1)}　{db.roles.find((r) => r.id === m.roleId)?.name || m.role || m.title}
                     </Text>
                   ))}
                 </View>

@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./connection": {
+      "types": "./dist/connection.d.ts",
+      "default": "./dist/connection.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"

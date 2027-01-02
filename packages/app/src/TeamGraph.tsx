@@ -65,11 +65,14 @@ export function nodeState(team: Team["status"] | undefined, member: Team["member
   if (team === "cancelled") return { color: gray, label: "已取消" };
   if (task?.permission) return { color: amber, label: "等待授权" };
   if (task?.active) return { color: violet, label: "执行中" };
+  if (member.waitingFor) return {color:amber,label:member.waitingFor};
   if (task?.stage === "running") return { color: amber, label: "等待继续" };
   return { color: gray, label: team === "paused" ? "已暂停" : "待执行" };
 }
 
-export function TeamGraph({ members, tasks, status, open, compact = false }: {
+export function TeamGraph({ members, tasks, status, open, edit, toggle, compact = false }: {
+  edit?(i:number):void;
+  toggle?(i:number,n:number):void;
   compact?: boolean;
   members: Team["members"]; tasks?: Task[]; status?: Team["status"]; open?(task: Task): void;
 }) {
@@ -87,7 +90,7 @@ export function TeamGraph({ members, tasks, status, open, compact = false }: {
   const index = selected ?? members.findIndex(m => !m.removed);
   const detail = members[index];
   const refs = (items: number[]) => items.map(n => "T" + (n + 1)).join("、") || "无";
-  const topology = JSON.stringify(members.map(m => m.needs));
+  const topology = JSON.stringify(members.map(m => [...new Set([...m.needs,...(m.requestedBy??[])])].filter(n=>!!members[n])));
   const width = compact ? 160 : 214;
   const data = useMemo(() => layout(JSON.parse(topology), all, width, compact), [topology, all, width, compact]);
   const linked = members.map(m => tasks?.find(t => t.id === m.taskId));
@@ -95,7 +98,7 @@ export function TeamGraph({ members, tasks, status, open, compact = false }: {
   return <View style={s.frame}>
     <View style={s.header}>
       <Text style={s.heading}>任务依赖</Text>
-      <Text style={s.hint}>从左到右解锁，点击节点查看详情</Text>
+      <Text style={s.hint}>{members.some(m=>m.requestedBy)?"实线表示前置依赖，虚线表示专家请求":"从左到右解锁，点击节点查看详情"}</Text>
       {open && <><Text style={{ color: green }}>● 已提交</Text><Text style={{ color: violet }}>● 执行中</Text>
         <Text style={{ color: gray }}>● 待执行</Text></>}
       <Pressable accessibilityRole="button" hitSlop={6} onPress={() => collapse(!collapsed)}>
@@ -121,6 +124,7 @@ export function TeamGraph({ members, tasks, status, open, compact = false }: {
                 const active = focus !== undefined && (from === focus || to === focus ||
                   data.ancestors[focus]?.has(to) || data.ancestors[from].has(focus));
                 return <Path key={from + "-" + to} d={path} fill="none" stroke={states[from].color}
+                  strokeDasharray={members[to].requestedBy?.includes(from)?"6 4":undefined}
                   strokeWidth={active ? 2.8 : 2} opacity={active ? 1 : focus !== undefined ? 0.2 : 0.68} />;
               })}
             </Svg>
@@ -142,7 +146,7 @@ export function TeamGraph({ members, tasks, status, open, compact = false }: {
                 <View style={[s.row, s.footer]}>
                   <View style={s.icon}><ProviderIcon id={m.providerId} label={m.providerId} size={12} /></View>
                   <Text style={s.provider} numberOfLines={1}>{m.role || m.providerId}</Text>
-                  <Text style={s.model} numberOfLines={1}>{task?.selectedOptions?.model || m.model || "默认模型"}</Text>
+                  <Text style={s.model} numberOfLines={1}>{m.activity || m.progress || task?.selectedOptions?.model || m.model || "默认模型"}</Text>
                 </View>
                 {m.needs.length > 0 && <View style={[s.port, { left: -6, borderColor: color }]} />}
                 {data.edges.some(e => e.from === i) && <View style={[s.port, { right: -6, borderColor: color }]} />}
@@ -157,10 +161,20 @@ export function TeamGraph({ members, tasks, status, open, compact = false }: {
         <Text style={s.id}>T{index + 1}</Text>
         <Text style={[s.title, { flex: 1 }]}>{detail.title}</Text>
         <Text style={{ color: states[index].color }}>{states[index].label}</Text>
+        {edit && index<members.length-1 && <Pressable accessibilityRole="button" onPress={()=>edit(index)}><Text style={s.toggle}>编辑此节点</Text></Pressable>}
         {!!open && linked[index] && <Pressable accessibilityRole="button" hitSlop={6} onPress={() => open(linked[index]!)}>
           <Text style={s.toggle}>打开节点会话</Text>
         </Pressable>}
       </View>
+      {toggle && index>0 && index<members.length-1 && <View style={[s.row,{flexWrap:"wrap"}]}>
+        <Text style={s.hint}>点击切换前置节点</Text>
+        {members.slice(0,index).map((m,i)=><Pressable key={i} accessibilityRole="button" onPress={()=>toggle(index,i)}>
+          <Text style={{color:detail.needs.includes(i)?palette.accent:palette.secondary,padding:6}}>{detail.needs.includes(i)?"✓ ":"＋ "}T{i+1} {m.title}</Text>
+        </Pressable>)}
+      </View>}
+      {!!detail.requestedBy?.length && <Text style={s.hint}>请求来自 {refs(detail.requestedBy)} · 交付后自动回信</Text>}
+      {!!detail.activity && <Text style={s.hint}>最近步骤 · {detail.activity}</Text>}
+      {!!detail.progress && <Text style={s.hint}>进展 · {detail.progress}</Text>}
       <Text style={s.hint}>{detail.role || detail.title} · {detail.providerId} / {linked[index]?.selectedOptions?.model || detail.model || "默认模型"}
         {"    等待 " + refs(detail.needs.filter(n => !members[n].submitted))}
         {"    完成后解锁 " + refs(members.flatMap((m, n) => m.needs.includes(index) && !m.removed ? [n] : []))}</Text>

@@ -6,7 +6,7 @@ const videoTypes = {
 } as const;
 
 export type ChatMedia =
-  | { kind: "image"; name: string; source: { uri: string } | { path: string } }
+  | { kind: "image"; name: string; cachedUri?: string; source: { uri: string } | { path: string } }
   | { kind: "video"; name: string; extension: keyof typeof videoTypes; mimeType: string; source: { uri: string } | { path: string } };
 
 export function chatMedia(href: string, label?: string, image = false, literal = false): ChatMedia | undefined {

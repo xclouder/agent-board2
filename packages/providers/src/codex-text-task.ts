@@ -102,7 +102,7 @@ export async function inspectCodexTextTarget(launch: Launch, signal: AbortSignal
   }
 }
 
-export async function runCodexTextTask(launch: Launch, input: { prompt: string; model?: string; question?: boolean },
+export async function runCodexTextTask(launch: Launch, input: { prompt: string; model?: string; effort?: string; question?: boolean },
   authorized: (fingerprint: string) => boolean, signal: AbortSignal) {
   const rpc = openTextTask(launch, signal);
   try {
@@ -165,6 +165,7 @@ export async function runCodexTextTask(launch: Launch, input: { prompt: string; 
     signal.throwIfAborted();
     const turn = record(record(await rpc.request("turn/start", {
       threadId,
+      ...(input.effort && { effort: input.effort }),
       input: [{ type: "text", text: input.prompt, text_elements: [] }],
       outputSchema,
     })).turn);

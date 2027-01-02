@@ -5,12 +5,16 @@ import type { ChatGalleryImage } from "./chatImageEntries";
 import { ComposerIcon } from "./ComposerIcons";
 import { palette } from "./ui";
 
-type GalleryAccess = { open(id: string): void; load(path: string): Promise<string> };
+type FileActions = {
+  download?(path: string): void;
+  loadLarge?(path: string, current: () => boolean): Promise<Blob | undefined>;
+};
+type GalleryAccess = FileActions & { open(id: string): void; load(path: string): Promise<string> };
 const access = createContext<GalleryAccess | undefined>(undefined);
 const fitView: ImageView = { x: 0, y: 0, zoom: 1 };
 const zoomStep = 1.25;
 
-export function DesktopChatImageGallery({ images, loadFile, visible, children }: {
+export function DesktopChatImageGallery({ images, loadFile, visible, children, download, loadLarge }: FileActions & {
   images: readonly ChatGalleryImage[];
   loadFile(path: string): Promise<ChatAttachment>;
   visible: boolean;
@@ -41,6 +45,8 @@ export function DesktopChatImageGallery({ images, loadFile, visible, children }:
       return reading;
     },
   });
+  controller.current.download = download;
+  controller.current.loadLarge = loadLarge;
   const live = session?.images.filter((captured) => images.some((entry) => entry.id === captured.id &&
     ("uri" in captured.source
       ? "uri" in entry.source && entry.source.uri === captured.source.uri
@@ -54,18 +60,33 @@ export function DesktopChatImageGallery({ images, loadFile, visible, children }:
   </access.Provider>;
 }
 
-function useImageSource(entry: ChatGalleryImage, visible: boolean) {
+function useImageSource(entry: ChatGalleryImage, visible: boolean, full = false) {
   const gallery = useContext(access);
-  const uri = "uri" in entry.source ? entry.source.uri : undefined;
+  const uri = "uri" in entry.source ? entry.source.uri : entry.cachedUri;
   const path = "path" in entry.source ? entry.source.path : undefined;
-  const [loaded, setLoaded] = useState<{ path: string; src?: string }>();
+  const [loaded, setLoaded] = useState<{ path: string; src?: string; error?: string }>();
   useEffect(() => {
-    if (!visible || !path || !gallery) return;
+    if (!visible || !path || !gallery || uri) return;
     let current = true;
-    gallery.load(path).then((src) => { if (current) setLoaded({ path, src }); }, () => { if (current) setLoaded({ path }); });
-    return () => { current = false; };
-  }, [gallery, path, visible]);
-  return { src: uri ?? (loaded?.path === path ? loaded?.src : undefined), failed: !!path && loaded?.path === path && !loaded.src };
+    let objectUrl: string | undefined;
+    // Only fetch oversized originals on an explicit open, never for scrolling thumbnails.
+    void gallery.load(path).catch(async (error) => {
+      if (!current || !full || !gallery.loadLarge || !String(error).includes("超过预览上限")) throw error;
+      const blob = await gallery.loadLarge(path, () => current);
+      if (current && blob) return objectUrl = URL.createObjectURL(blob);
+    }).then((src) => {
+      if (current) setLoaded({ path, src });
+    }, (error) => {
+      if (current) setLoaded({ path, error: error instanceof Error ? error.message : String(error) });
+    });
+    return () => {
+      current = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [gallery, path, visible, full, uri]);
+  return { src: uri ?? (loaded?.path === path ? loaded?.src : undefined),
+    error: loaded?.path === path ? loaded?.error : undefined,
+    download: path && gallery?.download ? () => gallery.download?.(path) : undefined };
 }
 
 export function DesktopChatImageTile({ entry, prose, inline }: { entry: ChatGalleryImage; prose?: boolean; inline?: boolean }) {
@@ -165,7 +186,7 @@ function DesktopImageCanvas({ entry, index, count, step, close, copying }: {
   const [panning, setPanning] = useState(false);
   const [broken, setBroken] = useState(false);
   const [feedback, setFeedback] = useState<string>();
-  const { src, failed } = useImageSource(entry, true);
+  const { src, error, download } = useImageSource(entry, true, true);
   const fit = natural && viewport ? fitAndroidImage(natural, viewport, 12) : undefined;
   const box = fit && viewport ? containAndroidImage(view, fit, viewport) : undefined;
   const fitWidth = fit?.width;
@@ -323,7 +344,7 @@ function DesktopImageCanvas({ entry, index, count, step, close, copying }: {
         onError={() => setBroken(true)} style={box && fit ? { position: "absolute", userSelect: "none", left: box.x, top: box.y,
           width: fit.width * box.zoom, height: fit.height * box.zoom, cursor: panning ? "grabbing" : box.zoom === 1 ? "zoom-in" : "zoom-out" }
           : { visibility: "hidden", position: "absolute" }} />}
-      {(!natural || broken) && <span role="status" style={styles.loading}>{failed || broken ? "图片无法预览" : "正在读取图片…"}</span>}
+      {(!natural || broken) && <span role="status" style={styles.loading}>{error ?? (broken ? "图片无法预览" : "正在读取图片…")}</span>}
     </div>
     <div style={{ ...styles.header, paddingTop: fullscreen ? 12 : 46 }}>
       <span style={styles.title} title={entry.name}>{entry.name}</span>
@@ -340,6 +361,7 @@ function DesktopImageCanvas({ entry, index, count, step, close, copying }: {
           style={{ ...styles.control, width: "auto", padding: "0 6px", color: palette.ink, cursor: "pointer" }}>
           {fullscreen ? "退出全屏" : "全屏"}
         </button>}
+        {download && <ImageButton icon="download" label="下载原图" action={download} />}
         <ImageButton icon="copy" label="复制为 PNG" disabled={!natural || broken} action={() => void copy()} />
         <ImageButton icon="close" label="关闭图片" action={close} />
       </div>
@@ -368,7 +390,7 @@ async function imageAsPng(picture: HTMLImageElement, uri: string): Promise<Blob>
 }
 
 function ImageButton({ icon, label, disabled, reverse, step, action }: {
-  icon: "back" | "zoomIn" | "zoomOut" | "fitImage" | "copy" | "close";
+  icon: "back" | "zoomIn" | "zoomOut" | "fitImage" | "download" | "copy" | "close";
   label: string; disabled?: boolean; reverse?: boolean; step?: "previous" | "next"; action(): void;
 }) {
   return <button type="button" aria-label={label} title={label} data-image-step={step} disabled={disabled} onClick={action}

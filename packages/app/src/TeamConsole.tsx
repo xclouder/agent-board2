@@ -1,3 +1,4 @@
+import { modes as teamModes } from "./teamPlanning";
 import { teamCoverage } from "@agentboard2/protocol";
 import { useState, type ReactNode } from "react";
 import { Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
@@ -131,17 +132,17 @@ export function TeamConsole(props: Props) {
     if (confirm !== action) ask(action);
     else { ask(undefined); act({ action }); }
   }
-  const source = [...snapshot.tasks, ...(snapshot.chats ?? [])].find(t => t.id === (team.captainTaskId || team.sourceTaskId));
+  const source = [...snapshot.tasks, ...(snapshot.chats ?? [])].find(t => t.id === (team.designerTaskId || team.captainTaskId || team.sourceTaskId));
   return <>
     <View style={[s.panel, { backgroundColor: "#f9faff", borderColor: "#d8def4" }]}>
       <View style={s.row}>
         <View style={s.avatar}><ProviderIcon id={final.m.providerId} label={final.m.providerId} size={24} /></View>
         <View style={s.grow}>
           <Text style={s.title}>{team.taskTitle || team.goal}</Text>
-          <Text style={s.small}>{team.rosterId ? "常驻团队" : "临时团队"}{team.organizationVersions?" · 组织版本 "+Object.values(team.organizationVersions).map(v=>"v"+v).join(" / "):""}{team.name ? " · " + team.name : ""}</Text>
+          <Text style={s.small}>{teamModes[team.mode??"temporary"].name}{team.rosterId ? " · 常驻团队" : ""}{team.organizationVersions?" · 组织版本 "+Object.values(team.organizationVersions).map(v=>"v"+v).join(" / "):""}{team.name ? " · " + team.name : ""}</Text>
           <Text style={s.small}>{headline} · {status} · {done} / {nodes.length} 已提交 · {groups.size} 名成员</Text>
         </View>
-        {source && <Button kind="ghost" onPress={() => open(source)}>{team.captainTaskId ? "负责人会话" : "来源会话"}</Button>}
+        {source && <Button kind="ghost" onPress={() => open(source)}>{team.designerTaskId ? "设计师会话" : team.captainTaskId ? "负责人会话" : "来源会话"}</Button>}
         {final.task && <Button kind="primary" onPress={() => open(final.task!)}>查看汇总</Button>}
       </View>
       {!!team.taskTitle && team.taskTitle !== team.goal && <Text selectable style={s.body}>{team.goal}</Text>}
@@ -184,6 +185,19 @@ export function TeamConsole(props: Props) {
       </View>
     </View>
     {team.workflow && <ReviewHistory {...props}/>}
+    {!!team.experts?.length && <Section title={"能力目录 · "+team.experts.length+" 名候选专家"}>
+      {team.experts.map((m,i)=>{
+        const jobs=nodes.filter(n=>n.m.expert===i);
+        return <View key={i} style={s.box}>
+          <Text style={s.title}>{m.group?m.group+" · ":""}{m.role||m.title}　{jobs.filter(n=>n.task?.active).length}/{m.capacity??1} 执行中</Text>
+          <Text style={s.small}>{m.instruction} {m.resource?" · 独占 "+m.resource:""}</Text>
+          {jobs.map(n=><Button kind="ghost" disabled={!n.task} key={n.i} onPress={()=>n.task && open(n.task)}>{n.m.requestedBy?.map(k=>"T"+(k+1)).join("、")} → T{n.i+1} · {n.label}</Button>)}
+        </View>;
+      })}
+    </Section>}
+    {!!team.memory?.length && <Section title="团队共享发现">
+      {team.memory.map((n,i)=><Text key={i} selectable style={s.body}>T{n.from+1} · {n.text}</Text>)}
+    </Section>}
     <TeamGraph compact={compact} members={team.members} tasks={snapshot.tasks} status={team.status} open={open} />
     <Section title={groups.size + " 名成员"}>
       <View style={[s.row, { alignItems: "stretch" }]}>
@@ -253,7 +267,7 @@ function Member(props: Props & { index: number; task?: Task; mutable: boolean })
   const [message, write] = useState("");
   const [remove, confirm] = useState<"remove" | "release">();
   const final = index === team.members.length - 1;
-  const editable = mutable && !m.submitted && !final;
+  const editable = mutable && !m.submitted && !final && (team.mode!=="fixed" || !!m.requestedBy);
   return <View style={{ gap: 8 }}>
     <View style={s.row}>
       <Pressable accessibilityRole="button" onPress={() => show(!details)} style={s.grow}>
@@ -263,9 +277,11 @@ function Member(props: Props & { index: number; task?: Task; mutable: boolean })
       {team.status === "running" && !task?.active && !m.submitted && (m.error || task?.stage === "running" || (m.taskId && !task)) &&
         <Button disabled={busy} onPress={() => act({ action: "retry", index })}>重试</Button>}
     </View>
+    {!!m.activity && <Text style={s.small}>最近步骤 · {m.activity}</Text>}
     {!!m.progress && <Text style={s.small} numberOfLines={3}>{m.progress}</Text>}
     <ErrorText error={m.error || task?.error || (m.taskId && !task ? "任务不存在" : undefined)} />
     {details && <>
+      {m.recentSteps?.map((step,i)=><Text key={i} style={s.small}>{step}</Text>)}
       {m.released && <Text style={s.small}>成员已退出，等待共享池领取或手动转派</Text>}
       {!!m.persona && <Text style={s.body}>{m.persona}</Text>}
       <Text selectable style={s.body}>{m.instruction}</Text>
@@ -281,8 +297,8 @@ function Member(props: Props & { index: number; task?: Task; mutable: boolean })
       </>}
       {editable && <>
         <View style={s.row}>
-          <Button onPress={() => edit(editing ? undefined : m)}>{editing ? "取消编辑" : "修改或转派"}</Button>
-          {!remove && !m.released && <Button disabled={busy} onPress={() => confirm("release")}>移除成员</Button>}
+          {team.mode!=="fixed" && <Button onPress={() => edit(editing ? undefined : m)}>{editing ? "取消编辑" : "修改或转派"}</Button>}
+          {team.mode!=="fixed" && !remove && !m.released && <Button disabled={busy} onPress={() => confirm("release")}>移除成员</Button>}
           {!remove && <Button disabled={busy} onPress={() => confirm("remove")}>移除任务</Button>}
           {remove && <>
             <Button disabled={busy} onPress={() => { act({ action: remove, index }); confirm(undefined); }}>

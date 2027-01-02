@@ -3,7 +3,7 @@ import { execFileSync, fork } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { _electron } from "playwright-core";
 import { BoardClient } from "@agentboard2/client";
@@ -149,6 +149,13 @@ try {
   await wait(page.getByText("Desktop fixture", { exact: true }));
   pid = readConnection(localHome).pid;
   assert.notEqual(pid, legacy.pid);
+  if (process.platform === "win32" && process.env.AGENTBOARD2_TEST_DESKTOP) {
+    const output = execFileSync("cmd.exe", ["/d", "/c", "agentboard2.cmd", "integration", "execute-configs"], {
+      cwd: dirname(executablePath), env: { ...process.env, AGENTBOARD2_HOME: localHome },
+      encoding: "utf8", windowsHide: true, timeout: 30000,
+    });
+    assert.deepEqual(JSON.parse(output), [{ category: "default", name: "默认执行", isDefault: true }]);
+  }
   assert.equal(await page.getByRole("button", { name: "连接远程机器", exact: true }).count(), 0);
   const local = readConnection(localHome);
   pid = local.pid;

@@ -24,5 +24,16 @@ export function makeTeamTools(member: z.ZodType) {
   register("amend_task", "修订未完成的任务与验收合同。", { task, member });
   register("resume", "按用户要求恢复团队，提供原因。", { text });
   register("delete", "按用户明确要求结束并归档团队。", {});
+  register("discover", "查询本次批准的专家目录、分组、能力、并发和等待状态。", {
+    query: z.string().trim().max(100).optional(),
+  }, true);
+  register("request_help", "按专家编号咨询、委派或召唤。异步返回任务号，结束当前回合等待回信。不得轮询。", {
+    expert: z.number().int().min(1).max(48), purpose: z.enum(["ask","delegate","summon"]),
+    text: z.string().trim().min(1).max(2400), context: z.string().trim().max(1200).optional(),
+  }, true);
+  register("context", "读取本团队共享发现、指定任务的报告，或发布带来源的发现。禁止写入密钥。", {
+    task: task.optional(), publish: z.string().trim().min(1).max(1200).optional(),
+    offset: z.number().int().min(0).optional(),
+  }, true);
   return tools;
 }

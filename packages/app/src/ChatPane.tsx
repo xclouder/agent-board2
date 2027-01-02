@@ -38,7 +38,7 @@ import { copyChatContextText, DesktopChatContextMenu, type ChatContextAction, ty
 import { chatFileRequestPath, chatReadPath, chatWorkspaceFilePath, isHtmlReport, isMarkdownFile, type ChatFileTarget } from "./desktopChatFileLink";
 import { exportAndroidReply } from "./AndroidFileTransfer";
 import { desktopBridge, type ReplyExportFormat } from "./connectionStorage";
-import { downloadChatWorkspaceFile } from "./downloadChatWorkspaceFile";
+import { downloadChatWorkspaceFile, loadLocalImageBlob } from "./downloadChatWorkspaceFile";
 import { createChatFileLookup } from "./desktopChatFileLookup";
 import { copyChatText, reserveClipboardWrite } from "./chatWorkspaceClipboard";
 import { attachedChatImage, chatMessageImages, type ChatGalleryImage } from "./chatImageEntries";
@@ -1887,7 +1887,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
   };
   const openFile = (path: string) => {
     const media = chatMedia(path, undefined, false, true);
-    if (media && (phoneLayout || media.kind === "video")) { setMediaPreview(media); return; }
+    if (media && (phoneLayout || media.kind === "video" || machine.snapshot?.capabilities?.chatImages)) { setMediaPreview(media); return; }
     if (modern && online) void act(async () => {
       const sourcePath = chatReadPath(path.replace(/:\d+(?::\d+)?$/u, ""), task.cwd);
       if (machine.snapshot?.capabilities?.workspaceDownload) {
@@ -1922,7 +1922,7 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     ? (action, target) => void openNativeWorkspaceFile(nativeFileHost, action, target) : undefined;
   const saveRemoteFile = desktopBridge?.workspaceDownload;
   const remoteFileAction: RemoteChatFileAction | undefined =
-    desktopLayout && online && machine.key !== "local" && machine.snapshot?.capabilities?.workspaceDownload && saveRemoteFile
+    desktopLayout && online && machine.snapshot?.capabilities?.workspaceDownload && saveRemoteFile
       ? (action, target) => {
         const attempt = ++nativeFileSequence.current;
         const current = () => visible && contextPaneActive && attempt === nativeFileSequence.current;
@@ -3012,11 +3012,14 @@ export function ChatPane({ task: latest, machine, fleet, chooseCliHistory, open,
     </>}
   </View>;
   return <ChatThumbnailContext.Provider value={visible && online ? loadThumbnail : undefined}>
-    <ChatMediaContext.Provider value={setMediaPreview}>{phoneLayout || terminalChatShown ? content :
-    <DesktopChatImageGallery visible={visible} images={desktopImages}
+    <ChatMediaContext.Provider value={setMediaPreview}>{phoneLayout ? content :
+    <DesktopChatImageGallery visible={visible && !terminalChatShown} images={desktopImages}
+    download={remoteFileAction && ((path) => remoteFileAction("download", { path }))}
+    loadLarge={machine.key === "local" ? (path, current) =>
+      loadLocalImageBlob(client(), { taskId: task.id, path: chatReadPath(path, task.cwd) }, current) : undefined}
     loadFile={async (path) => {
       if (!machine.snapshot?.capabilities?.chatImages) throw new Error("当前主机不支持正文图片预览");
-      return client().call("chat.image", { taskId: task.id, path });
+      return client().call("chat.image", { taskId: task.id, path: chatReadPath(path, task.cwd) });
     }}>{content}</DesktopChatImageGallery>}</ChatMediaContext.Provider>
   </ChatThumbnailContext.Provider>;
 }

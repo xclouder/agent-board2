@@ -35,7 +35,7 @@ export function ChatMediaTile({ media, open }: { media: ChatMedia; open(media: C
   const label = media.kind === "video" ? "预览视频" : "预览图片";
   return <Pressable accessibilityRole="button" accessibilityLabel={`${label} ${media.name}`}
     style={[styles.tile, media.kind === "image" && styles.imageTile]}
-    onPress={() => open(media.kind === "image" && image && image !== broken ? { ...media, source: { uri: image } } : media)}>
+    onPress={() => open(media.kind === "image" && image && image !== broken ? { ...media, cachedUri: image } : media)}>
     {image && image !== broken ?
       <Image source={{ uri: image }} resizeMode="contain" style={styles.thumbnail} onError={() => setBroken(image)} /> :
       media.kind === "image" ? <View style={[styles.thumbnail, styles.placeholder]}>
@@ -52,9 +52,11 @@ export function ChatMediaPreview({ media, client, taskId, machineKey, cwd, close
   const { height, width } = useWindowDimensions();
   const [preview, setPreview] = useState<{ uri?: string; error?: string }>({});
   const path = "path" in media.source ? media.source.path : undefined;
-  const uri = "uri" in media.source ? media.source.uri : preview.uri;
+  const desktopImage = Platform.OS === "web" && media.kind === "image";
+  const cached = media.kind === "image" ? media.cachedUri : undefined;
+  const uri = "uri" in media.source ? media.source.uri : cached ?? preview.uri;
   useEffect(() => {
-    if (path === undefined) return;
+    if (path === undefined || desktopImage || cached) return;
     setPreview({});
     const controller = new AbortController();
     const { signal } = controller;
@@ -75,12 +77,11 @@ export function ChatMediaPreview({ media, client, taskId, machineKey, cwd, close
       if (stream && !signal.aborted) setPreview({ uri: stream });
     })().catch(fail);
     return () => controller.abort();
-  }, [client, cwd, media, path, taskId]);
+  }, [client, cwd, media, path, taskId, desktopImage, cached]);
   const transfer = path && <AndroidFileTransfer client={client} machineKey={machineKey} taskId={taskId} path={path} />;
+  if (desktopImage) return <DesktopSingleChatImage entry={{ id: "media", name: media.name, source: media.source, cachedUri: cached }} close={close} />;
   if (media.kind === "image" && uri) {
-    return Platform.OS === "web"
-      ? <DesktopSingleChatImage entry={{ id: "media", name: media.name, source: { uri } }} close={close} />
-      : <AndroidChatImageViewer image={{ name: media.name, uri }} close={close} actions={transfer} />;
+    return <AndroidChatImageViewer image={{ name: media.name, uri }} close={close} actions={transfer} />;
   }
   const stageHeight = Math.round(Math.min(height * 0.65, width * 0.65, 540));
   return <Dialog title={media.kind === "video" ? "视频预览" : "图片预览"} subtitle={media.name} close={close} maxWidth={950} compact>

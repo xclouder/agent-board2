@@ -20,6 +20,30 @@ const temp: string[] = [];
 const daemons: Array<Awaited<ReturnType<typeof startDaemon>>> = [];
 const clients: BoardClient[] = [];
 
+test("workflow designer settings are host scoped and independent from the execution captain", async () => {
+  const client = await connect((await start()).connection.direct);
+  const path = scratch();
+  const {id:projectId} = await client.call("project.add", {path});
+  const providerId = "codex";
+  await client.call("provider.set", {providerId,config:{command:process.execPath,args:[fixture,providerId]}});
+  const settings = {providerId,model:"fixture-alternate",effort:"low",prompt:"必须单独列出验收环节"};
+  await expect(client.call("team.configureDesigner",{...settings,model:undefined})).rejects.toThrow();
+  await client.call("team.configureDesigner",settings);
+  expect(await client.call("team.designer",{})).toEqual(settings);
+  const task = await client.call("team.plan",{projectId,goal:"Submit designer",mode:"fixed",
+    providerId,model:"fixture-model",effort:"medium"});
+  await waitTask(client,task.id,"running");
+  const turn = JSON.parse(readFileSync(join(path,".designer-turn"),"utf8"));
+  expect(turn).toMatchObject({model:settings.model,effort:settings.effort});
+  expect(turn.prompt).toContain(settings.prompt);
+  expect(turn.teamToolNames.sort()).toEqual(["agent_teams_create","agent_teams_edit_plan","agent_teams_status"]);
+  const draft = (await client.call("team.list",{}))[0];
+  expect(draft.designerTaskId).toBe(task.id);
+  expect(draft.captainTaskId).toBeUndefined();
+  expect(draft.members.at(-1)).toMatchObject({model:"fixture-model",effort:"medium"});
+  expect(draft.members[0].model).toBeUndefined();
+});
+
 test("team planner binds tool identity and requires a current human approval", async () => {
   const client = await connect((await start()).connection.direct);
   const path = scratch();
@@ -61,12 +85,37 @@ test("team planner binds tool identity and requires a current human approval", a
   }
   expect(team.members[0].tokens).toEqual({ total: 1200, input: 1000, output: 200, cached: 800 });
   expect(JSON.parse(readFileSync(join(path, ".member-tools"), "utf8")).sort()).toEqual([
-    "agent_teams_claim_task", "agent_teams_send_message", "agent_teams_status", "agent_teams_update_task",
+    "agent_teams_claim_task", "agent_teams_context", "agent_teams_send_message", "agent_teams_status", "agent_teams_update_task",
   ]);
   await client.call("team.control", { id: team.id, action: "archive" });
   expect((await current()).archived).toBe(true);
   await expect(client.call("team.control", { id: team.id, action: "retry", index: 0 })).rejects.toThrow();
 });
+
+test("autonomous expert discovery, single-slot queue, context and automatic return", async () => {
+  const client = await connect((await start()).connection.direct);
+  const {id:projectId}=await client.call("project.add",{path:scratch()});
+  const providerId="codex";
+  await client.call("provider.set",{providerId,config:{command:process.execPath,args:[fixture,providerId]}});
+  const member={providerId,title:"协调",role:"负责人",instruction:"召唤专家",write:false,needs:[]};
+  const expert={...member,role:"Trace",title:"Trace",instruction:"分析主线程耗时",group:"性能"};
+  const input={projectId,goal:"Submit summon",mode:"autonomous" as const,maxParallel:1,captain:{providerId},
+    members:[member,expert,{...expert,title:"TAPD",role:"TAPD"}]};
+  await expect(client.call("team.start",{...input,members:[member,{...expert,write:true}]})).rejects.toThrow();
+  const team=await client.call("team.start",input);
+  expect(team.members).toHaveLength(2);
+  const current=async ()=>(await client.call("team.list",{})).find(t=>t.id===team.id)!;
+  await expect.poll(async ()=>(await current()).members.at(-1)?.submitted,{timeout:25000}).toBe(true);
+  const run=await current();
+  expect(run.members).toHaveLength(3);
+  expect(run.members[1]).toMatchObject({role:"Trace",requestedBy:[0],submitted:true,write:false});
+  expect(run.members[2].needs).toEqual([0,1]);
+  expect(run.memory?.[0].text).toContain("场景加载");
+  expect(run.notes?.filter(n=>n.delivered && n.from===1 && n.to===0)).toHaveLength(1);
+  expect((await client.call("team.library",{projectId})).projectRoles?.map(m=>m.role)).toContain("Trace");
+  const other=await client.call("project.add",{path:scratch()});
+  expect((await client.call("team.library",{projectId:other.id})).projectRoles).toEqual([]);
+},35000);
 
 test("team quality gates replace rejected attempts, run bounded repair and require fresh review", async () => {
   const client = await connect((await start()).connection.direct);
@@ -210,6 +259,25 @@ test("team halt, reassignment and member edits retain old attempts and reject st
   await expect.poll(async () => !!(await current()).members[0].taskId).toBe(true);
   expect((await current()).members[0].taskId).not.toBe(old);
   await client.call("team.control", { id, action: "cancel" });
+});
+
+test("fixed steps stay mandatory while a named resource is held by another team", async () => {
+  const client = await connect((await start()).connection.direct);
+  const { id: projectId } = await client.call("project.add", { path: scratch() });
+  const providerId = "codex";
+  await client.call("provider.set", { providerId, config: { command: process.execPath, args: [fixture, providerId] } });
+  const device = { providerId, title: "Collect", instruction: "Collect", write: false, needs: [], resource: "Phone" };
+  const plan = { projectId, captain:{providerId}, mode:"fixed" as const, members:[device] };
+  const first = await client.call("team.start",{...plan,goal:"Hold writer"});
+  const current = async (id:string) => (await client.call("team.list", {})).find(t=>t.id===id)!;
+  await expect.poll(async () => (await current(first.id)).members[0].taskId).toBeTruthy();
+  const second = await client.call("team.start",{...plan,goal:"Submit second"});
+  await expect(client.call("team.control",{id:second.id,action:"remove",index:0})).rejects.toThrow(/固定流程/);
+  const waiting = (await current(second.id)).members[0];
+  expect(waiting.taskId).toBeUndefined();
+  expect(waiting.waitingFor).toContain("Phone");
+  await client.call("team.control",{id:first.id,action:"cancel"});
+  await expect.poll(async () => (await current(second.id)).members[0].submitted,{timeout:10000}).toBe(true);
 });
 
 test("team scheduling serializes writers while allowing independent reads", async () => {
