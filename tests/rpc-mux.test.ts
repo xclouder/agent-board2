@@ -8,7 +8,9 @@ test("only interactive RPCs can use the last two credits, in both directions", a
   // Audit new methods explicitly: reads, polling and transfers keep normal priority.
   const normal = new Set<string>([
     "plugin.list", "plugin.panel", "plugin.refresh", "plugin.runtime", "plugin.reload", "plugin.call",
-    "team.shared", "team.list", "team.library", "team.previewRole",
+    "team.shared", "team.list", "team.library", "team.previewRole", "team.designer",
+    // Background configuration writes and local-only integration calls don't reserve relay credits.
+    "executeConfig.change", "integration.projects", "integration.configs", "integration.create", "integration.status",
     "diagnostics.ping", "diagnostics.upload",
     "chat.browser", "chat.preview", "chat.linkPreview", "chat.githubReference", "chat.githubLinkPreview",
     "relay.groups", "board.get", "provider.detect", "provider.usage", "provider.models", "provider.accounts", "provider.antigravity.auth",
